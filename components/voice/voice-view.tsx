@@ -238,11 +238,11 @@ export function VoiceView(props: VoiceViewProps) {
 			style={{
 				height: "var(--lh-vvh, 100dvh)",
 				paddingTop: "calc(var(--lh-safe-top, env(safe-area-inset-top, 0px)) + var(--lh-tablet-top, 0px) + 0.5rem)",
-				paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 0.75rem)",
+				paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 0.5rem)",
 			}}
 		>
-			<div className="flex items-center gap-3 px-4 pb-2">
-				<p role="status" data-testid="voice-status" className={`min-w-0 flex-1 truncate font-ui text-xs uppercase tracking-wide ${failed ? "text-error" : "text-muted-foreground"}`}>
+			<div className="flex items-center gap-3 px-4 pb-1.5">
+				<p role="status" data-testid="voice-status" className={`min-w-0 flex-1 font-ui ${failed || state.phase === "ended" ? "text-sm text-error [overflow-wrap:anywhere]" : "truncate text-xs uppercase tracking-wide text-muted-foreground"}`}>
 					{voiceStatusLine(state)}
 				</p>
 				<button type="button" className={buttonClass} onClick={close} data-testid="voice-back-to-text">{VOICE_BUTTON.backToText}</button>
@@ -288,7 +288,7 @@ export function VoiceView(props: VoiceViewProps) {
 				aria-label={VOICE_REGION.captions}
 				aria-live="polite"
 				data-testid="voice-captions"
-				className={`mx-auto flex w-full max-w-3xl shrink-0 flex-col gap-1 overflow-y-auto px-4 py-2 text-sm ${pending ? "h-16" : "h-28"}`}
+				className={`mx-auto flex w-full max-w-3xl shrink-0 flex-col gap-1 overflow-y-auto px-4 py-2 text-sm ${pending ? "h-12" : "h-28"}`}
 			>
 				{state.captions.slice(-6).map((line, i) => (
 					<p key={`${state.captions.length}-${i}`} data-speaker={line.speaker} className={line.speaker === "tutor" ? "text-foreground" : "text-muted-foreground"}>
@@ -297,7 +297,7 @@ export function VoiceView(props: VoiceViewProps) {
 				))}
 			</div>
 
-			<div className="flex shrink-0 items-center justify-center gap-3 px-4 pt-2">
+			<div className="flex shrink-0 items-center justify-center gap-3 px-4 pt-1.5 [&_button]:py-1.5">
 				{state.paused && state.phase === "live" && (
 					<button type="button" className={buttonClass} onClick={() => call.wake()} data-testid="voice-carry-on">{VOICE_BUTTON.carryOn}</button>
 				)}
