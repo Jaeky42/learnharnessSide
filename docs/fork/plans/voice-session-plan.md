@@ -23,6 +23,9 @@ Asked one at a time. A row marked "replaced" is kept for the record; the row tha
 | 8 | Devices | **The server's site: phone, tablet and a computer's browser.** The Windows app has no talk control. One OpenAI key, on the server. |
 | 9 | How the teacher writes while the voice view is open | **Told that voice is on; writes shorter steps** (over writing exactly as today, and over two versions of every step). The parts of a lesson taken by voice read terser in the text view. Its wording is the owner's to approve. |
 | 10 | A spoken explanation | **Sent when the learner stops talking**, like a multiple-choice answer (over "when I say I'm done", the recommendation, and over the voice asking "Is that your answer?"). The owner was told a long pause to think can be taken as the end, so that a half explanation is submitted and graded. |
+| 11 | Confidence, by voice | **Said aloud, and the app works out the level** ("i want it to function purely by voice, so you should be able to say how confident you are and it can infer what confidence level that means"). The bar moves to what was understood, on its six stops (0, 30, 50, 70, 90, 100). **It replaces the confidence half of smaller rule 6.** Phase 2. |
+| 11b | A multiple-choice answer with no confidence said | **The voice asks, then sends** ("How sure are you?"); an answer said with its confidence ("B, pretty sure") is sent at once. Chosen over sending at once at the resting 50%, and over sending with no confidence. It narrows decision 5's "sent at once" to answers that carry a confidence. "I don't know" carries none, as today, and is sent at once. The voice's question is wording for the owner to approve in Phase 2. |
+| 12 | "Your thinking", by voice | **What the learner says with the answer fills it;** with no reason given the field stays empty; the voice never asks for it. Chosen over the voice asking each time, and over not by voice. **It replaces the thinking half of smaller rule 6.** Phase 2. |
 
 **Paying:** an OpenAI API key, billed by the minute. The app's ChatGPT sign-in can't be used: it hands out a token only for a model in the account's catalog, and the owner's check on the real server showed that catalog lists no voice model ("it said none"). OpenRouter was asked about and no sign of GPT-Live there was found.
 
@@ -96,6 +99,7 @@ Each phase ends with tests, typecheck and lint, a browser run in server mode at 
 ### Phase 2: answering and asking by voice
 
 - Answers by voice: a letter, an ordinal or the option's words; several options for a multi-select; "I don't know"; a spoken explanation; the free answer of a question that allows one. Unsure means the voice asks back (decision 5).
+- Confidence by voice (decisions 11 and 11b): what the learner says about how sure they are is turned into one of the bar's six stops and shown on the bar; a multiple-choice answer said without one makes the voice ask before the answer is sent. A reason said with the answer goes into "Your thinking" (decision 12). How the level is worked out from free wording (the page reads the transcript; the voice model has no tools in this mode) is for Phase 2's own plan.
 - Speech with no question open becomes the learner's message; a delegation becomes a side question to the learner's model.
 - The teacher's voice note (decision 9), with the wording the owner approved.
 - The bridge while the teacher prepares the next step.
@@ -170,7 +174,7 @@ Approved as written, with the plan. Change a word only with the owner's approval
 3. **The language is the lesson's** (it replaces "the voice follows the language the learner speaks", which the trial showed not to hold).
 4. **Captions are live only.** The lesson keeps what was taught, asked and answered, not the voice's words.
 5. **What only the text view shows:** generated figures, interactive demos, a plugin's question (Coding questions). The voice says that this one needs the text view.
-6. **The confidence bar and the "thinking" field aren't asked for by voice;** they can be set by tap.
+6. **The confidence bar and the "thinking" field aren't asked for by voice;** they can be set by tap. **Replaced by decisions 11, 11b and 12** (confidence said aloud, asked for when left out; a reason said with the answer fills "Your thinking"). Until Phase 2 is built both are set by tap, as Phase 1 has them.
 7. **A multi-select answer and a spoken explanation are sent after 2 seconds of silence** (a number to tune on the owner's iPhone); a multiple-choice answer at once. Something phrased as a question to the tutor is not taken as an answer.
 8. **Silence:** the call pauses itself after 3 minutes with nobody speaking, and ends after 10 more; a tap or speech wakes a paused one. The server ends any call 2 hours old.
 9. **Opening the voice view mid-lesson:** the voice says in a sentence where the lesson stands, and reads the open question if there is one. It does not go back over earlier steps unless asked.
