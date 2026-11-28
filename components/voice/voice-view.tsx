@@ -5,7 +5,7 @@
  * over the lesson screen at every width (phone first): the board, live
  * captions (both sides, live only, never stored: rule 4), the lesson's own
  * question box, Mute, End and Back to text. No Tutor bubble and no notes
- * drawer in it (rule 10): chat.tsx makes the lesson screen under it inert.
+ * drawer in it (rule 10): the lesson screen under it is made inert while it is open.
  *
  * It is the same lesson: what is taught, asked and answered goes through the
  * lesson as ever (an answer by tap takes the lesson's own answer path), so
@@ -153,6 +153,15 @@ export function VoiceView(props: VoiceViewProps) {
 	const showBoard = useCallback((step: number) => {
 		const next = driverRef.current?.board(step) ?? [];
 		setBoard((previous) => (sameBoard(previous, next) ? previous : next));
+	}, []);
+
+	// The lesson screen under the view is inert while it is open (rule 10: no
+	// Tutor bubble, no notes drawer, no keys reaching the text view's question box).
+	useEffect(() => {
+		const surface = document.querySelector<HTMLElement>("[data-session-surface]");
+		if (!surface || surface.hasAttribute("inert")) return;
+		surface.setAttribute("inert", "");
+		return () => surface.removeAttribute("inert");
 	}, []);
 
 	// Open: everything the lesson already shows counts as handed over; the

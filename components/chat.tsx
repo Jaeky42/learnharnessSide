@@ -1731,8 +1731,7 @@ export function Chat({
 		    dock overlays the column bottom (outside the scroller); a spacer in
 		    the transcript reserves its height. data-session-surface scopes the
 		    session's reading rules (no-wrap inline code/math, globals.css). */}
-		{/* FORK (voice): the lesson screen is inert under the voice view. */}
-		<div data-session-surface="" className="flex h-dvh" inert={voiceOpen}>
+		<div data-session-surface="" className="flex h-dvh">
 			{/* The Tutor window (fixed overlay), in teaching and practice sessions:
 			    the fork's window over upstream's side conversations. It gets the
 			    page's shared recorder, not the main-input view: its Dictate button
