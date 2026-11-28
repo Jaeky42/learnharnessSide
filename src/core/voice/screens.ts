@@ -2,18 +2,18 @@
  * FORK (voice, Phase 1 of docs/fork/plans/voice-session-plan.md): every word
  * the voice view and the talk control put on screen, in one place.
  *
- * ALL OF THESE ARE DRAFTS for the owner's approval (rule 1 of the plan: "every
- * word on screen is drafted in its phase and shown first"). Where the same
- * thing is said, the trial's words are reused (src/core/voice/live.ts and
+ * APPROVED BY THE OWNER ("i approve them", after the Phase 1 review page):
+ * change a word only with the owner's approval. Where the same thing is
+ * said, the trial's words are reused (src/core/voice/live.ts and
  * src/server/voice-trial.ts). Pure, browser-safe.
  */
 
 import { VOICE_TRIAL_TEXT } from "./live.ts";
 
-/** The talk control in the lesson's top bar: its tooltip and its label for screen readers. DRAFT. */
+/** The talk control in the lesson's top bar: its tooltip and its label for screen readers. */
 export const VOICE_TALK_LABEL = "Talk through the lesson";
 
-/** The voice view's buttons. DRAFT. */
+/** The voice view's buttons. */
 export const VOICE_BUTTON = {
 	backToText: "Back to text",
 	end: "End",
@@ -23,7 +23,7 @@ export const VOICE_BUTTON = {
 	carryOn: "Carry on",
 } as const;
 
-/** The voice view's one status line. DRAFT. */
+/** The voice view's one status line. */
 export const VOICE_STATUS = {
 	microphone: "Asking for the microphone…",
 	connecting: "Connecting…",
@@ -33,7 +33,7 @@ export const VOICE_STATUS = {
 	ended: "Call ended.",
 } as const;
 
-/** How a call that ended or failed ended. DRAFT; the trial's words where the same thing is said. */
+/** How a call that ended or failed ended. The trial's words where the same thing is said. */
 export const VOICE_FAILURE = {
 	/** The trial's sentence (src/server/voice-trial.ts, VOICE_TRIAL_NO_KEY_MESSAGE). */
 	noKey: VOICE_TRIAL_TEXT.noKey,
@@ -49,10 +49,10 @@ export const VOICE_FAILURE = {
 	tooMany: "Too many voice calls are open on this server. End one, or wait a few minutes.",
 } as const;
 
-/** In the voice view, where the lesson shows something only the text view can (rule 5). DRAFT. */
+/** In the voice view, where the lesson shows something only the text view can (rule 5). */
 export const VOICE_NEEDS_TEXT_VIEW = "This one needs the text view.";
 
-/** Labels of the voice view's regions, for screen readers. DRAFT. */
+/** Labels of the voice view's regions, for screen readers. */
 export const VOICE_REGION = {
 	view: "Voice",
 	board: "Board",
