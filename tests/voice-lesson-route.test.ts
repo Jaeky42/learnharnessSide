@@ -133,6 +133,17 @@ describe("POST /api/chats/<id>/voice/session", () => {
 			method: "POST", headers: APP, body: new ReadableStream({ start() { /* never sends */ } }), duplex: "half",
 		} as RequestInit);
 		assert.equal((await voiceLessonSessionResponse(stalled, teach.id, deps({ fetch, bodyTimeoutMs: 20 }))).status, 408);
+		// A body with no declared length is refused at the cap while it is read, and its stream cancelled.
+		let cancelled = false;
+		let sent = 0;
+		const endless = new Request(`http://localhost/api/chats/${teach.id}/voice/session`, {
+			method: "POST", headers: APP, duplex: "half",
+			body: new ReadableStream({ pull(controller) { sent += 64_000; controller.enqueue(new Uint8Array(64_000).fill(120)); }, cancel() { cancelled = true; } }),
+		} as RequestInit);
+		assert.equal((await voiceLessonSessionResponse(endless, teach.id, deps({ fetch }))).status, 413);
+		await new Promise((r) => setTimeout(r, 0));
+		assert.ok(cancelled, "the stream is cancelled");
+		assert.ok(sent <= 256_000 + 64_000 * 2, `read ${sent} bytes, not on`);
 		assert.equal(calls.length, 0);
 	});
 
@@ -144,6 +155,16 @@ describe("POST /api/chats/<id>/voice/session", () => {
 		const refused = await voiceLessonSessionResponse(req(teach.id, "session", { sdp: OFFER }), teach.id, deps({ fetch }));
 		assert.equal(refused.status, 502);
 		assert.ok(!(await refused.text()).includes(KEY));
+	});
+
+	it("a session that moved to another device while OpenAI answered: the new call is hung up and refused", async () => {
+		const { fetch, calls } = scripted();
+		const refusal = () => Response.json({ code: "session_held_elsewhere" }, { status: 409 });
+		const response = await voiceLessonSessionResponse(req(teach.id, "session", { sdp: OFFER }), teach.id, deps({ fetch, timers: handTimers().timers, holds: () => false, heldRefusal: refusal }));
+		assert.equal(response.status, 409);
+		assert.ok(!(await response.text()).includes("sdp"));
+		assert.equal(calls.at(-1)!.url, `${OPENAI_LIVE_SESSIONS_URL}/live_1/hangup`);
+		assert.deepEqual(voiceLessonCalls(), []);
 	});
 
 	it("one live call per chat: a new one hangs the old one up", async () => {
@@ -206,7 +227,7 @@ describe("hangup and keep-alive", () => {
 });
 
 describe("a session another device holds (proxy.ts)", () => {
-	it("refuses all three paths before the route", async () => {
+	it("refuses a new call and the keep-alive before the route, and lets this server's own hangup through", async () => {
 		delete process.env.LH_SERVER_MODE;
 		const DEVICE = "dev_aaaaaaaaaaaaaaaa";
 		const SERVER = "https://learn.example.com";
@@ -216,10 +237,24 @@ describe("a session another device holds (proxy.ts)", () => {
 			version: 1, server: SERVER, deviceId: DEVICE, startedAt: 1, backup: null, cursor: 5,
 			sessions: { [teach.id]: { mine: false, holder: "cloud", holderName: null, serverVersion: 3, stamp: null, digest: null } },
 		}));
-		for (const what of ["session", "hangup", "alive"]) {
+		for (const what of ["session", "alive"]) {
 			const response = proxy(new NextRequest(`http://localhost/api/chats/${teach.id}/voice/${what}`, { method: "POST" }));
 			assert.equal(response.status, 409, what);
 			assert.equal(((await response.json()) as { code: string }).code, "session_held_elsewhere");
 		}
+		// The hangup passes the gate (it changes nothing in the session)...
+		assert.notEqual(proxy(new NextRequest(`http://localhost/api/chats/${teach.id}/voice/hangup`, { method: "POST" })).status, 409);
+		// ...and every other write under the session is still refused.
+		assert.equal(proxy(new NextRequest(`http://localhost/api/chats/${teach.id}/voice/hangup/x`, { method: "POST" })).status, 409);
+		assert.equal(proxy(new NextRequest(`http://localhost/api/chats/${teach.id}/steer`, { method: "POST" })).status, 409);
+		// The route still ends only this server's own call for that chat, held or not.
+		process.env.LH_SERVER_MODE = "1";
+		const { fetch } = scripted();
+		const other = stores.chatStore.createChat("Other held");
+		const timers = handTimers().timers;
+		const opened = await voiceLessonSessionResponse(req(other.id, "session", { sdp: OFFER }), other.id, deps({ fetch, timers }));
+		assert.equal(opened.status, 200);
+		assert.equal((await voiceLessonHangupResponse(req(teach.id, "hangup", { sessionId: "live_1" }), teach.id, deps({ fetch }))).status, 404);
+		assert.deepEqual(await (await voiceLessonHangupResponse(req(other.id, "hangup", { sessionId: "live_1" }), other.id, deps({ fetch }))).json(), { ok: true, sent: true });
 	});
 });

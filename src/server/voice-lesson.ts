@@ -32,9 +32,11 @@
 
 import { lessonSessionConfig, VOICE_MAX_CALLS, VOICE_SERVER_LEASE_MS, VOICE_SERVER_MAX_MS } from "../core/voice/lesson.ts";
 import { VOICE_FAILURE } from "../core/voice/screens.ts";
+import { HELD_ELSEWHERE_CODE, HELD_ELSEWHERE_MESSAGE } from "../core/sync/sessions.ts";
 import { keyValue } from "./keys.ts";
 import { serverModeEnabled } from "./server-auth.ts";
 import { stores } from "./stores.ts";
+import { heldElsewhereResponse, holdsSession } from "./sync/engine.ts";
 import {
 	hangupAtOpenAI,
 	OPENAI_LIVE_SESSIONS_URL,
@@ -65,6 +67,10 @@ export interface VoiceLessonDeps {
 	timeoutMs?: number;
 	bodyTimeoutMs?: number;
 	timers?: VoiceTrialTimers;
+	/** Whether this copy holds the session (cloud sync); the sync engine's own answer by default. */
+	holds?: (chatId: string) => boolean;
+	/** The refusal for a session held elsewhere; the sync engine's own by default. */
+	heldRefusal?: (chatId: string) => Response | null;
 }
 
 function json(body: unknown, status = 200): Response {
@@ -91,20 +97,37 @@ function gate(request: Request, chatId: string, deps: VoiceLessonDeps): Response
 	return null;
 }
 
-/** The body, read whole within the time limit and the size limit, as a JSON object. */
+/**
+ * The body, read within the time limit and the size limit, as a JSON object.
+ * The stream is read piece by piece: at the cap it is cancelled and refused,
+ * never buffered on; at the time limit it is cancelled too.
+ */
 async function readBody(request: Request, deps: VoiceLessonDeps): Promise<Record<string, unknown> | Response> {
 	const declared = Number(request.headers.get("content-length"));
 	if (Number.isFinite(declared) && declared > MAX_BODY_CHARS) return json({ error: "Request too large." }, 413);
 	const timer = withTimeout(deps.bodyTimeoutMs ?? VOICE_BODY_TIMEOUT_MS);
-	let text: string;
+	const reader = request.body?.getReader();
+	const decoder = new TextDecoder();
+	let text = "";
+	let bytes = 0;
 	try {
-		text = await within(request.text(), timer.signal);
+		while (reader) {
+			const { done, value } = await within(reader.read(), timer.signal);
+			if (done) break;
+			bytes += value.byteLength;
+			if (bytes > MAX_BODY_CHARS) {
+				void reader.cancel().catch(() => undefined);
+				return json({ error: "Request too large." }, 413);
+			}
+			text += decoder.decode(value, { stream: true });
+		}
+		text += decoder.decode();
 	} catch {
+		void reader?.cancel().catch(() => undefined);
 		return json({ error: timer.signal.aborted ? "The request took too long." : "The request couldn't be read." }, 408);
 	} finally {
 		timer.done();
 	}
-	if (text.length > MAX_BODY_CHARS) return json({ error: "Request too large." }, 413);
 	try {
 		const parsed = JSON.parse(text) as unknown;
 		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("shape");
@@ -238,6 +261,11 @@ export async function voiceLessonSessionResponse(request: Request, chatId: strin
 		// A session was opened that the browser can never join: close it at once.
 		await hangupAtOpenAI(sessionId, key, doFetch, HANGUP_TIMEOUT_MS);
 		return json({ code: "upstream", status, message: "OpenAI's answer had no SDP." }, 502);
+	}
+	// The session may have moved to another device while OpenAI answered.
+	if (!(deps.holds ?? holdsSession)(chatId)) {
+		await hangupAtOpenAI(sessionId, key, doFetch, HANGUP_TIMEOUT_MS);
+		return (deps.heldRefusal ?? heldElsewhereResponse)(chatId) ?? json({ code: HELD_ELSEWHERE_CODE, error: HELD_ELSEWHERE_MESSAGE }, 409);
 	}
 	track(sessionId, chatId, deps);
 	return json({ sessionId, sdp: answerSdp });
