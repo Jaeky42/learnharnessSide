@@ -30,8 +30,13 @@ export const VOICE_LESSON_INSTRUCTIONS = [
 
 // ─── The numbers ─────────────────────────────────────────────────────────────
 
-/** Rule 8: the call pauses itself after 3 minutes with nobody speaking. */
-export const VOICE_IDLE_TIMEOUT_S = 180;
+/**
+ * Rule 8, as the service allows it: the call pauses itself after this long with
+ * nobody speaking. The plan said 3 minutes; GPT-Live refuses a session whose
+ * idle_timeout_s is above 60 ("Expected a value <= 60", met on the owner's
+ * iPhone), so it is the most the service takes, and the trial page's value.
+ */
+export const VOICE_IDLE_TIMEOUT_S = 60;
 /** Rule 8: the page ends a call that has stayed paused this long. */
 export const VOICE_PAUSED_END_MS = 10 * 60 * 1000;
 /** Rule 8: the server ends any call this old. */
