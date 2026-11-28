@@ -95,7 +95,7 @@ export interface VoiceOutgoing {
 	content: string;
 	/** The step this is about: the board follows it when it is sent. */
 	step?: number;
-	what: "say" | "board" | "question" | "result" | "text-only" | "context" | "opening" | "away" | "back" | "preparing" | "wake" | "delegation";
+	what: "say" | "board" | "question" | "result" | "text-only" | "context" | "opening" | "away" | "back" | "preparing" | "wake" | "delegation" | "ear";
 	delegationId?: string;
 }
 
@@ -423,6 +423,8 @@ export class HandoverPacer {
 	private lastWordsAt = Number.NEGATIVE_INFINITY;
 	private lastSent: VoiceOutgoing["what"] | null = null;
 	private preparingSaid = false;
+	/** Phase 2: the learner's spoken answer or message went to the teacher; the wait may be covered as after a result. */
+	private teacherOwed = false;
 
 	get length(): number { return this.queue.length; }
 
@@ -455,6 +457,12 @@ export class HandoverPacer {
 		if (item.event === "commentary") { this.waiting = { sentAt: now, spoke: false }; this.lastSent = item.what; }
 	}
 
+	/** The learner's answer or message (by voice) went to the teacher: "being prepared" may cover the wait, as after a result. */
+	expectTeacher(): void {
+		this.teacherOwed = true;
+		this.preparingSaid = false;
+	}
+
 	/** Drop everything queued (the call ended). */
 	clear(): void {
 		this.queue = [];
@@ -482,9 +490,10 @@ export class HandoverPacer {
 			this.queue.shift();
 			this.waiting = { sentAt: now, spoke: false };
 			this.lastSent = head.what;
+			if (head.what === "say" || head.what === "board" || head.what === "question") this.teacherOwed = false;
 			return head;
 		}
-		if (busy && this.lastSent === "result" && !this.preparingSaid && now - this.lastWordsAt >= VOICE_PREPARING_AFTER_MS) {
+		if (busy && (this.lastSent === "result" || this.teacherOwed) && !this.preparingSaid && now - this.lastWordsAt >= VOICE_PREPARING_AFTER_MS) {
 			this.preparingSaid = true;
 			const item: VoiceOutgoing = { event: "commentary", content: PREPARING_NOTE, what: "preparing" };
 			this.waiting = { sentAt: now, spoke: false };

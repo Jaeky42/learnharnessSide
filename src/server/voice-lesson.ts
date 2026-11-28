@@ -73,7 +73,7 @@ export interface VoiceLessonDeps {
 	heldRefusal?: (chatId: string) => Response | null;
 }
 
-function json(body: unknown, status = 200): Response {
+export function json(body: unknown, status = 200): Response {
 	return Response.json(body, { status, headers: HEADERS });
 }
 
@@ -87,7 +87,7 @@ function appRequest(request: Request): boolean {
 }
 
 /** The gates every route shares; null when the request may go on. */
-function gate(request: Request, chatId: string, deps: VoiceLessonDeps): Response | null {
+export function gate(request: Request, chatId: string, deps: Pick<VoiceLessonDeps, "chatKind">): Response | null {
 	if (!serverModeEnabled()) return json({ error: "Not found." }, 404);
 	if (!appRequest(request)) return json({ error: "This needs a LearnHarness request." }, 403);
 	if (!CHAT_ID.test(chatId)) return json({ error: "No such session." }, 404);
@@ -102,7 +102,7 @@ function gate(request: Request, chatId: string, deps: VoiceLessonDeps): Response
  * The stream is read piece by piece: at the cap it is cancelled and refused,
  * never buffered on; at the time limit it is cancelled too.
  */
-async function readBody(request: Request, deps: VoiceLessonDeps): Promise<Record<string, unknown> | Response> {
+export async function readBody(request: Request, deps: Pick<VoiceLessonDeps, "bodyTimeoutMs">): Promise<Record<string, unknown> | Response> {
 	const declared = Number(request.headers.get("content-length"));
 	if (Number.isFinite(declared) && declared > MAX_BODY_CHARS) return json({ error: "Request too large." }, 413);
 	const timer = withTimeout(deps.bodyTimeoutMs ?? VOICE_BODY_TIMEOUT_MS);

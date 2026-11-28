@@ -1,0 +1,184 @@
+/**
+ * FORK (voice, Phase 2 of docs/fork/plans/voice-session-plan.md): the
+ * interpreter (decision 13). What the fixed rules (hear.ts) can't settle goes
+ * to the learner's own teaching model with this prompt; its reply is read
+ * strictly here, and anything that doesn't fit is "unclear". Pure,
+ * browser-safe.
+ *
+ * The prompt is wording handed to a model: DRAFT (Phase 2), for the owner's
+ * approval. It is given the open question's words and options only, never
+ * its correct answer or explanation (the server builds the question from the
+ * record through voiceQuestionOf, which reads neither).
+ */
+
+import { CONFIDENCE_STOPS } from "../question-core.ts";
+import type { VoiceQuestion } from "./handover.ts";
+
+export type InterpretMode = "answer" | "confidence" | "idle";
+export const INTERPRET_MODES: readonly InterpretMode[] = ["answer", "confidence", "idle"];
+
+export interface VoiceInterpretation {
+	kind: "answer" | "question" | "message" | "to-voice" | "unclear";
+	/** 0-based, in the question box's order. */
+	options?: number[];
+	dontKnow?: boolean;
+	/** A written or free answer, or the message to the teacher. */
+	text?: string;
+	/** One of the bar's six stops; null when the learner gave none. */
+	confidence?: number | null;
+	/** The learner's own stated reason, in their words; null when none. */
+	thinking?: string | null;
+}
+
+/** Longest utterance the interpreter takes. */
+export const VOICE_UTTERANCE_MAX_CHARS = 2000;
+/** Longest text or reason taken back from the model. */
+const TEXT_MAX_CHARS = 2000;
+
+export const UNCLEAR: VoiceInterpretation = { kind: "unclear" };
+
+const SHAPE = '{"kind": …, "options": [numbers], "dontKnow": true or false, "text": string or null, "confidence": 0, 30, 50, 70, 90, 100 or null, "thinking": string or null}';
+
+function questionLines(question: VoiceQuestion): string[] {
+	const lines = [`Question: ${question.prompt}`];
+	if (question.details) lines.push(`Details: ${question.details}`);
+	if (question.options.length > 0) {
+		lines.push("Options, numbered from 0 in the order on screen:");
+		question.options.forEach((option, i) => lines.push(`${i} = ${option.letter}: ${option.label}`));
+		lines.push(question.multi ? "More than one option may be chosen." : "Exactly one option may be chosen.");
+		if (question.kind === "ask") lines.push("An answer that is none of the options may be given in the learner's own words.");
+		if (question.kind === "quiz") lines.push("The learner may also say they don't know.");
+	} else {
+		lines.push("It is answered in the learner's own words.");
+	}
+	return lines;
+}
+
+/**
+ * The interpreter's prompt: a system text and the one user message. DRAFT
+ * (Phase 2). Short and literal; the model replies with one JSON object.
+ */
+export function interpreterPrompt(mode: InterpretMode, question: VoiceQuestion | null, utterance: string): { system: string; user: string } {
+	const system = "You read what a learner said aloud in a spoken lesson and work out what they meant. You never answer the question yourself and never guess. Reply with one JSON object and nothing else.";
+	const said = `The learner said: "${utterance}"`;
+	if (mode === "idle" || !question) {
+		return {
+			system,
+			user: [
+				"No question is open. The lesson is waiting for the learner.",
+				said,
+				`Reply with JSON of this shape: ${SHAPE}`,
+				'- "message": something for the teacher (a reply, a remark, a question about the lesson, a request to go on). "text": what they said, cleaned of filler words, in their words.',
+				'- "to-voice": they asked the voice itself to repeat, slow down or wait.',
+				'- "unclear": you can\'t tell, or it was only a sound or a filler.',
+				'The other fields are null or empty.',
+			].join("\n"),
+		};
+	}
+	if (mode === "confidence") {
+		return {
+			system,
+			user: [
+				"The learner chose an answer to this question and was then asked how sure they are.",
+				...questionLines(question),
+				said,
+				`Reply with JSON of this shape: ${SHAPE}`,
+				'- "answer": they said how sure they are. "confidence": the nearest of 0, 30, 50, 70, 90, 100 to what they said. If they also changed their answer, "options" holds the new choice, otherwise [].',
+				'- "question": they asked the tutor something instead.',
+				'- "to-voice": they asked the voice itself to repeat, slow down or wait.',
+				'- "unclear": you can\'t tell how sure they are.',
+			].join("\n"),
+		};
+	}
+	return {
+		system,
+		user: [
+			"A question is open on the learner's screen.",
+			...questionLines(question),
+			said,
+			`Reply with JSON of this shape: ${SHAPE}`,
+			'- "answer": they answered. "options": the numbers of the options they chose. "dontKnow": true when they said they don\'t know. "text": their answer in their own words, when the question is answered in words or their answer is none of the options; otherwise null. "confidence": only when they said how sure they are, the nearest of 0, 30, 50, 70, 90, 100; otherwise null. "thinking": only the reason they gave for their answer, in their words; otherwise null.',
+			'- "question": they asked the tutor something instead of answering. A question is never an answer.',
+			'- "to-voice": they asked the voice itself to repeat, slow down or wait.',
+			'- "unclear": you can\'t tell what they answered.',
+		].join("\n"),
+	};
+}
+
+/** The first JSON object in the model's text. */
+function firstObject(raw: string): unknown {
+	const start = raw.indexOf("{");
+	const end = raw.lastIndexOf("}");
+	if (start < 0 || end <= start) return null;
+	try { return JSON.parse(raw.slice(start, end + 1)); } catch { return null; }
+}
+
+function boundedText(value: unknown): string | null | undefined {
+	if (value === null || value === undefined) return null;
+	if (typeof value !== "string") return undefined;
+	const text = value.trim();
+	if (!text) return null;
+	return text.length > TEXT_MAX_CHARS ? undefined : text;
+}
+
+/**
+ * The model's reply, validated strictly against the mode and the open
+ * question: indices in range and distinct, at most one for a single-select
+ * question, a confidence one of the six stops (and only for a quiz),
+ * "I don't know" only for a quiz, lengths bounded. Anything else: unclear.
+ */
+export function parseInterpretation(raw: string, mode: InterpretMode, question: VoiceQuestion | null): VoiceInterpretation {
+	const value = firstObject(typeof raw === "string" ? raw : "");
+	if (!value || typeof value !== "object" || Array.isArray(value)) return UNCLEAR;
+	const o = value as Record<string, unknown>;
+	const kind = o.kind;
+	if (kind === "unclear" || kind === "to-voice") return { kind };
+	if (mode === "idle" || !question) {
+		if (kind !== "message") return UNCLEAR;
+		const text = boundedText(o.text);
+		return text ? { kind: "message", text } : UNCLEAR;
+	}
+	if (kind === "question") return { kind: "question" };
+	if (kind !== "answer") return UNCLEAR;
+
+	const count = question.options.length;
+	const rawOptions = o.options ?? [];
+	if (!Array.isArray(rawOptions)) return UNCLEAR;
+	const options: number[] = [];
+	for (const entry of rawOptions) {
+		if (typeof entry !== "number" || !Number.isInteger(entry) || entry < 0 || entry >= count || options.includes(entry)) return UNCLEAR;
+		options.push(entry);
+	}
+	if (!question.multi && options.length > 1) return UNCLEAR;
+	const dontKnow = o.dontKnow === true;
+	if (dontKnow && question.kind !== "quiz") return UNCLEAR;
+	const text = boundedText(o.text);
+	const thinking = boundedText(o.thinking);
+	if (text === undefined || thinking === undefined) return UNCLEAR;
+	let confidence: number | null = null;
+	if (o.confidence !== null && o.confidence !== undefined) {
+		if (typeof o.confidence !== "number" || !CONFIDENCE_STOPS.includes(o.confidence)) return UNCLEAR;
+		confidence = question.kind === "quiz" ? o.confidence : null;
+	}
+	options.sort((a, b) => a - b);
+
+	if (mode === "confidence") {
+		if (confidence === null || dontKnow) return UNCLEAR;
+		return { kind: "answer", options, confidence, thinking };
+	}
+	if (dontKnow) {
+		if (options.length > 0) return UNCLEAR;
+		return { kind: "answer", options: [], dontKnow: true, confidence: null, thinking };
+	}
+	if (count === 0) {
+		// A question answered in words: the text is the answer.
+		if (!text || options.length > 0) return UNCLEAR;
+		return { kind: "answer", options: [], text, confidence, thinking };
+	}
+	if (options.length === 0) {
+		// Only an ask question takes an answer that is none of its options.
+		if (question.kind !== "ask" || !text) return UNCLEAR;
+		return { kind: "answer", options: [], text, confidence: null, thinking };
+	}
+	return { kind: "answer", options, confidence, thinking };
+}
