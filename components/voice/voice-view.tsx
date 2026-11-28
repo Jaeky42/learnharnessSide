@@ -224,6 +224,7 @@ export function VoiceView(props: VoiceViewProps) {
 
 			{pending ? (
 				<div className="max-h-[45%] shrink-0 overflow-y-auto border-b border-border bg-card" data-testid="voice-question">
+					<div className="mx-auto w-full max-w-3xl">
 					<QuestionDock
 						key={pending.key}
 						toolName={pending.tool as "quiz" | "probe" | "ask_user_question" | "explain" | "recall"}
@@ -239,6 +240,7 @@ export function VoiceView(props: VoiceViewProps) {
 						compactionRunning={props.compactionRunning}
 						phase={props.phase}
 					/>
+					</div>
 				</div>
 			) : pluginQuestionOpen ? (
 				<p className="shrink-0 border-b border-border px-4 py-3 text-sm text-muted-foreground" data-testid="voice-needs-text">{VOICE_NEEDS_TEXT_VIEW}</p>
@@ -249,7 +251,7 @@ export function VoiceView(props: VoiceViewProps) {
 				aria-label={VOICE_REGION.captions}
 				aria-live="polite"
 				data-testid="voice-captions"
-				className="flex max-h-28 min-h-16 shrink-0 flex-col gap-1 overflow-y-auto px-4 py-2 text-sm"
+				className="mx-auto flex max-h-28 min-h-16 w-full max-w-3xl shrink-0 flex-col gap-1 overflow-y-auto px-4 py-2 text-sm"
 			>
 				{state.captions.slice(-6).map((line, i) => (
 					<p key={`${state.captions.length}-${i}`} data-speaker={line.speaker} className={line.speaker === "tutor" ? "text-foreground" : "text-muted-foreground"}>
