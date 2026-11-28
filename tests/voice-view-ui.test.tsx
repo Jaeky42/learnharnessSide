@@ -43,6 +43,7 @@ proto.getAnimations ??= () => [];
 proto.animate ??= () => ({ finished: Promise.resolve(), cancel() {}, finish() {}, onfinish: null, addEventListener() {} });
 proto.scrollTo ??= () => {};
 proto.scrollIntoView ??= () => {};
+proto.select ??= () => {};
 (dom.window.HTMLMediaElement?.prototype as unknown as Record<string, unknown> | undefined)?.play ?? Object.assign(proto, { play: () => Promise.resolve() });
 
 // ─── The browser's WebRTC and microphone, scripted ──────────────────────────
@@ -91,6 +92,8 @@ const { SettingsDialogProvider } = await import("../components/settings/settings
 const { SidebarProvider } = await import("../components/sidebar.tsx");
 const { DEFAULT_THEME } = await import("../src/core/themes.ts");
 const { VoiceView } = await import("../components/voice/voice-view.tsx");
+const { CloudProvider } = await import("../components/cloud/cloud-state.tsx");
+const { KeyboardShortcuts } = await import("../components/keyboard-shortcuts.tsx");
 const core = await import("../src/core/index.ts");
 const { voiceCallHarness } = await import("./helpers/voice-call-fakes.ts");
 
@@ -159,6 +162,7 @@ async function mountChat(kind: "teach" | "practice", messages: unknown[]) {
 			<ServerEventsProvider connect={() => ({ close() {}, onOpen() {}, onEvent() {} })}><PluginsProvider>
 				<AppearanceProvider initialAppearance={undefined} initialTheme={DEFAULT_THEME}><SidebarProvider><ActivityProvider>
 					<InteractionLayersProvider><SettingsDialogProvider>
+						<KeyboardShortcuts />
 						<Chat chatId="c1" title="Circuits" kind={kind} initialMessages={messages as never} initialConfigured={true} />
 					</SettingsDialogProvider></InteractionLayersProvider>
 				</ActivityProvider></SidebarProvider></AppearanceProvider>
@@ -261,7 +265,7 @@ describe("the voice view with a scripted call", () => {
 		roots.push({ root, host });
 		let closed = 0;
 		const render = (messages: unknown[], busy: boolean) => root.render(
-			<VoiceView chatId="c2" messages={messages as never} busy={busy} pending={null} pluginQuestionOpen={false} onSubmitAnswer={() => undefined} onClose={() => { closed++; }} createCall={() => h.call} />,
+			<InteractionLayersProvider><VoiceView chatId="c2" messages={messages as never} busy={busy} pending={null} pluginQuestionOpen={false} onSubmitAnswer={() => undefined} onClose={() => { closed++; }} createCall={() => h.call} /></InteractionLayersProvider>,
 		);
 		await act(async () => render([], false));
 		await h.flush();
@@ -287,5 +291,85 @@ describe("the voice view with a scripted call", () => {
 		assert.equal(closed, 1);
 		assert.equal(h.call.getState().phase, "ended");
 		assert.ok(h.requests.some((r) => r.url === "/api/chats/c2/voice/hangup"));
+	});
+
+	it("ends the call at once when the session goes to another device, and on a page that is gone", async () => {
+		cookie = "lh_server=1; lh_cloud=1";
+		let held: Record<string, unknown> = {};
+		globalThis.fetch = (async (input: RequestInfo | URL) => {
+			if (String(input) === "/api/cloud") return Response.json({ role: "server", held, sync: null, notices: [] });
+			return Response.json({ ok: true });
+		}) as typeof fetch;
+		const handlers = new Map<string, (data: string) => void>();
+		const source = { close() {}, onOpen() {}, onEvent: (name: string, cb: (data: string) => void) => { handlers.set(name, cb); } };
+		const h = voiceCallHarness({ chatId: "c3" });
+		const host = document.createElement("div");
+		document.body.appendChild(host);
+		const root = createRoot(host);
+		roots.push({ root, host });
+		await act(async () => root.render(
+			<ServerEventsProvider connect={() => source}><CloudProvider><InteractionLayersProvider>
+				<VoiceView chatId="c3" messages={[]} busy={false} pending={null} pluginQuestionOpen={false} onSubmitAnswer={() => undefined} onClose={() => undefined} createCall={() => h.call} />
+			</InteractionLayersProvider></CloudProvider></ServerEventsProvider>,
+		));
+		await h.flush();
+		await act(async () => { h.channel.open(); h.channel.deliver({ type: "session.started" }); });
+		await settle();
+		assert.equal(h.call.getState().phase, "live");
+		held = { c3: { id: "dev_pc", name: "Desktop", online: true, lastSeenAt: 1, word: "busy" } };
+		await act(async () => handlers.get("cloud-changed")?.("{}"));
+		await settle(60);
+		await h.flush();
+		assert.equal(h.call.getState().phase, "ended");
+		assert.equal(h.call.getState().endedText, core.VOICE_FAILURE.callDropped);
+		assert.equal(h.sentOf("session.close").length, 1);
+	});
+
+	it("Esc does nothing under the view; the notes shortcut doesn't reach the lesson under it", async () => {
+		scriptServer(lesson(false));
+		const host = await mountChat("teach", lesson(false));
+		await click(byTest(host, "voice-talk"));
+		assert.ok(byTest(document.body, "voice-view"));
+		const key = async (init: Record<string, unknown>) => {
+			const event = new dom.window.Event("keydown", { bubbles: true, cancelable: true });
+			Object.assign(event, { metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, repeat: false, isComposing: false, keyCode: 0, getModifierState: () => false, ...init });
+			await act(async () => { document.body.dispatchEvent(event); });
+			await settle();
+		};
+		await key({ key: "Escape" });
+		assert.ok(byTest(document.body, "voice-view"), "the view stays");
+		assert.equal(byTest(document.body, "abort-turn-dialog"), null);
+		await key({ key: "N", ctrlKey: true, shiftKey: true, code: "KeyN" });
+		assert.equal(document.querySelector("[data-testid='notes-drawer']"), null, "no notes drawer under the view");
+		await key({ key: "F2", code: "F2" });
+		assert.equal(document.querySelector("input[aria-label='Session title']"), null, "no rename under the view");
+		await key({ key: "d", ctrlKey: true, code: "KeyD" });
+		assert.equal(document.querySelector("[data-testid='dictation-toggle'][aria-pressed='true']"), null, "no dictation under the view");
+		// The same key with the view closed opens the drawer (the check above means something).
+		await click(byTest(document.body, "voice-back-to-text"));
+		await key({ key: "N", ctrlKey: true, shiftKey: true, code: "KeyN" });
+		assert.ok(document.querySelector("[data-testid='notes-drawer']"), "the drawer opens in the text view");
+		await key({ key: "F2", code: "F2" });
+		assert.ok(document.querySelector("input[aria-label='Session title']"), "F2 renames in the text view");
+	});
+});
+
+describe("the lesson screen and server mode", () => {
+	it("the server-mode read lives in the talk control, not in the lesson screen's render", async () => {
+		const { readFileSync } = await import("node:fs");
+		const chat = readFileSync(new URL("../components/chat.tsx", import.meta.url), "utf8");
+		assert.ok(!/useServerMode|isServerMode/.test(chat), "chat.tsx reads no server mode");
+		const talk = readFileSync(new URL("../components/voice/voice-talk.tsx", import.meta.url), "utf8");
+		assert.match(talk, /useServerMode\(\)/);
+		// Outside server mode the control renders nothing.
+		cookie = "";
+		const { VoiceTalkControl } = await import("../components/voice/voice-talk.tsx");
+		const host = document.createElement("div");
+		document.body.appendChild(host);
+		const root = createRoot(host);
+		roots.push({ root, host });
+		await act(async () => root.render(<VoiceTalkControl kind="teach" onOpen={() => undefined} />));
+		await settle();
+		assert.equal(host.innerHTML, "");
 	});
 });

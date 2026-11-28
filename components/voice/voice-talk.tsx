@@ -2,16 +2,21 @@
 /**
  * FORK (voice, Phase 1 of docs/fork/plans/voice-session-plan.md): the talk
  * control in a teaching lesson's top bar, beside Notes (rule 1): an icon, no
- * word, its label in the tooltip. chat.tsx shows it on the server's site in
- * a teaching session only (rule 2); the desktop app never has it.
+ * word, its label in the tooltip. On the server's site in a teaching session
+ * only (rule 2); the desktop app never has it. The server-mode read lives
+ * here, not in the lesson screen: outside server mode this leaf renders
+ * nothing and the lesson screen renders no more often than before.
  */
 
 import { AudioLinesIcon } from "lucide-react";
 import { VOICE_TALK_LABEL } from "@/src/core";
 import { Hint } from "@/components/ui/hint";
 import { blurAfterPointerClick } from "@/components/focus-hygiene";
+import { useServerMode } from "@/components/settings/server-mode";
 
-export function VoiceTalkControl({ onOpen }: { onOpen: () => void }) {
+export function VoiceTalkControl({ kind, onOpen }: { kind: "teach" | "practice"; onOpen: () => void }) {
+	const server = useServerMode();
+	if (server !== true || kind === "practice") return null;
 	return (
 		<Hint label={VOICE_TALK_LABEL} side="bottom">
 			<button
