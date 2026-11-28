@@ -29,16 +29,18 @@ export interface UseChatSessionOptions {
 	initiallyInFlight?: boolean;
 	/** FORK (performance): the stamp of the record initialMessages came from. */
 	initialStamp?: string | null;
+	/** FORK (voice): true while the voice view is open (the per-turn voice flag). */
+	voiceTurn?: () => boolean;
 }
 
-export function useChatSession({ chatId, initialMessages, initialError, initiallyInFlight, initialStamp }: UseChatSessionOptions) {
+export function useChatSession({ chatId, initialMessages, initialError, initiallyInFlight, initialStamp, voiceTurn }: UseChatSessionOptions) {
 	// The model is per-mount (chatId-keyed component); onChange forces the
 	// re-render. The ref pattern keeps it stable across renders.
 	const modelRef = useRef<SessionModel | null>(null);
 	if (modelRef.current === null) {
 		// FORK (seamless sessions): a session another device holds moves here
 		// before a write (components/cloud/session-move.ts).
-		modelRef.current = new SessionModel({ chatId, initialMessages, initialError, initialStamp, moveGate: sessionMoveGate(chatId) });
+		modelRef.current = new SessionModel({ chatId, initialMessages, initialError, initialStamp, moveGate: sessionMoveGate(chatId), voiceTurn }); // FORK (voice): voiceTurn
 	}
 	const model = modelRef.current;
 	// The render VERSION — bumped by every model change, so the state memo

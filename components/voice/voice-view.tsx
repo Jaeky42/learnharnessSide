@@ -18,7 +18,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { MicIcon, MicOffIcon } from "lucide-react";
 import {
+	DELEGATION_FAILED_NOTE,
+	delegationAnswer,
+	fitCommentary,
 	LIVE_SPEAKER_LABEL,
+	UNCLEAR,
+	voiceQuestionOf,
+	type InterpretMode,
+	type VoiceInterpretation,
 	SpeakDriver,
 	VOICE_BUTTON,
 	VOICE_NEEDS_TEXT_VIEW,
@@ -37,6 +44,9 @@ import { fetchHere } from "@/components/cloud/session-move";
 import { useSessionHeld } from "@/components/cloud/cloud-state";
 import { useInteractionLayer } from "@/components/interaction-layers";
 import { VoiceBoard } from "./voice-board";
+import { VoiceEar, type EarContext } from "./voice-ear";
+import { askSideQuestion, sideAnswerProse, type SideQuestion } from "./voice-side";
+import type { QuestionVoiceHandle } from "@/components/question-dock";
 import { LessonCall, type LessonCallDeps, type LessonCallState } from "./lesson-call";
 import type { PeerConnectionLike, StreamLike } from "./live-call";
 
@@ -69,8 +79,35 @@ export interface VoiceViewProps {
 	compactionRunning?: boolean;
 	/** Back to text, and End: the call ends and the text view shows again. */
 	onClose: () => void;
+	/** Phase 2: the learner's spoken message to the teacher, sent as typing it would be. */
+	onSendMessage?: (text: string) => void;
+	/** Phase 2: the lesson step a side question is about, and its side conversation if it has one. */
+	sideSegment?: () => { segmentId: string; threadId?: string } | null;
+	/** Phase 2: the interpreter route and the side-question route (tests); the browser's own by default. */
+	interpret?: (text: string, mode: InterpretMode) => Promise<VoiceInterpretation>;
+	askSide?: (question: SideQuestion) => Promise<string | null>;
 	/** The call engine (tests); the browser's own by default. */
 	createCall?: (chatId: string, output: { setMuted: (muted: boolean) => void; play: (stream: unknown) => void }) => LessonCall;
+}
+
+/** The interpreter route; any failure reads as unclear (the voice asks back). */
+function browserInterpret(chatId: string) {
+	return async (text: string, mode: InterpretMode): Promise<VoiceInterpretation> => {
+		try {
+			const response = await fetch(`/api/chats/${encodeURIComponent(chatId)}/voice/interpret`, {
+				method: "POST", credentials: "same-origin", cache: "no-store",
+				headers: { "content-type": "application/json", "x-learnharness-voice": "1" },
+				body: JSON.stringify({ text, mode }),
+			});
+			if (!response.ok) return UNCLEAR;
+			const body = (await response.json()) as { interpretation?: { kind?: unknown } };
+			// The server read the model's reply strictly; here only its kind is checked.
+			const kind = body.interpretation?.kind;
+			return kind === "answer" || kind === "question" || kind === "message" || kind === "to-voice" ? (body.interpretation as VoiceInterpretation) : UNCLEAR;
+		} catch {
+			return UNCLEAR;
+		}
+	};
 }
 
 function browserCall(chatId: string, output: { setMuted: (muted: boolean) => void; play: (stream: unknown) => void }): LessonCall {
@@ -153,6 +190,47 @@ export function VoiceView(props: VoiceViewProps) {
 	// A modal surface for the app's keyboard: the lesson's shortcuts (notes aside,
 	// chat.tsx) don't reach the screen under it, and Esc is claimed and does nothing.
 	useInteractionLayer({ kind: "modal", enabled: true, rootRef, onClose: () => "blocked" });
+
+	// Phase 2: the ear. It reads what is open from the latest props, marks and
+	// sends answers through the question box, and sends messages to the teacher.
+	const dockRef = useRef<QuestionVoiceHandle | null>(null);
+	const live = useRef(props);
+	live.current = props;
+	const [ear] = useState(() => new VoiceEar({
+		now: () => Date.now(),
+		setTimeout: (run, ms) => window.setTimeout(run, ms),
+		clearTimeout: (handle) => window.clearTimeout(handle as number),
+		context: (): EarContext => {
+			const { pending: open, pluginQuestionOpen: plugin, busy: writing } = live.current;
+			if (plugin) return { kind: "none" };
+			if (open) {
+				const question = voiceQuestionOf(open.tool, open.toolCallId, open.input);
+				return question ? { kind: "question", toolCallId: open.toolCallId, question } : { kind: "none" };
+			}
+			return writing ? { kind: "none" } : { kind: "idle" };
+		},
+		interpret: (text, mode) => (live.current.interpret ?? browserInterpret(chatId))(text, mode),
+		dock: () => dockRef.current,
+		sendMessage: (text) => live.current.onSendMessage?.(text),
+		say: (content) => call.say(content),
+		setHeld: (held) => call.setHeld(held),
+		expectTeacher: () => call.expectTeacher(),
+	}));
+	// Phase 2: a delegation is put to the side-question route, one at a time, in order.
+	const delegations = useRef<Promise<void>>(Promise.resolve());
+	useEffect(() => {
+		call.onLearnerDelta = (delta, now) => ear.hear(delta, now);
+		call.onDelegation = (id) => {
+			const text = ear.claimForDelegation();
+			delegations.current = delegations.current.then(async () => {
+				const segment = live.current.sideSegment?.() ?? null;
+				const answer = text && segment ? await (live.current.askSide ?? askSideQuestion)({ chatId, ...segment, text }) : null;
+				const prose = answer ? sideAnswerProse(answer) : "";
+				call.answerDelegation(id, prose ? fitCommentary(delegationAnswer, prose) : [DELEGATION_FAILED_NOTE]);
+			}).catch(() => undefined);
+		};
+		return () => { call.onLearnerDelta = null; call.onDelegation = null; ear.dispose(); };
+	}, [call, ear, chatId]);
 	// The session went to another device: the call ends now, not at the next keep-alive.
 	// Held when the view opened is the move that starting the call makes, so only
 	// a change to held, after it had been here, counts.
@@ -276,6 +354,7 @@ export function VoiceView(props: VoiceViewProps) {
 						preparing={props.preparing}
 						compactionRunning={props.compactionRunning}
 						phase={props.phase}
+						voice={dockRef}
 					/>
 					</div>
 				</div>

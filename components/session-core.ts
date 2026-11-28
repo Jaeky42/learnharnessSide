@@ -136,6 +136,9 @@ export interface SessionModelDeps {
 	/** FORK (seamless sessions): moves a session another device holds here
 	 *  before a write (components/cloud/session-move.ts). Absent: as upstream. */
 	moveGate?: SessionMoveGate;
+	/** FORK (voice): true while the voice view is open: each input event then
+	 *  carries the per-turn voice flag (the note to the teacher). Absent: as upstream. */
+	voiceTurn?: () => boolean;
 }
 
 /** FORK (seamless sessions): the session hook's gate (session-move.ts's
@@ -358,6 +361,8 @@ export class SessionModel {
 	private onReattachSettled?: () => void;
 	/** FORK (seamless sessions): see SessionMoveGate. */
 	moveGate?: SessionMoveGate;
+	/** FORK (voice): see SessionModelDeps.voiceTurn. */
+	voiceTurn?: () => boolean;
 	/** The hook's re-render trigger (set by the adapter). */
 	onChange?: () => void;
 
@@ -437,6 +442,7 @@ export class SessionModel {
 		this.pollMs = opts.pollMs ?? TURN_POLL_MS;
 		this.waitMaxMs = opts.waitMaxMs ?? TURN_WAIT_MAX_MS;
 		this.moveGate = opts.moveGate; // FORK (seamless sessions)
+		this.voiceTurn = opts.voiceTurn; // FORK (voice)
 		this.onChange = opts.onChange;
 		this.onReattachSettled = opts.onReattachSettled;
 		if (typeof opts.initialStamp === "string") this.rememberStamp(opts.initialStamp);
@@ -739,7 +745,8 @@ export class SessionModel {
 	 *  question answers are excluded: a busy refusal needs explicit retry,
 	 *  never an automatic second grading attempt. */
 	async postInputEvent(input: ChatInput, signal?: AbortSignal, onPostPending?: (pending: boolean) => void): Promise<Response> {
-		const body = JSON.stringify({ chatId: this.chatId, input });
+		// FORK (voice): the per-turn voice flag rides the input while the voice view is open.
+		const body = JSON.stringify({ chatId: this.chatId, input: this.voiceTurn?.() ? { ...input, voice: true } : input });
 		const init: RequestInit = {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },

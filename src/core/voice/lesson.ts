@@ -28,6 +28,13 @@ export const VOICE_LESSON_INSTRUCTIONS = [
 	"- While the next part is being prepared you may say so in a few words. Do not fill the wait with new material.",
 ].join("\n");
 
+/**
+ * The note to the teacher (decision 9), approved by the owner with the plan:
+ * added to the one model request of a turn the learner takes by voice, never
+ * stored or shown. Change a word only with the owner's approval.
+ */
+export const VOICE_TEACHER_NOTE = "The learner is taking this part of the lesson by voice. A voice will speak your message aloud, and the learner sees a board that shows only your formulas, diagrams and tables. Keep this step short: one idea, three to five sentences of prose. Put anything that has to be seen in a block of its own (a formula, a diagram, a table) and refer to it in the prose. End with a question, as usual. Do not mention this note.";
+
 // ─── The numbers ─────────────────────────────────────────────────────────────
 
 /**

@@ -105,6 +105,12 @@ export class LessonCall {
 	private startedWall: number | null = null;
 	private readonly pacer = new HandoverPacer();
 	private busy = false;
+	/** Phase 2: while the learner's words are being worked out, nothing new is handed over. */
+	private held = false;
+	/** Phase 2: each of the learner's transcript fragments (the voice view's ear). */
+	onLearnerDelta: ((delta: string, now: number) => void) | null = null;
+	/** Phase 2: a delegation is answered by the page (a side question); without it, Phase 1's sentence. */
+	onDelegation: ((id: string) => void) | null = null;
 	/** Something was handed over (or the learner spoke) since the voice's last words: its next words start a new caption line. */
 	private tutorTurnEnded = true;
 	/** Sent on the data channel, in order (tests and the browser run read it). */
@@ -166,10 +172,40 @@ export class LessonCall {
 		this.busy = busy;
 	}
 
+	/** Phase 2: hold the lesson's hand-overs while the learner's words are worked out (silent context still goes). */
+	setHeld(held: boolean): void {
+		this.held = held;
+		if (!held) this.pump();
+	}
+
+	/** Phase 2: the learner's answer or message went to the teacher (the "being prepared" note may cover the wait). */
+	expectTeacher(): void {
+		this.pacer.expectTeacher();
+	}
+
+	/** Phase 2: a note for the voice, out of the lesson's order (asking back, asking how sure); it goes ahead of held pieces once the voice is free. */
+	say(content: string): void {
+		const item: VoiceOutgoing = { event: "commentary", content, what: "ear" };
+		if (this.state.phase !== "live") return;
+		if (this.send({ type: "session.commentary.append", content, delegation_id: null })) {
+			this.pacer.sentOutside(item, this.deps.now());
+			this.tutorTurnEnded = true;
+		}
+	}
+
+	/** Phase 2: the answer to a delegation, bound to its id, in order (each part within the commentary limit). */
+	answerDelegation(id: string, parts: readonly string[]): void {
+		if (this.state.phase !== "live") return;
+		for (const content of parts) {
+			if (this.send({ type: "session.commentary.append", content, delegation_id: id })) this.tutorTurnEnded = true;
+		}
+		this.pacer.sentOutside({ event: "commentary", content: parts.join(" "), what: "delegation" }, this.deps.now());
+	}
+
 	private pump(): void {
 		if (this.state.phase !== "live") return;
 		for (;;) {
-			const item = this.pacer.next(this.deps.now(), { busy: this.busy, hold: this.state.away });
+			const item = this.pacer.next(this.deps.now(), { busy: this.busy, hold: this.state.away || this.held });
 			if (!item) break;
 			this.deliver(item);
 		}
@@ -352,6 +388,7 @@ export class LessonCall {
 				if (!fragment.delta) return;
 				this.pacer.noteLearnerWords(now);
 				this.tutorTurnEnded = true;
+				this.onLearnerDelta?.(fragment.delta, now);
 				this.set({ captions: addCaption(this.state.captions, { speaker: "learner", ...fragment }) });
 				return;
 			}
@@ -366,7 +403,9 @@ export class LessonCall {
 			}
 			case "session.delegation.created": {
 				const id = (event.delegation as { id?: unknown } | undefined)?.id;
-				if (typeof id === "string" && id && this.send({ type: "session.commentary.append", content: DELEGATION_NOT_YET, delegation_id: id })) this.tutorTurnEnded = true;
+				if (typeof id !== "string" || !id) return;
+				if (this.onDelegation) { this.onDelegation(id); return; }
+				if (this.send({ type: "session.commentary.append", content: DELEGATION_NOT_YET, delegation_id: id })) this.tutorTurnEnded = true;
 				return;
 			}
 			case "session.paused":

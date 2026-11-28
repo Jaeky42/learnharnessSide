@@ -222,6 +222,28 @@ export interface QuestionDockProps {
 	layoutRequest?: QuestionLayoutRequest | null;
 	/** Reports the solved layout (null when off or unmounted). */
 	onLayout?: (layout: QuestionLayout | null) => void;
+	/** FORK (voice): the voice view marks an answer heard by voice in the form
+	 *  (and may submit it through the form's own submit). Absent: as upstream. */
+	voice?: { current: QuestionVoiceHandle | null };
+}
+
+/** FORK (voice): what the voice view may set in the open form (0-based display indices). */
+export interface QuestionVoiceDraft {
+	options?: number[];
+	dontKnow?: boolean;
+	/** An ask question's "Other" text (an answer that is none of its options). */
+	other?: string;
+	/** A question answered in words. */
+	text?: string;
+	/** One of CONFIDENCE_STOPS. */
+	confidence?: number;
+	thinking?: string;
+}
+export interface QuestionVoiceHandle {
+	/** Mark the draft in the form; with submit, submit it after the form has rendered it. */
+	apply(draft: QuestionVoiceDraft, submit: boolean): void;
+	/** The confidence on the bar now (a stop). */
+	confidence(): number;
 }
 
 export function QuestionDock({
@@ -245,6 +267,7 @@ export function QuestionDock({
 	workingRef,
 	layoutRequest,
 	onLayout,
+	voice, // FORK (voice)
 }: QuestionDockProps) {
 	// The probe-phase names (owner, 2026-10-09) canonicalize onto their
 	// teach twins for every dock concern — parse dispatch, labels, kinds:
@@ -306,6 +329,7 @@ export function QuestionDock({
 					compactionRunning={compactionRunning}
 					layoutRequest={layoutRequest}
 					onLayout={onLayout}
+					voice={voice} // FORK (voice)
 				/>
 			</div>
 		</>
@@ -401,6 +425,7 @@ function QuestionDockForm({
 	workingRef,
 	layoutRequest,
 	onLayout,
+	voice, // FORK (voice)
 }: Omit<QuestionDockProps, "expanded" | "onExpand" | "reveal">) {
 	const kind = toolQuestionKind(toolName);
 	const controller = useOptionalInteractionLayers();
@@ -589,6 +614,39 @@ function QuestionDockForm({
 	 * law as the practice dock — dictated answers rarely focus the field.
 	 * Rides submit() so the dictation-flush law is shared, not forked. */
 	useEnterSubmits(submit, rootRef);
+
+	// FORK (voice): an answer heard by voice is marked here, where the learner
+	// sees it, and sent through this form's own submit (the builder and the
+	// grading a tap uses). The submit waits for the render that shows it.
+	const voiceSubmitRef = useRef(false);
+	const submitLatest = useRef(submit);
+	submitLatest.current = submit;
+	const [voiceRevision, setVoiceRevision] = useState(0);
+	useEffect(() => {
+		if (!voiceSubmitRef.current) return;
+		voiceSubmitRef.current = false;
+		submitLatest.current();
+	}, [voiceRevision]);
+	useLayoutEffect(() => {
+		if (!voice) return;
+		const handle: QuestionVoiceHandle = {
+			apply(draft, submitAfter) {
+				if (draft.dontKnow) setSel({ selected: new Set(), otherSelected: false, dontKnow: true });
+				else if (draft.other !== undefined) {
+					setOther(draft.other);
+					setSel((prev) => ({ selected: selectMode === "multi-select" ? prev.selected : new Set(), otherSelected: true, dontKnow: false }));
+				} else if (draft.options) setSel({ selected: new Set(draft.options), otherSelected: false, dontKnow: false });
+				if (draft.text !== undefined) { answerTextRef.current = draft.text; setText(draft.text); }
+				if (draft.thinking !== undefined) { thinkingTextRef.current = draft.thinking; setThinking(draft.thinking); }
+				if (draft.confidence !== undefined && CONFIDENCE_STOPS.includes(draft.confidence)) setConfIdx(CONFIDENCE_STOPS.indexOf(draft.confidence));
+				if (submitAfter) voiceSubmitRef.current = true;
+				setVoiceRevision((n) => n + 1);
+			},
+			confidence: () => CONFIDENCE_STOPS[formValues.current.confIdx] ?? CONFIDENCE_STOPS[DEFAULT_CONFIDENCE_INDEX]!,
+		};
+		voice.current = handle;
+		return () => { if (voice.current === handle) voice.current = null; };
+	}, [voice, selectMode]);
 
 	// Selecting Other never clears the thinking field — two channels, the
 	// answer and the reasoning behind it, side by side.

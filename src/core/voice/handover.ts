@@ -142,3 +142,25 @@ export const DELEGATION_NOT_YET = "You can't look that up by voice yet. Tell the
 export function continuePiece(text: string): string {
 	return `Carry on with this, in your own words: ${text}`;
 }
+
+// ─── Phase 2: answers and questions by voice ─────────────────────────────────
+
+/** DRAFT (Phase 2). Decision 11b: an answer was said with no confidence; the voice asks before it is sent. */
+export const ASK_CONFIDENCE_NOTE = "The learner chose an answer but didn't say how sure they are. Ask them in a few words how sure they are. Don't comment on the answer.";
+
+/** DRAFT (Phase 2). The reply to that question couldn't be understood: asked once more. */
+export const ASK_CONFIDENCE_AGAIN_NOTE = "That wasn't clear. Ask once more, briefly, how sure they are, for example as a percentage.";
+
+/** DRAFT (Phase 2). Still not understood: the answer stays marked on screen for a tap. */
+export const CONFIDENCE_ON_SCREEN_NOTE = "Tell the learner in a sentence that they can set how sure they are on the screen and tap Submit answer.";
+
+/** DRAFT (Phase 2). Decision 5: what the learner said couldn't be taken as an answer; nothing was sent. */
+export const ASK_BACK_NOTE = "What the learner said couldn't be taken as an answer, and nothing was sent. Ask them briefly to say their answer again.";
+
+/** DRAFT (Phase 2). The answer to what the learner asked (a delegation), bound to its id. */
+export function delegationAnswer(text: string): string {
+	return `Here is the answer to what the learner asked. Say it in your own words, briefly: ${text}`;
+}
+
+/** DRAFT (Phase 2). The side question failed or was refused. */
+export const DELEGATION_FAILED_NOTE = "That couldn't be looked up just now. Tell the learner so in a sentence.";

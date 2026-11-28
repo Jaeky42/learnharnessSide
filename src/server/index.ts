@@ -100,6 +100,7 @@ export { obsidianStatusResponse, obsidianControlResponse } from "./obsidian-sync
 export { voiceTrialAvailable, voiceTrialSessionResponse, voiceTrialHangupResponse, voiceTrialChatGPTModelsResponse } from "./voice-trial.ts";
 // FORK (voice): Phase 1, the call for a lesson (server mode only).
 export { voiceLessonSessionResponse, voiceLessonAliveResponse, voiceLessonHangupResponse } from "./voice-lesson.ts";
+export { voiceLessonInterpretResponse } from "./voice-interpret.ts";
 // FORK (cloud sync): Phase 5, pairing, and this copy's own sync control.
 export { desktopsResponse, pairResponse, helloResponse, unpairSelfResponse, sessionsExchangeResponse, sessionBundleResponse, sessionTakeResponse, sessionPictureResponse, graphLogResponse, mapsExchangeResponse, flashcardsExchangeResponse } from "./sync/http.ts";
 export { heldElsewhereResponse, holdsSession } from "./sync/engine.ts";

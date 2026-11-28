@@ -326,6 +326,7 @@ export function Chat({
 	// settled terminal's callback — a stable ref assigned below, once
 	// syncFromServer exists (refs, not closures: no stale capture).
 	const reattachSettledRef = useRef<() => void>(() => {});
+	const voiceOpenRef = useRef(false); // FORK (voice): set below, read by the session's sends
 
 	// THE SESSION HOOK (Wave D, owner-approved 2026-09-26): the app-owned
 	// replacement for useChat + the AI-SDK transport. The record is native
@@ -334,7 +335,7 @@ export function Chat({
 	// ({chatId, input} — the stash indirection died with the SDK), and the
 	// turn stream is the VERBATIM AgentEvent passthrough the server emits.
 	const { canonicalMessages, reconciliation, reconcile, pluginQuestionAvailability, pluginQuestionDraft, pluginProblemAvailability, pluginProblemDraft, dismissPluginQuestion, readRecord, messages, nativeMessages, hasConfirmedConversation, contextTokens, send, continueIfOwed, steer, steerQueue, submitAnswer, dismissQuestion, dismissProblem, questionDraft, saveQuestionDraft, status, evaluating, error, stop, clearError, resumeStream, setReattachSettled, recordUnchanged, canonicalNow, readUsage } =
-		useChatSession({ chatId, initialMessages, initialError, initiallyInFlight, initialStamp });
+		useChatSession({ chatId, initialMessages, initialError, initiallyInFlight, initialStamp, voiceTurn: () => voiceOpenRef.current }); // FORK (voice): voiceTurn
 
 	const controller = useOptionalInteractionLayers();
 	const sessionFindScopeRef = useRef<HTMLDivElement | null>(null);
@@ -1279,7 +1280,6 @@ export function Chat({
 	// Only its talk control can open it, and the control shows only on the
 	// server's site in a teaching session (components/voice/voice-talk.tsx).
 	const [voiceOpen, setVoiceOpen] = useState(false);
-	const voiceOpenRef = useRef(false);
 	voiceOpenRef.current = voiceOpen;
 	useEffect(() => {
 		// Opened with the keyboard, the drawer puts the cursor in the note's
@@ -2358,6 +2358,12 @@ export function Chat({
 				preparing={submissionRunner.occupied}
 				compactionRunning={compacting}
 				onClose={() => setVoiceOpen(false)}
+				onSendMessage={(text) => { void prepareText(text); }}
+				sideSegment={() => {
+					const segmentId = sideSegmentId(nativeMessages);
+					const thread = segmentId ? sideThread.threads.find((entry) => entry.anchor.messageId === segmentId) : undefined;
+					return segmentId ? { segmentId, ...(thread ? { threadId: thread.id } : {}) } : null;
+				}}
 			/>
 		)}
 		</CitationActionsContext.Provider>
