@@ -108,6 +108,39 @@ Each phase ends with tests, typecheck and lint, a browser run in server mode at 
 - The docs: a topic file `docs/fork/voice.md` loaded through `CLAUDE.md`, the map, `status.md`, the list of upstream files edited.
 - An independent review of the session route and the key handling; then both branches with the owner's approval, the server first (the Windows app gets no visible change).
 
+## Phase 1, as built
+
+On the working branch `claude/brave-knuth-kt24vk` (commits `220d630` to `1d16454`); shipped nowhere. **Its on-screen words (`src/core/voice/screens.ts`) and the wording handed to the voice during a call (`src/core/voice/handover.ts`) are drafts, waiting for the owner's approval.** The voice's instructions are the approved text, pinned word for word by a test.
+
+- **The talk control** (`components/voice/voice-talk.tsx`): an icon in the lesson's top bar beside Notes, on the server's site, in a teaching lesson. It reads the server-mode marker itself, so the lesson screen reads nothing new and renders as before in the desktop app.
+- **The voice view** (`components/voice/voice-view.tsx`): a full-screen layer over the lesson: a status line and Back to text; the board (`voice-board.tsx`); the real question box (`QuestionDock`); captions; Mute and End (and Carry on while paused). It is a modal interaction layer, and the lesson under it is inert, so the lesson's shortcuts (F2, find, dictation, the Drawing Pad, the notes drawer) do nothing while it is open. Back to text and End both end the call.
+- **The call** (`components/voice/lesson-call.ts`, on Phase 0's engine `live-call.ts`): `POST /api/chats/<id>/voice/session`, `…/alive` (a keep-alive every 60 seconds) and `…/hangup` (`src/server/voice-lesson.ts`). Server mode only; a teaching session only; the session's configuration is built from the server's constants alone (the approved instructions, the trial's default model, the voice `marin`, a pause after 180 seconds of silence that speech wakes). The key never reaches the browser and nothing is logged.
+- **What is spoken** (`src/core/voice/speak.ts`, pure): the splitter (`src/core/voice/blocks.ts`) cuts the teacher's message, as it streams, into prose blocks and visual blocks. Each prose block is handed to the voice once, in order, at most 500 estimated tokens a piece; visual blocks go to the board, and the voice is told what the board now shows. A pacer hands over one piece at a time: the next goes once the voice has spoken and both sides have been quiet for 1.2 seconds, or after 15 seconds with no words.
+- **A question** opens in the question box and the voice is handed its text and options, never its answer. A tap answers through the lesson's own path; the voice is then handed the result (for multiple choice the verdict and the teacher's explanation, as the page grades it; for a written answer only that it was sent).
+- **Leaving the app:** the voice's sound is muted, the model is told silently that the learner is away, and nothing more is handed over; on return it is told to recap in a sentence and carry on. Closing the tab ends the call.
+- **Nothing is stored or synced.** No browser storage, no new field in the chat record, no sync change.
+
+### Rulings made while building (for the owner to review)
+
+1. **A keep-alive route.** The server ends a call whose page has sent no keep-alive for 10 minutes, and the page ends its call when the keep-alive is refused (the server restarted, or the session moved to another device).
+2. **One call per lesson:** a new call for a lesson hangs up the old one (a reload, a second tab). At most 8 lesson calls at once on a copy.
+3. **Opening the view:** everything already complete in the lesson counts as said; the voice gets the latest step as silent context and says where the lesson stands. A paragraph still being written is spoken once it completes.
+4. **A step** runs from one learner input to the next. A new step with no visuals clears the board.
+5. **The pacer's numbers** (1.2 seconds of quiet; 15 seconds).
+6. **"The next part is being prepared" is said once,** after a result, when the teacher is still writing after 6 seconds of quiet (a small piece of Phase 2's bridge).
+7. **Letters:** a multi-select question shows no letters on screen; the voice still reads A, B, C by position.
+8. **A check that waits behind Open** in the text view is shown open in the voice view; the text view's own fold state is unchanged.
+9. **Esc does nothing** in the voice view. Its meaning is the owner's to decide.
+10. **Hang-up is not a session write:** `…/voice/hangup` is left out of the held-session rule (`sessionWritePath`), so a call can be ended after its lesson moved to another device; starting a call and the keep-alive are still refused there.
+11. **With a question open the board is as tall as its visuals** (at most a third of the view) and the question box takes the rest; the captions shrink to two lines.
+12. **A moved lesson's call ends with "The call dropped."** (the trial's sentence).
+
+### Checked, and not
+
+- **Checked:** the new tests (`tests/voice-blocks`, `voice-board`, `voice-speak`, `voice-lesson-route`, `voice-lesson-call`, `voice-view-ui`) and the neighbouring suites; an independent verifier's run (typecheck and lint clean; every test file but the known sandbox failures passing; the prefix property of the splitter on 344 prefixes; no path that hands the voice an open question's answer); a read-only security review (pass with fixes, all applied: a failed call closes its session, hang-up after a move, a hang-up when the tab closes, a second holder check after OpenAI answers, a bounded body read); a browser run at iPhone size, at 375 × 667 and at 1280 × 800 with a scripted stand-in for the call and for the teacher.
+- **Known limits:** a call created at OpenAI whose answer can't be read is one this server can't hang up; nothing hangs calls up when the server stops; the trial page's calls are capped apart from lesson calls; a multi-commentary queue, a commentary waking a paused call and silent context not cutting speech are assumptions about GPT-Live.
+- **Not checked:** the real voice service, a real iPhone or microphone, the real server's voice routes from a browser, the two server timers in real time.
+
 ## The two texts, approved by the owner
 
 Approved as written, with the plan. Change a word only with the owner's approval.
