@@ -2,7 +2,7 @@
 
 A teaching lesson can be taken as a spoken conversation. A talk control switches the lesson to a full-screen voice view: a board, live captions, the question box, mute and end. The learner's chosen model still writes the lesson; OpenAI's GPT-Live speaks it and listens. "Back to text" returns to the written lesson, which holds everything that happened.
 
-**State:** the first plan (a session kind of its own) was approved and its Phase 0, an iPhone trial page, was built, shipped to the server's branch and tried by the owner ("the voice works"). The owner then moved voice inside the lesson (decision 3b). **This file is the plan for that, written again, and the owner approved it whole** ("Approve all, start Phase 1": the phases, the eleven smaller rules and both texts as written). Phase 1 is being built on the working branch; nothing of Phases 1 to 3 has shipped. Change a decision only with the owner's approval.
+**State:** the first plan (a session kind of its own) was approved and its Phase 0, an iPhone trial page, was built, shipped to the server's branch and tried by the owner ("the voice works"). The owner then moved voice inside the lesson (decision 3b). **This file is the plan for that, written again, and the owner approved it whole** ("Approve all, start Phase 1": the phases, the eleven smaller rules and both texts as written). Phase 1 is built and on the server's branch (`ab839b9`; not on `side-tutor`), untried with the real service; Phases 2 and 3 are not built. Change a decision only with the owner's approval.
 
 ## The owner's decisions
 
@@ -114,7 +114,7 @@ Each phase ends with tests, typecheck and lint, a browser run in server mode at 
 
 ## Phase 1, as built
 
-On the working branch `claude/brave-knuth-kt24vk` (commits `220d630` to `1d16454`); shipped nowhere. **Its on-screen words (`src/core/voice/screens.ts`) and the wording handed to the voice during a call (`src/core/voice/handover.ts`) are approved by the owner** ("i approve them", after a review page with screenshots and both lists; the owner first asked what Carry on does). Change a word in either file only with the owner's approval. The voice's instructions are the approved text, pinned word for word by a test.
+Commits `220d630` to `ab839b9`, on the server's branch only (`docs/fork/history/ship-log.md`). **Its on-screen words (`src/core/voice/screens.ts`) and the wording handed to the voice during a call (`src/core/voice/handover.ts`) are approved by the owner** ("i approve them", after a review page with screenshots and both lists; the owner first asked what Carry on does). Change a word in either file only with the owner's approval. The voice's instructions are the approved text, pinned word for word by a test.
 
 - **The talk control** (`components/voice/voice-talk.tsx`): an icon in the lesson's top bar beside Notes, on the server's site, in a teaching lesson. It reads the server-mode marker itself, so the lesson screen reads nothing new and renders as before in the desktop app.
 - **The voice view** (`components/voice/voice-view.tsx`): a full-screen layer over the lesson: a status line and Back to text; the board (`voice-board.tsx`); the real question box (`QuestionDock`); captions; Mute and End (and Carry on while paused). It is a modal interaction layer, and the lesson under it is inert, so the lesson's shortcuts (F2, find, dictation, the Drawing Pad, the notes drawer) do nothing while it is open. Back to text and End both end the call.
