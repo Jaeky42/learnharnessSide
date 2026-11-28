@@ -3,7 +3,8 @@
  * of wording handed to the voice model other than its approved instructions
  * (src/core/voice/lesson.ts), in one place, as pure functions.
  *
- * ALL OF THESE ARE DRAFTS for the owner's approval. Each is short and
+ * APPROVED BY THE OWNER ("i approve them", after the Phase 1 review page):
+ * change a word only with the owner's approval. Each is short and
  * literal. What is handed over is commentary (the voice says it, in its own
  * words) unless it says "silent": that is thinking, context the voice keeps
  * but doesn't say. No function here is ever given a question's correct
@@ -15,7 +16,7 @@ import type { VoiceVisualKind } from "./blocks.ts";
 
 // ─── The lesson's steps ──────────────────────────────────────────────────────
 
-/** One piece of the teacher's prose, to be said. DRAFT. */
+/** One piece of the teacher's prose, to be said. */
 export function sayPiece(text: string): string {
 	return `Say this next, in your own words: ${text}`;
 }
@@ -35,12 +36,12 @@ function boardList(visuals: readonly VoiceVisualKind[]): string {
 	return `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 }
 
-/** Something new is on the board. DRAFT. */
+/** Something new is on the board. */
 export function boardNote(visuals: readonly VoiceVisualKind[]): string {
 	return `The board now shows ${boardList(visuals)}. Point the learner to it; don't read it out.`;
 }
 
-/** The lesson shows something only the text view can (rule 5). DRAFT. */
+/** The lesson shows something only the text view can (rule 5). */
 export function textViewOnly(what: "question" | "demo" | "figure"): string {
 	if (what === "question") return "The next question can only be answered in the text view. Tell the learner so in a sentence, and wait.";
 	if (what === "demo") return "The lesson now has an interactive demo, which only the text view shows. Mention it in a sentence.";
@@ -60,7 +61,7 @@ export interface VoiceQuestion {
 	multi: boolean;
 }
 
-/** Ask the open question. DRAFT. */
+/** Ask the open question. */
 export function askQuestion(question: VoiceQuestion): string {
 	const parts = ["Ask the learner this question, then wait. Don't hint at the answer. The learner answers on the screen."];
 	parts.push(`Question: ${question.prompt}`);
@@ -94,7 +95,7 @@ export type VoiceResult =
 
 const quoted = (list: readonly string[]) => list.map((s) => `"${s}"`).join(" and ");
 
-/** The result to say once the learner answered. DRAFT. */
+/** The result to say once the learner answered. */
 export function resultNote(result: VoiceResult): string {
 	switch (result.type) {
 		case "quiz": {
@@ -111,33 +112,33 @@ export function resultNote(result: VoiceResult): string {
 
 // ─── The call around the lesson ──────────────────────────────────────────────
 
-/** Silent: the latest step of the lesson, when the view opens mid-lesson (rule 9). DRAFT. */
+/** Silent: the latest step of the lesson, when the view opens mid-lesson (rule 9). */
 export function lessonContext(text: string): string {
 	return `Context only, don't say it: the lesson's latest part reads: ${text}`;
 }
 
-/** The first thing to say when the view opens. DRAFT. */
+/** The first thing to say when the view opens. */
 export function openingNote(midLesson: boolean): string {
 	if (!midLesson) return "The learner has just switched to voice, at the start of the lesson. Greet them in a sentence and say the first part is being prepared.";
 	return "The learner has just switched to voice in the middle of the lesson. In one sentence, say where the lesson stands, using only the context you were given. Don't go back over earlier steps.";
 }
 
-/** Silent: the page was hidden (another app, the lock screen). DRAFT. */
+/** Silent: the page was hidden (another app, the lock screen). */
 export const AWAY_NOTE = "The learner has left the screen and can't hear you. Stop talking and wait until you are told they are back.";
 
-/** The page is shown again. DRAFT. */
+/** The page is shown again. */
 export const BACK_NOTE = "The learner is back. Recap in one short sentence where you were, then carry on.";
 
-/** The voice has said its last piece and the teacher is still writing the next. DRAFT. */
+/** The voice has said its last piece and the teacher is still writing the next. */
 export const PREPARING_NOTE = "The next part is still being prepared. Say so in a few words, then wait.";
 
-/** A tap on Carry on while the call is paused after silence. DRAFT. */
+/** A tap on Carry on while the call is paused after silence. */
 export const WAKE_NOTE = "The learner tapped to carry on. Say in a few words that you are listening.";
 
-/** Phase 1's answer to a delegation, bound to its id. DRAFT. */
+/** Phase 1's answer to a delegation, bound to its id. */
 export const DELEGATION_NOT_YET = "You can't look that up by voice yet. Tell the learner so in a sentence, and that they can ask the Tutor in the text view.";
 
-/** A long piece cut in parts: every part after the first. DRAFT. */
+/** A long piece cut in parts: every part after the first. */
 export function continuePiece(text: string): string {
 	return `Carry on with this, in your own words: ${text}`;
 }

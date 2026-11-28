@@ -114,7 +114,7 @@ Each phase ends with tests, typecheck and lint, a browser run in server mode at 
 
 ## Phase 1, as built
 
-On the working branch `claude/brave-knuth-kt24vk` (commits `220d630` to `1d16454`); shipped nowhere. **Its on-screen words (`src/core/voice/screens.ts`) and the wording handed to the voice during a call (`src/core/voice/handover.ts`) are drafts, waiting for the owner's approval.** The voice's instructions are the approved text, pinned word for word by a test.
+On the working branch `claude/brave-knuth-kt24vk` (commits `220d630` to `1d16454`); shipped nowhere. **Its on-screen words (`src/core/voice/screens.ts`) and the wording handed to the voice during a call (`src/core/voice/handover.ts`) are approved by the owner** ("i approve them", after a review page with screenshots and both lists; the owner first asked what Carry on does). Change a word in either file only with the owner's approval. The voice's instructions are the approved text, pinned word for word by a test.
 
 - **The talk control** (`components/voice/voice-talk.tsx`): an icon in the lesson's top bar beside Notes, on the server's site, in a teaching lesson. It reads the server-mode marker itself, so the lesson screen reads nothing new and renders as before in the desktop app.
 - **The voice view** (`components/voice/voice-view.tsx`): a full-screen layer over the lesson: a status line and Back to text; the board (`voice-board.tsx`); the real question box (`QuestionDock`); captions; Mute and End (and Carry on while paused). It is a modal interaction layer, and the lesson under it is inert, so the lesson's shortcuts (F2, find, dictation, the Drawing Pad, the notes drawer) do nothing while it is open. Back to text and End both end the call.
