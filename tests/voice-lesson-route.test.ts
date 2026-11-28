@@ -115,7 +115,9 @@ describe("POST /api/chats/<id>/voice/session", () => {
 		assert.equal(sent.session.instructions, core.VOICE_LESSON_INSTRUCTIONS);
 		assert.equal(sent.session.model, core.LIVE_DEFAULT_MODEL);
 		assert.equal(sent.session.audio.output.voice, "marin");
-		assert.equal(sent.session.idle_timeout_s, 180);
+		// GPT-Live refuses a session whose idle_timeout_s is above 60 (met on the real service).
+		assert.equal(sent.session.idle_timeout_s, 60);
+		assert.ok(sent.session.idle_timeout_s <= 60);
 		assert.deepEqual(sent.session.wake_policy, { type: "speech" });
 		assert.ok(!String(calls[0]!.init.body).includes(teach.id), "nothing about the lesson goes to OpenAI");
 		assert.deepEqual(voiceLessonCalls(), [{ sessionId: "live_1", chatId: teach.id }]);
