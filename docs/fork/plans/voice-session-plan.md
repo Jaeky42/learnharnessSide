@@ -2,7 +2,7 @@
 
 A teaching lesson can be taken as a spoken conversation. A talk control switches the lesson to a full-screen voice view: a board, live captions, the question box, mute and end. The learner's chosen model still writes the lesson; OpenAI's GPT-Live speaks it and listens. "Back to text" returns to the written lesson, which holds everything that happened.
 
-**State:** the first plan (a session kind of its own) was approved and its Phase 0, an iPhone trial page, was built, shipped to the server's branch and tried by the owner ("the voice works"). The owner then moved voice inside the lesson (decision 3b). **This file is the plan for that, written again; Phases 1 to 3 below are waiting for the owner's approval and nothing of them is built.** Change a decision only with the owner's approval.
+**State:** the first plan (a session kind of its own) was approved and its Phase 0, an iPhone trial page, was built, shipped to the server's branch and tried by the owner ("the voice works"). The owner then moved voice inside the lesson (decision 3b). **This file is the plan for that, written again, and the owner approved it whole** ("Approve all, start Phase 1": the phases, the eleven smaller rules and both texts as written). Phase 1 is being built on the working branch; nothing of Phases 1 to 3 has shipped. Change a decision only with the owner's approval.
 
 ## The owner's decisions
 
@@ -108,9 +108,9 @@ Each phase ends with tests, typecheck and lint, a browser run in server mode at 
 - The docs: a topic file `docs/fork/voice.md` loaded through `CLAUDE.md`, the map, `status.md`, the list of upstream files edited.
 - An independent review of the session route and the key handling; then both branches with the owner's approval, the server first (the Windows app gets no visible change).
 
-## The two texts that need the owner's approval
+## The two texts, approved by the owner
 
-Drafts. Every word is the owner's to change before it ships.
+Approved as written, with the plan. Change a word only with the owner's approval.
 
 **The voice's instructions** (fixed for a call):
 
@@ -130,7 +130,7 @@ Drafts. Every word is the owner's to change before it ships.
 
 > The learner is taking this part of the lesson by voice. A voice will speak your message aloud, and the learner sees a board that shows only your formulas, diagrams and tables. Keep this step short: one idea, three to five sentences of prose. Put anything that has to be seen in a block of its own (a formula, a diagram, a table) and refer to it in the prose. End with a question, as usual. Do not mention this note.
 
-## Smaller rules proposed with the plan (for the owner to approve or change)
+## Smaller rules, approved with the plan
 
 1. **The talk control** is an icon in the lesson's top bar, beside Notes. Its look, and every word on screen, is drafted in its phase and shown first.
 2. **Teaching lessons only** in the first version: no talk control in a practice session.
