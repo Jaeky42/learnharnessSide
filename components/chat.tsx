@@ -112,6 +112,10 @@ import { TopBar } from "@/components/top-bar";
 import { useIsTouchPhone } from "@/components/phone/use-phone";
 import { DICTATION_ERROR_BESIDE_BUBBLE, DictationErrorLine } from "@/components/phone/dictation-error-line"; // FORK (phone dictation error)
 import { PluginSessionTopBarActions } from "@/components/plugin-chrome";
+// FORK (voice): the voice view of a teaching lesson and its talk control, on the server's site only.
+import { VoiceView } from "@/components/voice/voice-view";
+import { VoiceTalkControl } from "@/components/voice/voice-talk";
+import { useServerMode } from "@/components/settings/server-mode";
 import { usePluginShortcutPage } from "@/components/plugin-shortcuts";
 import { createPluginSessionActionContext, type PluginSessionViewInput } from "@/src/core";
 import type { SessionInputViewReader, SessionViewTargets, NativeQuestionViewState, ViewReaderRef } from "./session-view-readers";
@@ -1272,6 +1276,10 @@ export function Chat({
 	// seen by any agent): the top-bar Notes chip and Ctrl+Shift+N toggle it.
 	const [notesOpen, setNotesOpen] = useNotesDrawerOpen();
 	const [notesByKey, setNotesByKey] = useState(false);
+	// FORK (voice): the voice view (docs/fork/plans/voice-session-plan.md, Phase 1):
+	// teaching sessions on the server's site only; never the desktop app.
+	const [voiceOpen, setVoiceOpen] = useState(false);
+	const voiceOffered = useServerMode() === true && kind !== "practice";
 	useEffect(() => {
 		// Opened with the keyboard, the drawer puts the cursor in the note's
 		// editor (owner's ask; Ctrl+Shift+E, the old second shortcut, is gone).
@@ -1723,7 +1731,8 @@ export function Chat({
 		    dock overlays the column bottom (outside the scroller); a spacer in
 		    the transcript reserves its height. data-session-surface scopes the
 		    session's reading rules (no-wrap inline code/math, globals.css). */}
-		<div data-session-surface="" className="flex h-dvh">
+		{/* FORK (voice): the lesson screen is inert under the voice view. */}
+		<div data-session-surface="" className="flex h-dvh" inert={voiceOpen}>
 			{/* The Tutor window (fixed overlay), in teaching and practice sessions:
 			    the fork's window over upstream's side conversations. It gets the
 			    page's shared recorder, not the main-input view: its Dictate button
@@ -1844,6 +1853,8 @@ export function Chat({
 						Notes
 					</button>
 </Hint>
+					{/* FORK (voice): the talk control, beside Notes (plan rule 1). */}
+					{voiceOffered && <VoiceTalkControl onOpen={() => setVoiceOpen(true)} />}
 					{/* The extraction ring (owner-locked redesign, 2026-09-24): fills
 					    with uncovered vs the chunk threshold, pulses while a run is in
 					    flight, vanishes when the graph is off. Click → the exact
@@ -2323,6 +2334,31 @@ export function Chat({
 			    the left sidebar. Teaching AND practice sessions (owner ruling). */}
 			{notesOpen && <NotesDrawer key={chatId} chatId={chatId} onClose={() => setNotesOpen(false)} landInEditor={notesByKey} />}
 		</div>
+		{/* FORK (voice): the voice view over the lesson screen; mounted only while open.
+		    An answer by tap takes the text view's own answer path. */}
+		{voiceOpen && voiceOffered && (
+			<VoiceView
+				key={chatId}
+				chatId={chatId}
+				messages={messages}
+				busy={busy}
+				pending={pending}
+				pluginQuestionOpen={!!pendingPlugin || !!unreadablePlugin}
+				phase={phases.at(-1) ?? "probe"}
+				onPrepareSubmission={prepareBuiltin}
+				onSubmitAnswer={(output) => {
+					if (!pending) return;
+					saveQuestionDraft(pending.key, { readingThinking: readingThinkingRef.current });
+					const reading = readingThinkingRef.current.trim() || undefined;
+					submitAnswer(pending.tool, pending.toolCallId, reading ? { ...output, readingThinking: reading } : output, pending.key);
+				}}
+				initialDraft={pending ? questionDraft(pending.key)?.form : undefined}
+				onSaveDraft={(form) => { if (pending) saveQuestionDraft(pending.key, { form }); }}
+				preparing={submissionRunner.occupied}
+				compactionRunning={compacting}
+				onClose={() => setVoiceOpen(false)}
+			/>
+		)}
 		</CitationActionsContext.Provider>
 		</JobsContext.Provider>
 		</SessionMermaidContext.Provider>

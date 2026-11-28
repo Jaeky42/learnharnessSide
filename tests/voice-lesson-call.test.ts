@@ -1,0 +1,144 @@
+/**
+ * The voice view's call engine (components/voice/lesson-call.ts; voice plan,
+ * Phase 1), with scripted stand-ins for the microphone, the peer connection,
+ * its data channel, the server's routes, the timers and the clock.
+ */
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+	DELEGATION_NOT_YET,
+	VOICE_ALIVE_EVERY_MS,
+	VOICE_FAILURE,
+	VOICE_HANDOVER_QUIET_MS,
+	VOICE_PAUSED_END_MS,
+	VOICE_SERVER_MAX_MS,
+	WAKE_NOTE,
+	type VoiceOutgoing,
+} from "../src/core/index.ts";
+import { voiceCallHarness } from "./helpers/voice-call-fakes.ts";
+
+const say = (content: string, step = 0): VoiceOutgoing => ({ event: "commentary", content, step, what: "say" });
+
+describe("a lesson call", () => {
+	it("posts the offer to the lesson's route and waits for session.started before handing anything over", async () => {
+		const h = voiceCallHarness({ chatId: "chat_7" });
+		h.call.handOver([{ event: "thinking", content: "ctx", what: "context" }, say("one")]);
+		const started = h.call.start();
+		await h.flush();
+		await started;
+		assert.equal(h.requests[0]!.url, "/api/chats/chat_7/voice/session");
+		assert.deepEqual(h.requests[0]!.body, { sdp: "v=0 offer" });
+		assert.equal(h.requests[0]!.headers["x-learnharness-voice"], "1");
+		h.channel.open();
+		assert.equal(h.channel.sent.length, 0);
+		h.channel.deliver({ type: "session.started" });
+		assert.deepEqual(h.channel.sent.map((e) => [e.type, e.content]), [["session.thinking.append", "ctx"], ["session.commentary.append", "one"]]);
+		assert.equal(h.channel.sent[1]!.delegation_id, null);
+	});
+
+	it("paces commentaries on the voice's own words, and the board follows what was sent", async () => {
+		const h = voiceCallHarness();
+		await h.goLive();
+		h.call.handOver([say("one", 2), say("two", 3)]);
+		assert.equal(h.sentOf("session.commentary.append").length, 1);
+		assert.equal(h.call.getState().boardStep, 2);
+		h.tutorSays("One, said.");
+		h.advance(VOICE_HANDOVER_QUIET_MS + 300);
+		assert.deepEqual(h.sentOf("session.commentary.append").map((e) => e.content), ["one", "two"]);
+		assert.equal(h.call.getState().boardStep, 3);
+		assert.deepEqual(h.call.getState().captions.map((c) => [c.speaker, c.text]), [["tutor", "One, said."]]);
+	});
+
+	it("answers a delegation at once, bound to its id, with Phase 1's sentence", async () => {
+		const h = voiceCallHarness();
+		await h.goLive();
+		h.channel.deliver({ type: "session.delegation.created", delegation: { id: "del_1", target: "client", type: "delegation" } });
+		assert.deepEqual(h.sentOf("session.commentary.append").at(-1), { type: "session.commentary.append", content: DELEGATION_NOT_YET, delegation_id: "del_1" });
+	});
+
+	it("leaving the page silences the voice and holds commentary; coming back restores it", async () => {
+		const h = voiceCallHarness();
+		await h.goLive();
+		h.call.setVisible(false);
+		assert.deepEqual(h.outputMuted, [true]);
+		h.call.handOver([{ event: "thinking", content: "away", what: "away" }, say("held")]);
+		assert.deepEqual(h.channel.sent.map((e) => e.content), ["away"]);
+		h.call.handOver([{ event: "commentary", content: "back", what: "back" }]);
+		h.call.setVisible(true);
+		assert.deepEqual(h.outputMuted, [true, false]);
+		assert.deepEqual(h.sentOf("session.commentary.append").map((e) => e.content), ["back"]);
+	});
+
+	it("mute toggles the track and tells the session", async () => {
+		const h = voiceCallHarness();
+		await h.goLive();
+		h.call.toggleMute();
+		assert.equal(h.track.enabled, false);
+		assert.equal(h.call.getState().muted, true);
+		h.call.toggleMute();
+		assert.deepEqual(h.channel.sent.map((e) => e.type), ["session.input_audio.mute", "session.input_audio.unmute"]);
+	});
+
+	it("a paused call: Carry on wakes it; 10 minutes paused ends it", async () => {
+		const h = voiceCallHarness();
+		await h.goLive();
+		h.channel.deliver({ type: "session.paused" });
+		assert.equal(h.call.getState().paused, true);
+		h.call.wake();
+		assert.equal(h.sentOf("session.commentary.append").at(-1)!.content, WAKE_NOTE);
+		h.channel.deliver({ type: "session.resumed" });
+		h.channel.deliver({ type: "session.paused" });
+		h.advance(VOICE_PAUSED_END_MS - 1);
+		assert.equal(h.call.getState().phase, "live");
+		h.advance(1);
+		await h.flush();
+		assert.equal(h.call.getState().phase, "ended");
+		assert.equal(h.call.getState().endedText, VOICE_FAILURE.pausedLimit);
+		assert.equal(h.requests.at(-1)!.url, "/api/chats/chat_1/voice/hangup");
+		assert.deepEqual(h.requests.at(-1)!.body, { sessionId: "live_1" });
+	});
+
+	it("keeps the server's lease, and stops when the server no longer knows the call", async () => {
+		const h = voiceCallHarness({ alive: { status: 404, body: { code: "unknown_call" } } });
+		await h.goLive();
+		h.advance(VOICE_ALIVE_EVERY_MS);
+		await h.flush();
+		assert.equal(h.requests.filter((r) => r.url.endsWith("/alive")).length, 1);
+		assert.deepEqual(h.requests.find((r) => r.url.endsWith("/alive"))!.body, { sessionId: "live_1" });
+		assert.equal(h.call.getState().phase, "ended");
+		assert.equal(h.call.getState().endedText, VOICE_FAILURE.callDropped);
+	});
+
+	it("the page's own 2-hour limit", async () => {
+		const h = voiceCallHarness();
+		await h.goLive();
+		h.advance(VOICE_SERVER_MAX_MS);
+		await h.flush();
+		assert.equal(h.call.getState().endedText, VOICE_FAILURE.timeLimit);
+	});
+
+	it("End sends session.close, lets the microphone go and hangs up; nothing more is sent", async () => {
+		const h = voiceCallHarness();
+		await h.goLive();
+		await h.call.end();
+		assert.equal(h.channel.sent.at(-1)!.type, "session.close");
+		assert.equal(h.track.stopped, true);
+		assert.equal(h.peer.closed, true);
+		assert.equal(h.requests.at(-1)!.url, "/api/chats/chat_1/voice/hangup");
+		h.call.handOver([say("late")]);
+		assert.equal(h.sentOf("session.commentary.append").length, 0);
+		assert.equal(h.timers(), 0, "no timer left");
+	});
+
+	it("says why a call couldn't start", async () => {
+		const noKey = voiceCallHarness({ reply: { status: 503, body: { code: "no_key" } } });
+		await noKey.call.start();
+		assert.equal(noKey.call.getState().endedText, VOICE_FAILURE.noKey);
+		const mic = voiceCallHarness({ micRefused: true });
+		await mic.call.start();
+		assert.equal(mic.call.getState().endedText, VOICE_FAILURE.microphone);
+		const moved = voiceCallHarness({ reply: { status: 409, body: { code: "session_held_elsewhere", error: "This session couldn't be continued here. Try again." } } });
+		await moved.call.start();
+		assert.equal(moved.call.getState().endedText, "This session couldn't be continued here. Try again.");
+	});
+});
