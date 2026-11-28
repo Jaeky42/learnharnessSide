@@ -197,17 +197,19 @@ export const CAPTION_MAX_LINES = 200;
 /**
  * One transcript delta into the captions. A fragment joins the last line when
  * that line is the same speaker's and no long pause came between; otherwise
- * it starts a line. The fragments are joined as they come (they carry their
- * own spacing). Returns a new array; the input is not changed.
+ * it starts a line, as it does when the caller marks it `newLine`. The
+ * fragments are joined as they come (they carry their own spacing). Returns
+ * a new array; the input is not changed.
  */
 export function addCaption(
 	lines: readonly CaptionLine[],
-	fragment: { speaker: LiveSpeaker; delta: string; startMs?: number; endMs?: number },
+	fragment: { speaker: LiveSpeaker; delta: string; startMs?: number; endMs?: number; newLine?: boolean },
 ): CaptionLine[] {
 	if (!fragment.delta) return [...lines];
 	const last = lines[lines.length - 1];
 	const gap = last?.endMs !== undefined && fragment.startMs !== undefined ? fragment.startMs - last.endMs : 0;
-	if (last && last.speaker === fragment.speaker && gap <= CAPTION_LINE_GAP_MS) {
+	// newLine (voice view): the caller knows this fragment starts a new utterance.
+	if (last && last.speaker === fragment.speaker && gap <= CAPTION_LINE_GAP_MS && !fragment.newLine) {
 		const joined: CaptionLine = { speaker: last.speaker, text: last.text + fragment.delta };
 		const endMs = fragment.endMs ?? last.endMs;
 		if (endMs !== undefined) joined.endMs = endMs;

@@ -141,4 +141,39 @@ describe("a lesson call", () => {
 		await moved.call.start();
 		assert.equal(moved.call.getState().endedText, "This session couldn't be continued here. Try again.");
 	});
+
+	it("a call that fails once live still closes the session on the channel and hangs up", async () => {
+		const h = voiceCallHarness();
+		await h.goLive();
+		h.peer.connectionState = "failed";
+		h.peer.emit("connectionstatechange");
+		await h.flush();
+		assert.equal(h.call.getState().phase, "failed");
+		assert.equal(h.sentOf("session.close").length, 1);
+		assert.equal(h.requests.at(-1)!.url, "/api/chats/chat_1/voice/hangup");
+	});
+
+	it("a page that is gone: session.close and a hangup that outlives the page", async () => {
+		const h = voiceCallHarness();
+		await h.goLive();
+		const seen: Array<{ url: string; keepalive?: boolean }> = [];
+		const fetch = h.deps.fetch;
+		h.deps.fetch = (url, init) => { seen.push({ url, keepalive: init.keepalive }); return fetch(url, init); };
+		h.call.pageGone();
+		assert.equal(h.sentOf("session.close").length, 1);
+		assert.deepEqual(seen, [{ url: "/api/chats/chat_1/voice/hangup", keepalive: true }]);
+		assert.equal(h.call.getState().phase, "ended");
+		assert.equal(h.timers(), 0);
+	});
+
+	it("each utterance of the voice starts its own caption line", async () => {
+		const h = voiceCallHarness();
+		await h.goLive();
+		h.call.handOver([say("one"), say("two")]);
+		h.tutorSays("First part");
+		h.tutorSays(" goes on.");
+		h.advance(VOICE_HANDOVER_QUIET_MS + 300);
+		h.tutorSays("Second.");
+		assert.deepEqual(h.call.getState().captions.map((c) => c.text), ["First part goes on.", "Second."]);
+	});
 });

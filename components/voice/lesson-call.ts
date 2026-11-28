@@ -44,7 +44,7 @@ type Listener = (event: unknown) => void;
 export interface LessonCallDeps {
 	createPeerConnection(): PeerConnectionLike;
 	getUserMedia(constraints: { audio: { echoCancellation: boolean; noiseSuppression: boolean; autoGainControl: boolean } }): Promise<StreamLike>;
-	fetch(url: string, init: { method: string; headers: Record<string, string>; body?: string }): Promise<FetchReply>;
+	fetch(url: string, init: { method: string; headers: Record<string, string>; body?: string; keepalive?: boolean }): Promise<FetchReply>;
 	setTimeout(run: () => void, ms: number): unknown;
 	clearTimeout(handle: unknown): void;
 	now(): number;
@@ -105,6 +105,8 @@ export class LessonCall {
 	private startedWall: number | null = null;
 	private readonly pacer = new HandoverPacer();
 	private busy = false;
+	/** Something was handed over (or the learner spoke) since the voice's last words: its next words start a new caption line. */
+	private tutorTurnEnded = true;
 	/** Sent on the data channel, in order (tests and the browser run read it). */
 	readonly sent: Array<{ type: string; content?: string; delegation_id?: string | null }> = [];
 
@@ -176,6 +178,7 @@ export class LessonCall {
 	private deliver(item: VoiceOutgoing): void {
 		const type = item.event === "thinking" ? "session.thinking.append" : "session.commentary.append";
 		this.send({ type, content: item.content, delegation_id: item.delegationId ?? null });
+		if (item.event === "commentary") this.tutorTurnEnded = true;
 		if (item.step !== undefined && item.step !== this.state.boardStep) this.set({ boardStep: item.step });
 	}
 
@@ -348,6 +351,7 @@ export class LessonCall {
 				const fragment = this.fragment(event);
 				if (!fragment.delta) return;
 				this.pacer.noteLearnerWords(now);
+				this.tutorTurnEnded = true;
 				this.set({ captions: addCaption(this.state.captions, { speaker: "learner", ...fragment }) });
 				return;
 			}
@@ -355,12 +359,14 @@ export class LessonCall {
 				const fragment = this.fragment(event);
 				if (!fragment.delta) return;
 				this.pacer.noteTutorWords(now);
-				this.set({ captions: addCaption(this.state.captions, { speaker: "tutor", ...fragment }) });
+				const newLine = this.tutorTurnEnded;
+				this.tutorTurnEnded = false;
+				this.set({ captions: addCaption(this.state.captions, { speaker: "tutor", ...fragment, newLine }) });
 				return;
 			}
 			case "session.delegation.created": {
 				const id = (event.delegation as { id?: unknown } | undefined)?.id;
-				if (typeof id === "string" && id) this.send({ type: "session.commentary.append", content: DELEGATION_NOT_YET, delegation_id: id });
+				if (typeof id === "string" && id && this.send({ type: "session.commentary.append", content: DELEGATION_NOT_YET, delegation_id: id })) this.tutorTurnEnded = true;
 				return;
 			}
 			case "session.paused":
@@ -409,7 +415,10 @@ export class LessonCall {
 	wake(): void {
 		if (this.state.phase !== "live" || !this.state.paused) return;
 		const item: VoiceOutgoing = { event: "commentary", content: WAKE_NOTE, what: "wake" };
-		if (this.send({ type: "session.commentary.append", content: item.content, delegation_id: null })) this.pacer.sentOutside(item, this.deps.now());
+		if (this.send({ type: "session.commentary.append", content: item.content, delegation_id: null })) {
+			this.pacer.sentOutside(item, this.deps.now());
+			this.tutorTurnEnded = true;
+		}
 	}
 
 	/** The page was hidden or shown again. */
@@ -424,6 +433,28 @@ export class LessonCall {
 			return;
 		}
 		this.pump();
+	}
+
+	/**
+	 * The page is going away for good (a closed tab, a navigation; pagehide
+	 * that isn't kept for back/forward): session.close on the channel, and
+	 * the hangup sent with keepalive so it outlives the page. A page only
+	 * hidden is setVisible(false) instead.
+	 */
+	pageGone(): void {
+		if (!this.active) return;
+		this.generation++;
+		const sessionId = this.state.sessionId;
+		this.send({ type: "session.close" });
+		this.release();
+		this.set({ phase: "ended", endedText: null, paused: false });
+		if (!sessionId) return;
+		void this.deps.fetch(this.url("hangup"), {
+			method: "POST",
+			headers: { "content-type": "application/json", "x-learnharness-voice": "1" },
+			body: JSON.stringify({ sessionId }),
+			keepalive: true,
+		}).catch(() => undefined);
 	}
 
 	// ─── End ─────────────────────────────────────────────────────────────────
@@ -459,13 +490,15 @@ export class LessonCall {
 	private fail(message: string, detail: string | null): void {
 		this.generation++;
 		const sessionId = this.state.sessionId;
+		// As End does: the session is closed on the channel when one is open, and hung up below.
+		this.send({ type: "session.close" });
 		this.release();
 		this.set({ phase: "failed", endedText: message, detail, paused: false });
 		void this.hangup(sessionId);
 	}
 
 	/** Ends the call: session.close, then the channels, the connection, the microphone, and the hangup route. */
-	async end(why: "user" | "limit" | "paused" | "closed" | "dropped" = "user"): Promise<void> {
+	async end(why: "user" | "limit" | "paused" | "closed" | "dropped" | "moved" = "user"): Promise<void> {
 		if (!this.active) return;
 		this.generation++;
 		const sessionId = this.state.sessionId;
@@ -475,7 +508,7 @@ export class LessonCall {
 		const endedText = why === "limit" ? VOICE_FAILURE.timeLimit
 			: why === "paused" ? VOICE_FAILURE.pausedLimit
 			: why === "closed" ? VOICE_FAILURE.closed
-			: why === "dropped" ? VOICE_FAILURE.callDropped
+			: why === "dropped" || why === "moved" ? VOICE_FAILURE.callDropped
 			: null;
 		this.set({ phase: "ended", endedText, paused: false });
 		this.deps.setOutputMuted?.(false);

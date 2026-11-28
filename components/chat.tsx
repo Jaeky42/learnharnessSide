@@ -115,7 +115,6 @@ import { PluginSessionTopBarActions } from "@/components/plugin-chrome";
 // FORK (voice): the voice view of a teaching lesson and its talk control, on the server's site only.
 import { VoiceView } from "@/components/voice/voice-view";
 import { VoiceTalkControl } from "@/components/voice/voice-talk";
-import { useServerMode } from "@/components/settings/server-mode";
 import { usePluginShortcutPage } from "@/components/plugin-shortcuts";
 import { createPluginSessionActionContext, type PluginSessionViewInput } from "@/src/core";
 import type { SessionInputViewReader, SessionViewTargets, NativeQuestionViewState, ViewReaderRef } from "./session-view-readers";
@@ -1276,14 +1275,17 @@ export function Chat({
 	// seen by any agent): the top-bar Notes chip and Ctrl+Shift+N toggle it.
 	const [notesOpen, setNotesOpen] = useNotesDrawerOpen();
 	const [notesByKey, setNotesByKey] = useState(false);
-	// FORK (voice): the voice view (docs/fork/plans/voice-session-plan.md, Phase 1):
-	// teaching sessions on the server's site only; never the desktop app.
+	// FORK (voice): the voice view (docs/fork/plans/voice-session-plan.md, Phase 1).
+	// Only its talk control can open it, and the control shows only on the
+	// server's site in a teaching session (components/voice/voice-talk.tsx).
 	const [voiceOpen, setVoiceOpen] = useState(false);
-	const voiceOffered = useServerMode() === true && kind !== "practice";
+	const voiceOpenRef = useRef(false);
+	voiceOpenRef.current = voiceOpen;
 	useEffect(() => {
 		// Opened with the keyboard, the drawer puts the cursor in the note's
 		// editor (owner's ask; Ctrl+Shift+E, the old second shortcut, is gone).
 		const toggle = () => {
+			if (voiceOpenRef.current) return; // FORK (voice): not under the voice view
 			setNotesByKey(true);
 			setNotesOpen((v) => !v);
 		};
@@ -1853,7 +1855,7 @@ export function Chat({
 					</button>
 </Hint>
 					{/* FORK (voice): the talk control, beside Notes (plan rule 1). */}
-					{voiceOffered && <VoiceTalkControl onOpen={() => setVoiceOpen(true)} />}
+					<VoiceTalkControl kind={kind} onOpen={() => setVoiceOpen(true)} />
 					{/* The extraction ring (owner-locked redesign, 2026-09-24): fills
 					    with uncovered vs the chunk threshold, pulses while a run is in
 					    flight, vanishes when the graph is off. Click → the exact
@@ -2335,7 +2337,7 @@ export function Chat({
 		</div>
 		{/* FORK (voice): the voice view over the lesson screen; mounted only while open.
 		    An answer by tap takes the text view's own answer path. */}
-		{voiceOpen && voiceOffered && (
+		{voiceOpen && (
 			<VoiceView
 				key={chatId}
 				chatId={chatId}

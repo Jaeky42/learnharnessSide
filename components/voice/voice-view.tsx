@@ -34,6 +34,8 @@ import {
 import { QuestionDock } from "@/components/question-dock";
 import type { PrepareBuiltinSubmission } from "@/components/plugin-submission-adapters";
 import { fetchHere } from "@/components/cloud/session-move";
+import { useSessionHeld } from "@/components/cloud/cloud-state";
+import { useInteractionLayer } from "@/components/interaction-layers";
 import { VoiceBoard } from "./voice-board";
 import { LessonCall, type LessonCallDeps, type LessonCallState } from "./lesson-call";
 import type { PeerConnectionLike, StreamLike } from "./live-call";
@@ -106,11 +108,17 @@ export function voiceStatusLine(state: LessonCallState): string {
 	}
 }
 
-function usePageVisible(): boolean {
+/** Whether the page is on screen; `onGone` when it goes away for good (pagehide not kept for back/forward). */
+function usePageVisible(onGone: () => void): boolean {
 	const [visible, setVisible] = useState(() => typeof document === "undefined" || document.visibilityState !== "hidden");
+	const gone = useRef(onGone);
+	gone.current = onGone;
 	useEffect(() => {
 		const read = () => setVisible(document.visibilityState !== "hidden");
-		const hide = () => setVisible(false);
+		const hide = (event: Event) => {
+			if ((event as PageTransitionEvent).persisted === false) gone.current();
+			else setVisible(false);
+		};
 		document.addEventListener("visibilitychange", read);
 		window.addEventListener("pagehide", hide);
 		window.addEventListener("pageshow", read);
@@ -140,7 +148,20 @@ export function VoiceView(props: VoiceViewProps) {
 	}), []);
 	const [call] = useState(() => (props.createCall ?? browserCall)(chatId, output));
 	const state = useSyncExternalStore(call.subscribe, call.getState, call.getState);
-	const visible = usePageVisible();
+	const visible = usePageVisible(() => call.pageGone());
+	const rootRef = useRef<HTMLDivElement | null>(null);
+	// A modal surface for the app's keyboard: the lesson's shortcuts (notes aside,
+	// chat.tsx) don't reach the screen under it, and Esc is claimed and does nothing.
+	useInteractionLayer({ kind: "modal", enabled: true, rootRef, onClose: () => "blocked" });
+	// The session went to another device: the call ends now, not at the next keep-alive.
+	// Held when the view opened is the move that starting the call makes, so only
+	// a change to held, after it had been here, counts.
+	const held = useSessionHeld(chatId);
+	const seenHere = useRef(false);
+	useEffect(() => {
+		if (!held) { seenHere.current = true; return; }
+		if (seenHere.current && call.active) void call.end("moved");
+	}, [held, call]);
 	const driverRef = useRef<SpeakDriver | null>(null);
 	const [board, setBoard] = useState<VoiceBoardVisual[]>([]);
 	const captionsRef = useRef<HTMLDivElement | null>(null);
@@ -207,6 +228,7 @@ export function VoiceView(props: VoiceViewProps) {
 
 	return (
 		<div
+			ref={rootRef}
 			role="dialog"
 			aria-modal="true"
 			aria-label={VOICE_REGION.view}
@@ -227,12 +249,18 @@ export function VoiceView(props: VoiceViewProps) {
 			</div>
 			{failed && state.detail && <p className="px-4 pb-2 text-xs text-error [overflow-wrap:anywhere]" data-testid="voice-detail">{state.detail}</p>}
 
-			<section aria-label={VOICE_REGION.board} className="min-h-0 flex-1 border-y border-border">
+			{/* With a question open the board takes only what its visuals need (a third
+			    of the view at most, scrolling inside), and the question box the rest. */}
+			<section
+				aria-label={VOICE_REGION.board}
+				data-testid="voice-board-area"
+				className={pending ? "max-h-[33%] min-h-12 shrink-0 overflow-y-auto border-y border-border" : "min-h-0 flex-1 border-y border-border"}
+			>
 				<VoiceBoard visuals={board} />
 			</section>
 
 			{pending ? (
-				<div className="max-h-[45%] shrink-0 overflow-y-auto border-b border-border bg-card" data-testid="voice-question">
+				<div className="min-h-0 flex-1 overflow-y-auto border-b border-border bg-card" data-testid="voice-question">
 					<div className="mx-auto w-full max-w-3xl">
 					<QuestionDock
 						key={pending.key}
@@ -260,7 +288,7 @@ export function VoiceView(props: VoiceViewProps) {
 				aria-label={VOICE_REGION.captions}
 				aria-live="polite"
 				data-testid="voice-captions"
-				className="mx-auto flex max-h-28 min-h-16 w-full max-w-3xl shrink-0 flex-col gap-1 overflow-y-auto px-4 py-2 text-sm"
+				className={`mx-auto flex w-full max-w-3xl shrink-0 flex-col gap-1 overflow-y-auto px-4 py-2 text-sm ${pending ? "h-16" : "h-28"}`}
 			>
 				{state.captions.slice(-6).map((line, i) => (
 					<p key={`${state.captions.length}-${i}`} data-speaker={line.speaker} className={line.speaker === "tutor" ? "text-foreground" : "text-muted-foreground"}>
