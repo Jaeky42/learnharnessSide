@@ -1,0 +1,291 @@
+/**
+ * The voice view of a lesson (components/voice/voice-view.tsx, its talk
+ * control and its mount in components/chat.tsx; voice plan, Phase 1). The
+ * real lesson screen in a linkedom page, with stand-ins for the browser's
+ * WebRTC and microphone and a scripted server: the talk control on the
+ * server's teaching lesson only; nothing asked when it is never opened;
+ * opening it, the question box answered by tap through the lesson's own
+ * answer path, the result handed to the voice, Back to text. Then the view
+ * alone with a scripted call: a streamed step spoken, the board filled,
+ * Mute and End.
+ */
+import React, { act } from "react";
+(globalThis as Record<string, unknown>).React = React;
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+import assert from "node:assert/strict";
+import { afterEach, describe, it } from "node:test";
+import type { Root } from "react-dom/client";
+import { parseHTML } from "linkedom";
+
+const dom = parseHTML("<!doctype html><html><body></body></html>");
+let cookie = "lh_server=1";
+Object.defineProperty(dom.document, "cookie", { configurable: true, get: () => cookie, set: () => {} });
+Object.defineProperty(dom.document, "visibilityState", { configurable: true, get: () => "visible" });
+const memory = () => { const m = new Map<string, string>(); return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => { m.set(k, String(v)); }, removeItem: (k: string) => { m.delete(k); }, clear: () => m.clear(), key: (i: number) => [...m.keys()][i] ?? null, get length() { return m.size; } }; };
+const computed = () => new Proxy({ getPropertyValue: () => "" } as Record<string, unknown>, { get: (t, k) => (k in t ? t[k as string] : "") });
+const raf = (cb: (t: number) => void) => setTimeout(() => cb(Date.now()), 16) as unknown as number;
+Object.assign(globalThis, {
+	requestAnimationFrame: raf, cancelAnimationFrame: (id: number) => clearTimeout(id),
+	ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
+	MutationObserver: class { observe() {} disconnect() {} takeRecords() { return []; } },
+	IntersectionObserver: class { observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } },
+	getComputedStyle: computed, localStorage: memory(), sessionStorage: memory(), location: new URL("http://localhost/chat/c1"),
+});
+Object.assign(dom.window, {
+	requestAnimationFrame: raf, cancelAnimationFrame: globalThis.cancelAnimationFrame, getComputedStyle: computed,
+	localStorage: globalThis.localStorage, sessionStorage: globalThis.sessionStorage, location: globalThis.location, scrollTo() {},
+	matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+});
+Object.assign(globalThis, { window: dom.window, document: dom.document, CustomEvent: dom.window.CustomEvent, HTMLElement: dom.window.HTMLElement, Element: dom.window.Element, Node: dom.window.Node });
+const proto = dom.window.HTMLElement.prototype as unknown as Record<string, unknown>;
+proto.getAnimations ??= () => [];
+proto.animate ??= () => ({ finished: Promise.resolve(), cancel() {}, finish() {}, onfinish: null, addEventListener() {} });
+proto.scrollTo ??= () => {};
+proto.scrollIntoView ??= () => {};
+(dom.window.HTMLMediaElement?.prototype as unknown as Record<string, unknown> | undefined)?.play ?? Object.assign(proto, { play: () => Promise.resolve() });
+
+// ─── The browser's WebRTC and microphone, scripted ──────────────────────────
+type Listener = (event: unknown) => void;
+class Emitter {
+	private listeners = new Map<string, Listener[]>();
+	addEventListener(type: string, listener: Listener) { this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]); }
+	emit(type: string, event: unknown = {}) { for (const l of this.listeners.get(type) ?? []) l(event); }
+}
+class FakeChannel extends Emitter {
+	readyState = "open";
+	sent: Array<Record<string, unknown>> = [];
+	constructor(public label: string) { super(); }
+	send(data: string) { this.sent.push(JSON.parse(data)); }
+	close() { this.readyState = "closed"; }
+	deliver(event: unknown) { this.emit("message", { data: JSON.stringify(event) }); }
+}
+const peers: FakePeer[] = [];
+class FakePeer extends Emitter {
+	connectionState = "new"; iceConnectionState = "new"; signalingState = "stable";
+	localDescription: { sdp?: string } | null = null;
+	channels: FakeChannel[] = [];
+	closed = false;
+	constructor() { super(); peers.push(this); }
+	createDataChannel(label: string) { const c = new FakeChannel(label); this.channels.push(c); return c; }
+	addTrack() {}
+	async createOffer() { return { type: "offer", sdp: "v=0 offer" }; }
+	async setLocalDescription(d: { sdp?: string }) { this.localDescription = d; }
+	async setRemoteDescription() {}
+	close() { this.closed = true; }
+}
+const track = { kind: "audio", readyState: "live", muted: false, enabled: true, stop() { this.readyState = "ended"; }, addEventListener() {} };
+Object.assign(globalThis, { RTCPeerConnection: FakePeer, MediaStream: class { constructor(public tracks: unknown[]) {} } });
+Object.defineProperty(globalThis, "navigator", { configurable: true, value: { userAgent: "test", mediaDevices: { getUserMedia: async () => ({ getTracks: () => [track], getAudioTracks: () => [track] }) } } });
+
+const { createRoot } = await import("react-dom/client");
+const { AppRouterContext } = await import("next/dist/shared/lib/app-router-context.shared-runtime.js");
+const { PathnameContext } = await import("next/dist/shared/lib/hooks-client-context.shared-runtime.js");
+const { Chat } = await import("../components/chat.tsx");
+const { ActivityProvider } = await import("../components/activity-dock.tsx");
+const { InteractionLayersProvider } = await import("../components/interaction-layers.tsx");
+const { PluginsProvider } = await import("../components/plugins.tsx");
+const { ServerEventsProvider } = await import("../components/server-events.tsx");
+const { AppearanceProvider } = await import("../components/settings/appearance.tsx");
+const { SettingsDialogProvider } = await import("../components/settings/settings-dialog.tsx");
+const { SidebarProvider } = await import("../components/sidebar.tsx");
+const { DEFAULT_THEME } = await import("../src/core/themes.ts");
+const { VoiceView } = await import("../components/voice/voice-view.tsx");
+const core = await import("../src/core/index.ts");
+const { voiceCallHarness } = await import("./helpers/voice-call-fakes.ts");
+
+const originalFetch = globalThis.fetch;
+const roots: { root: Root; host: HTMLElement }[] = [];
+afterEach(async () => {
+	for (const { root, host } of roots.splice(0)) {
+		await act(async () => root.unmount());
+		host.remove();
+	}
+	globalThis.fetch = originalFetch;
+	cookie = "lh_server=1";
+	peers.length = 0;
+});
+const settle = (ms = 30) => act(async () => new Promise<void>((r) => setTimeout(r, ms)));
+const byTest = (root: ParentNode, id: string) => root.querySelector(`[data-testid='${id}']`) as HTMLElement | null;
+const click = async (el: Element | null) => { assert.ok(el, "the control exists"); await act(async () => { (el as HTMLElement).click(); }); await settle(); };
+
+const QUIZ_INPUT = {
+	type: "check", nodeId: "n1",
+	question: "Why does a longer wire have more resistance?",
+	options: [{ label: "More collisions", value: "collide" }, { label: "Voltage drops", value: "volt" }],
+	explanation: "Electrons collide with more atoms.",
+	correctAnswer: "collide",
+};
+const lesson = (withQuestion: boolean) => [
+	{ id: "m_user", role: "user", content: "Teach me resistance", timestamp: 1 },
+	{
+		id: "m_teacher", role: "assistant", stopReason: withQuestion ? "toolUse" : "stop", timestamp: 2, api: "x", provider: "x", model: "x", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+		content: [{ type: "text", text: "Resistance grows with length.\n\n$$R = \\rho L / A$$" }, ...(withQuestion ? [{ type: "toolCall", id: "call_q1", name: "quiz", arguments: QUIZ_INPUT }] : [])],
+	},
+];
+
+interface Scripted { urls: string[]; posts: Array<{ url: string; body: unknown }> }
+function scriptServer(initial: unknown[] = []): Scripted {
+	const record = [...initial] as Array<Record<string, unknown>>;
+	const urls: string[] = [];
+	const posts: Array<{ url: string; body: unknown }> = [];
+	globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+		const url = String(input);
+		urls.push(url);
+		if ((init?.method ?? "GET") === "POST") posts.push({ url, body: typeof init?.body === "string" ? JSON.parse(init.body) : null });
+		if (url.startsWith("/api/models")) return Response.json({ providers: [], models: [], slots: {} });
+		if (url.endsWith("/voice/session")) return Response.json({ sessionId: "live_1", sdp: "v=0 answer" });
+		if (url.endsWith("/voice/hangup") || url.endsWith("/voice/alive")) return Response.json({ ok: true });
+		if (url === "/api/chat") {
+			// The server saves the answer as the question call's result.
+			const input = (JSON.parse(String(init?.body)) as { input: { type: string; toolCallId: string; answer: unknown } }).input;
+			if (input.type === "answer") record.push({ id: "m_answer", role: "toolResult", toolCallId: input.toolCallId, toolName: "quiz", content: [{ type: "text", text: "{}" }], details: input.answer, isError: false, timestamp: 3 });
+			return new Response("", { status: 200, headers: { "content-type": "application/x-ndjson" } });
+		}
+		if (url === "/api/chats/c1") return Response.json({ id: "c1", title: "Circuits", kind: "teach", messages: record });
+		return Response.json({}, { status: 404 });
+	}) as typeof fetch;
+	return { urls, posts };
+}
+
+async function mountChat(kind: "teach" | "practice", messages: unknown[]) {
+	const host = document.createElement("div");
+	document.body.appendChild(host);
+	const root = createRoot(host);
+	roots.push({ root, host });
+	const router = { bfcacheId: "fixture", back() {}, forward() {}, refresh() {}, hmrRefresh() {}, push() {}, replace() {}, async prefetch() {} };
+	await act(async () => root.render(
+		<AppRouterContext.Provider value={router}><PathnameContext.Provider value="/chat/c1">
+			<ServerEventsProvider connect={() => ({ close() {}, onOpen() {}, onEvent() {} })}><PluginsProvider>
+				<AppearanceProvider initialAppearance={undefined} initialTheme={DEFAULT_THEME}><SidebarProvider><ActivityProvider>
+					<InteractionLayersProvider><SettingsDialogProvider>
+						<Chat chatId="c1" title="Circuits" kind={kind} initialMessages={messages as never} initialConfigured={true} />
+					</SettingsDialogProvider></InteractionLayersProvider>
+				</ActivityProvider></SidebarProvider></AppearanceProvider>
+			</PluginsProvider></ServerEventsProvider>
+		</PathnameContext.Provider></AppRouterContext.Provider>,
+	));
+	await settle(60);
+	return host;
+}
+
+describe("the talk control", () => {
+	it("is on the server's teaching lesson, beside Notes", async () => {
+		const server = scriptServer();
+		const host = await mountChat("teach", lesson(false));
+		const talk = byTest(host, "voice-talk");
+		assert.ok(talk);
+		assert.equal(talk.getAttribute("aria-label"), core.VOICE_TALK_LABEL);
+		assert.equal(talk.previousElementSibling?.getAttribute("data-testid") ?? talk.parentElement?.previousElementSibling?.getAttribute("data-testid"), "notes-chip");
+		assert.equal(byTest(document.body, "voice-view"), null, "the view isn't there until opened");
+		assert.ok(!server.urls.some((u) => u.includes("/voice/")), "nothing about voice is asked");
+		assert.equal(peers.length, 0);
+	});
+	it("is not in a practice session", async () => {
+		scriptServer();
+		const host = await mountChat("practice", [lesson(false)[0]]);
+		assert.equal(byTest(host, "voice-talk"), null);
+	});
+	it("is not outside server mode (the desktop app, local use)", async () => {
+		cookie = "";
+		scriptServer();
+		const host = await mountChat("teach", lesson(false));
+		assert.equal(byTest(host, "voice-talk"), null);
+	});
+});
+
+describe("the voice view in the lesson", () => {
+	it("opens over an inert lesson, reads the open question, takes a tap through the lesson's answer path, then Back to text", async () => {
+		const server = scriptServer(lesson(true));
+		const host = await mountChat("teach", lesson(true));
+		await click(byTest(host, "voice-talk"));
+		const view = byTest(document.body, "voice-view");
+		assert.ok(view);
+		assert.ok(host.querySelector("[data-session-surface]")?.hasAttribute("inert"), "the text view is inert under it");
+		assert.ok(server.posts.some((p) => p.url === "/api/chats/c1/voice/session"));
+		const channel = peers[0]!.channels[0]!;
+		await act(async () => { channel.deliver({ type: "session.started" }); });
+		await settle();
+		const sent = () => channel.sent.filter((e) => e.type === "session.commentary.append" || e.type === "session.thinking.append");
+		assert.deepEqual(sent().map((e) => e.type), ["session.thinking.append", "session.commentary.append"]);
+		assert.equal(sent()[1]!.content, core.openingNote(true));
+		assert.ok(!JSON.stringify(sent()).includes("R = \\\\rho"), "the formula's source never goes to the voice");
+		// The board shows the step's formula.
+		assert.ok(byTest(view, "voice-question"), "the question box is in the view");
+		assert.ok(view.querySelector("[data-voice='board'] [data-voice-visual='math']"));
+		// The voice says the opening; then the question goes.
+		await act(async () => { channel.deliver({ type: "session.output_transcript.delta", delta: "We were on resistance.", start_ms: 0, end_ms: 100 }); });
+		await settle(core.VOICE_HANDOVER_QUIET_MS + 400);
+		const ask = sent().at(-1)!;
+		assert.match(String(ask.content), /Why does a longer wire have more resistance\?/);
+		assert.ok(!String(ask.content).includes("collide") && !String(ask.content).includes("Electrons collide"), "never the answer");
+		assert.match(byTest(view, "voice-captions")!.textContent ?? "", /We were on resistance\./);
+		// Tap an option, then Submit answer, in the view's own question box.
+		const option = [...view.querySelectorAll("[data-testid='voice-question'] button")].find((b) => b.textContent?.includes("Voltage drops"));
+		await click(option ?? null);
+		// Submit answer is the form's submit button (linkedom doesn't submit a form from a click).
+		const form = view.querySelector("[data-testid='voice-question'] form");
+		assert.ok(form);
+		await act(async () => { form.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })); });
+		await settle(60);
+		const answer = server.posts.find((p) => p.url === "/api/chat");
+		assert.ok(answer, "the answer took the lesson's own path");
+		const input = (answer.body as { input: { type: string; toolCallId: string; answer: { answers: Array<{ value: string }>; correct: boolean } } }).input;
+		assert.equal(input.type, "answer");
+		assert.equal(input.toolCallId, "call_q1");
+		assert.equal(input.answer.answers[0]!.value, "volt");
+		assert.equal(input.answer.correct, false);
+		// The result is handed over once the voice is free.
+		await act(async () => { channel.deliver({ type: "session.output_transcript.delta", delta: "Question read.", start_ms: 200, end_ms: 300 }); });
+		await settle(core.VOICE_HANDOVER_QUIET_MS + 400);
+		assert.match(String(sent().at(-1)!.content), /That is not right; the answer is "[AB]: More collisions"/);
+		// Back to text: the call ends and the lesson shows again, with the answer.
+		await click(byTest(view, "voice-back-to-text"));
+		await settle(60);
+		assert.equal(byTest(document.body, "voice-view"), null);
+		assert.ok(server.posts.some((p) => p.url === "/api/chats/c1/voice/hangup"));
+		assert.equal(channel.sent.at(-1)!.type, "session.close");
+		assert.equal(host.querySelector("[data-session-surface]")?.hasAttribute("inert"), false);
+	});
+});
+
+describe("the voice view with a scripted call", () => {
+	const text = (id: string, t: string) => ({ type: "text", id, text: t, state: "done" });
+	const assistant = (id: string, t: string) => ({ id, role: "assistant" as const, parts: [{ type: "step-start" }, text(`${id}-t0`, t)] });
+
+	it("speaks a streamed step a block at a time, fills the board, Mute, End", async () => {
+		const h = voiceCallHarness({ chatId: "c2" });
+		const host = document.createElement("div");
+		document.body.appendChild(host);
+		const root = createRoot(host);
+		roots.push({ root, host });
+		let closed = 0;
+		const render = (messages: unknown[], busy: boolean) => root.render(
+			<VoiceView chatId="c2" messages={messages as never} busy={busy} pending={null} pluginQuestionOpen={false} onSubmitAnswer={() => undefined} onClose={() => { closed++; }} createCall={() => h.call} />,
+		);
+		await act(async () => render([], false));
+		await h.flush();
+		await act(async () => { h.channel.open(); h.channel.deliver({ type: "session.started" }); });
+		assert.deepEqual(h.sentOf("session.commentary.append").map((e) => e.content), [core.openingNote(false)]);
+		assert.match(byTest(host, "voice-status")!.textContent ?? "", new RegExp(core.VOICE_STATUS.listening));
+		await act(async () => render([assistant("local_1", "Ohm's law is simple.\n\n$$V = IR$$\n\nDouble")], true));
+		h.tutorSays("Hello.");
+		h.advance(core.VOICE_HANDOVER_QUIET_MS + 300);
+		await settle();
+		assert.equal(h.sentOf("session.commentary.append").at(-1)!.content, core.sayPiece("Ohm's law is simple."));
+		h.tutorSays("Ohm's law.");
+		h.advance(core.VOICE_HANDOVER_QUIET_MS + 300);
+		await settle();
+		// The formula's block is complete: the board shows it, and the voice is told.
+		assert.ok(host.querySelector("[data-voice='board'] [data-voice-visual='math']"));
+		assert.equal(h.sentOf("session.commentary.append").at(-1)!.content, core.boardNote(["math"]));
+		await act(async () => { byTest(host, "voice-mute")!.click(); });
+		assert.equal(h.call.getState().muted, true);
+		assert.equal(byTest(host, "voice-mute")!.textContent, core.VOICE_BUTTON.unmute);
+		await act(async () => { byTest(host, "voice-end")!.click(); });
+		await h.flush();
+		assert.equal(closed, 1);
+		assert.equal(h.call.getState().phase, "ended");
+		assert.ok(h.requests.some((r) => r.url === "/api/chats/c2/voice/hangup"));
+	});
+});

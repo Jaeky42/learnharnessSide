@@ -78,13 +78,13 @@ async function readBody(request: Request): Promise<Record<string, unknown> | Res
 }
 
 /** Whatever OpenAI said, with the key (and anything shaped like a key) taken out. */
-function scrub(message: string, key: string): string {
+export function scrub(message: string, key: string): string {
 	let out = key ? message.split(key).join("[key]") : message;
 	out = out.replace(/\bsk-[A-Za-z0-9_*-]{6,}/g, "[key]");
 	return out.slice(0, MAX_UPSTREAM_MESSAGE);
 }
 
-async function upstreamMessage(response: Response, key: string, signal: AbortSignal): Promise<string> {
+export async function upstreamMessage(response: Response, key: string, signal: AbortSignal): Promise<string> {
 	const text = await within(response.text(), signal).catch(() => "");
 	let message = "";
 	try {
@@ -99,7 +99,7 @@ async function upstreamMessage(response: Response, key: string, signal: AbortSig
 }
 
 /** A body read that gives up when the signal does, whether or not the stream itself is tied to it. */
-function within<T>(read: Promise<T>, signal: AbortSignal): Promise<T> {
+export function within<T>(read: Promise<T>, signal: AbortSignal): Promise<T> {
 	if (signal.aborted) return Promise.reject(new Error("timeout"));
 	return new Promise<T>((resolve, reject) => {
 		const stop = () => reject(new Error("timeout"));
@@ -111,7 +111,7 @@ function within<T>(read: Promise<T>, signal: AbortSignal): Promise<T> {
 	});
 }
 
-function withTimeout(ms: number): { signal: AbortSignal; done: () => void } {
+export function withTimeout(ms: number): { signal: AbortSignal; done: () => void } {
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), ms);
 	return { signal: controller.signal, done: () => clearTimeout(timer) };
@@ -136,7 +136,7 @@ export interface VoiceTrialTimers {
 	clear(handle: unknown): void;
 }
 
-const realTimers: VoiceTrialTimers = {
+export const realTimers: VoiceTrialTimers = {
 	set: (run, ms) => {
 		const handle = setTimeout(run, ms);
 		(handle as { unref?: () => void }).unref?.();
@@ -171,7 +171,7 @@ export function resetVoiceTrialTracking(): void {
 }
 
 /** POST …/hangup with the key. True when OpenAI answered at all. */
-async function hangupAtOpenAI(sessionId: string, key: string, doFetch: typeof fetch, timeoutMs: number): Promise<boolean> {
+export async function hangupAtOpenAI(sessionId: string, key: string, doFetch: typeof fetch, timeoutMs: number): Promise<boolean> {
 	const timer = withTimeout(timeoutMs);
 	try {
 		const response = await doFetch(`${OPENAI_LIVE_SESSIONS_URL}/${encodeURIComponent(sessionId)}/hangup`, {
