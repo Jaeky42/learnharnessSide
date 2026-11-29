@@ -11,7 +11,7 @@
  *     appended commentary (at most 500 tokens, GPT-Live's limit).
  */
 
-import { LIVE_DEFAULT_MODEL, LIVE_DEFAULT_VOICE, type LiveModel, type LiveSessionConfig, type LiveVoice } from "./live.ts";
+import { LIVE_DEFAULT_MODEL, LIVE_DEFAULT_VOICE, LIVE_PRICE_PER_MINUTE, liveUsageCost, type LiveModel, type LiveSessionConfig, type LiveUsage, type LiveVoice } from "./live.ts";
 
 /** The voice's instructions (fixed for a call). Approved by the owner with the plan; change a word only with the owner's approval. */
 export const VOICE_LESSON_INSTRUCTIONS = [
@@ -161,4 +161,60 @@ export function splitToBudget(text: string, budget: number = VOICE_PIECE_MAX_TOK
 	}
 	if (current.trim()) parts.push(current.trim());
 	return parts;
+}
+
+// ─── The current call's time and cost (Phase 3) ──────────────────────────────
+
+/**
+ * What the voice view shows of the current call's time and cost, for this
+ * call only and in memory only: the service's cumulative usage once it has
+ * reported some (session.usage.updated: whole seconds, with the active and
+ * paused breakdown where the session gives it), else the page's own clock
+ * from the moment the call went live, its paused stretches left out of the
+ * cost. A call started again starts from zero.
+ */
+export interface CallMeter {
+	usage: LiveUsage | null;
+	/** When the call went live (the page's clock); null until it has. */
+	liveAt: number | null;
+	/** When it ended or failed after going live; the clock stops there. */
+	endedAt: number | null;
+	/** Paused time so far, and when the current pause began. */
+	pausedMs: number;
+	pausedAt: number | null;
+}
+
+export const EMPTY_CALL_METER: CallMeter = { usage: null, liveAt: null, endedAt: null, pausedMs: 0, pausedAt: null };
+
+/** The usage object of a session.usage.updated or session.closed event, or null when it has none. */
+export function readLiveUsage(raw: unknown): LiveUsage | null {
+	if (!raw || typeof raw !== "object") return null;
+	const { seconds, active_seconds, paused_seconds } = raw as Record<string, unknown>;
+	if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds < 0) return null;
+	const usage: LiveUsage = { seconds };
+	if (typeof active_seconds === "number" && Number.isFinite(active_seconds)) usage.active_seconds = active_seconds;
+	if (typeof paused_seconds === "number" && Number.isFinite(paused_seconds)) usage.paused_seconds = paused_seconds;
+	return usage;
+}
+
+/** The call's time in whole seconds and its cost in US dollars so far; null when it never went live. */
+export function callFigure(meter: CallMeter, now: number): { seconds: number; cost: number } | null {
+	if (meter.usage) return { seconds: meter.usage.seconds, cost: liveUsageCost(meter.usage) };
+	if (meter.liveAt === null) return null;
+	const end = meter.endedAt ?? now;
+	const total = Math.max(0, end - meter.liveAt);
+	const paused = meter.pausedMs + (meter.pausedAt !== null ? Math.max(0, end - meter.pausedAt) : 0);
+	const active = Math.max(0, total - paused);
+	return { seconds: Math.floor(total / 1000), cost: (active / 60_000) * LIVE_PRICE_PER_MINUTE.active };
+}
+
+/** "3:12 · $0.16"; an hour or more as "1:02:03"; under a cent "<$0.01"; nothing at all "$0.00". */
+export function formatCallFigure(figure: { seconds: number; cost: number }): string {
+	const total = Math.max(0, Math.floor(figure.seconds));
+	const hours = Math.floor(total / 3600);
+	const minutes = Math.floor((total % 3600) / 60);
+	const seconds = String(total % 60).padStart(2, "0");
+	const time = hours > 0 ? `${hours}:${String(minutes).padStart(2, "0")}:${seconds}` : `${minutes}:${seconds}`;
+	const cost = figure.cost <= 0 ? "$0.00" : figure.cost < 0.01 ? "<$0.01" : `$${figure.cost.toFixed(2)}`;
+	return `${time} · ${cost}`;
 }
