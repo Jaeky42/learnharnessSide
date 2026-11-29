@@ -14,7 +14,6 @@ import {
 	ASK_CONFIDENCE_NOTE,
 	CONFIDENCE_ON_SCREEN_NOTE,
 	UNCLEAR,
-	VOICE_ANSWERS_UNAVAILABLE_NOTE,
 	VOICE_ANSWER_SETTLE_MS,
 	VOICE_LONG_SETTLE_MS,
 	type InterpretMode,
@@ -371,44 +370,18 @@ describe("the fix round", () => {
 
 describe("the live fix round: the interpreter failing", () => {
 	const fail = (failure: EarReading["failure"]): EarReading => ({ kind: "unclear", failure });
-	it("the same failure twice in a row for one question: asked back once, then told once to answer on the screen, then silent", async () => {
-		const h = harness(open(), [fail("model_failed"), fail("model_failed"), fail("model_failed"), UNCLEAR]);
-		await h.speak("the one about collisions", VOICE_ANSWER_SETTLE_MS);
-		assert.deepEqual(h.said, [ASK_BACK_NOTE], "the first failure asks back");
-		await h.speak("the collisions one", VOICE_ANSWER_SETTLE_MS);
-		assert.deepEqual(h.said, [ASK_BACK_NOTE, VOICE_ANSWERS_UNAVAILABLE_NOTE]);
-		await h.speak("collisions, I said", VOICE_ANSWER_SETTLE_MS);
-		await h.speak("the second thing", VOICE_ANSWER_SETTLE_MS);
-		assert.deepEqual(h.said, [ASK_BACK_NOTE, VOICE_ANSWERS_UNAVAILABLE_NOTE], "no more asking back for this question");
+	it("every failure asks back, with no limit (the owner's decision 17: keep asking)", async () => {
+		const h = harness(open(), [fail("model_failed"), fail("model_failed"), fail("model_failed"), fail("timeout"), fail("empty_reply")]);
+		for (const words of ["the one about collisions", "the collisions one", "collisions, I said", "the second thing", "the collision thing"]) await h.speak(words, VOICE_ANSWER_SETTLE_MS);
+		assert.deepEqual(h.said, [ASK_BACK_NOTE, ASK_BACK_NOTE, ASK_BACK_NOTE, ASK_BACK_NOTE, ASK_BACK_NOTE]);
 		assert.deepEqual(h.applied.filter((a) => a.submit), [], "nothing sent; the box stays usable by tap");
 		await h.speak("B, 90 percent", VOICE_ANSWER_SETTLE_MS);
 		assert.deepEqual(h.applied.at(-1), { draft: { options: [1], confidence: 90 }, submit: true }, "a clear answer the fixed rules take still goes");
 	});
-	it("two different failures, or a failure then a reading, don't count as a run", async () => {
-		const h = harness(open(), [fail("model_failed"), fail("timeout"), fail("timeout")]);
-		await h.speak("the one about collisions", VOICE_ANSWER_SETTLE_MS);
-		await h.speak("the collisions one", VOICE_ANSWER_SETTLE_MS);
-		assert.deepEqual(h.said, [ASK_BACK_NOTE, ASK_BACK_NOTE]);
-		await h.speak("collisions", VOICE_ANSWER_SETTLE_MS);
-		assert.deepEqual(h.said, [ASK_BACK_NOTE, ASK_BACK_NOTE, VOICE_ANSWERS_UNAVAILABLE_NOTE]);
-		const k = harness(open(), [fail("empty_reply"), { kind: "question" }, fail("empty_reply"), UNCLEAR]);
-		await k.speak("the one about collisions", VOICE_ANSWER_SETTLE_MS);
-		await k.speak("what does that mean", VOICE_ANSWER_SETTLE_MS);
-		await k.speak("the collisions one", VOICE_ANSWER_SETTLE_MS);
-		assert.deepEqual(k.said, [ASK_BACK_NOTE, ASK_BACK_NOTE], "a reading in between ends the run");
-	});
-	it("the model saying unclear is no service failure: it keeps asking back", async () => {
+	it("the model saying unclear asks back too", async () => {
 		const h = harness(open(), [UNCLEAR, UNCLEAR, UNCLEAR]);
 		for (const words of ["mm the one", "the one about it", "that one"]) await h.speak(words, VOICE_ANSWER_SETTLE_MS);
 		assert.deepEqual(h.said, [ASK_BACK_NOTE, ASK_BACK_NOTE, ASK_BACK_NOTE]);
-	});
-	it("a new question starts afresh", async () => {
-		const h = harness(open(), [fail("no_key"), fail("no_key"), fail("no_key")]);
-		await h.speak("the one about collisions", VOICE_ANSWER_SETTLE_MS);
-		await h.speak("the collisions one", VOICE_ANSWER_SETTLE_MS);
-		h.setContext(open(quiz, "call_q2"));
-		await h.speak("the voltage one", VOICE_ANSWER_SETTLE_MS);
-		assert.deepEqual(h.said, [ASK_BACK_NOTE, VOICE_ANSWERS_UNAVAILABLE_NOTE, ASK_BACK_NOTE]);
 	});
 });
 
@@ -435,7 +408,7 @@ describe("the live fix round: what the owner met", () => {
 	});
 	it("when the model can't read the words, a letter or an option's words the trial took are taken", async () => {
 		const h = harness(open(halves), [{ kind: "unclear", failure: "model_failed" }]);
-		await h.speak("I'll go with B, it halves", VOICE_ANSWER_SETTLE_MS);
+		await h.speak("I'll go with B because it halves", VOICE_ANSWER_SETTLE_MS);
 		assert.deepEqual(h.applied, [{ draft: { options: [1] }, submit: false }], "marked, and the voice asks how sure");
 		assert.deepEqual(h.said, [ASK_CONFIDENCE_NOTE]);
 		const k = harness(open(halves), [{ kind: "unclear", unread: true }]);
@@ -446,10 +419,18 @@ describe("the live fix round: what the owner met", () => {
 		assert.deepEqual(m.applied, [], "the model saying it is unclear is believed");
 		assert.deepEqual(m.said, [ASK_BACK_NOTE]);
 	});
+	it("while the model fails, a question about an option is not taken as an answer (round 4): the voice asks back", async () => {
+		for (const words of ["can you repeat option B", "what does B mean", "the voice said B", "tell me about B", "hold on B"]) {
+			const h = harness(open(halves), [{ kind: "unclear", failure: "model_failed" }]);
+			await h.speak(words, VOICE_ANSWER_SETTLE_MS);
+			assert.deepEqual(h.applied, [], words);
+			assert.deepEqual(h.said, [ASK_BACK_NOTE], words);
+		}
+	});
 	it("no call on the server counts as a failure of the service", async () => {
 		const h = harness(open(halves), [{ kind: "unclear", failure: "no_call" }, { kind: "unclear", failure: "no_call" }]);
 		await h.speak("the one that halves", VOICE_ANSWER_SETTLE_MS);
 		await h.speak("the halving one", VOICE_ANSWER_SETTLE_MS);
-		assert.deepEqual(h.said, [ASK_BACK_NOTE, VOICE_ANSWERS_UNAVAILABLE_NOTE]);
+		assert.deepEqual(h.said, [ASK_BACK_NOTE, ASK_BACK_NOTE]);
 	});
 });

@@ -136,7 +136,7 @@ describe("the interpreter's call on each provider kind", () => {
 		script = ["empty"];
 		assert.equal(await interpretOnEngine(engine("chatgpt", chatgptModel.id), call()), "");
 		script = ["error"];
-		await assert.rejects(interpretOnEngine(engine("chatgpt", chatgptModel.id), call()), (err: unknown) => err instanceof InterpretFailure && err.kind === "model_failed" && /ChatGPT/.test(err.message));
+		await assert.rejects(interpretOnEngine(engine("chatgpt", chatgptModel.id), call()), (err: unknown) => err instanceof InterpretFailure && err.kind === "model_failed" && /^chatgpt_/.test(err.classification), "the app's own ChatGPT sentence, by name");
 	});
 	it("OpenAI (API key): the Responses path with a cap that leaves room for the lowest thinking level", async () => {
 		const e = engine("openai", "gpt-5");
@@ -147,7 +147,7 @@ describe("the interpreter's call on each provider kind", () => {
 		assert.equal(body.max_output_tokens, VOICE_INTERPRET_REASONING_MAX_TOKENS);
 		assert.equal((body.reasoning as { effort?: string } | undefined)?.effort, e.level);
 		script = ["error"];
-		await assert.rejects(interpretOnEngine(e, call()), (err: unknown) => err instanceof InterpretFailure && /Unsupported parameter/.test(err.message), "the provider's own message");
+		await assert.rejects(interpretOnEngine(e, call()), (err: unknown) => err instanceof InterpretFailure && err.classification === "400 invalid_request_error", "a status and a type, never the provider's words");
 	});
 	it("Anthropic (API key): the Messages path, thinking off, the small cap, the system text as the system prompt", async () => {
 		const e = engine("anthropic", "claude-sonnet-4-5");

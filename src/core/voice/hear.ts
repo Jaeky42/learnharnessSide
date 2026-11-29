@@ -16,7 +16,6 @@
  */
 
 import { CONFIDENCE_STOPS } from "../question-core.ts";
-import { spokenChoice } from "./live.ts";
 import type { VoiceQuestion } from "./handover.ts";
 
 // ─── Utterances ──────────────────────────────────────────────────────────────
@@ -370,38 +369,65 @@ export function recogniseConfidence(text: string): number | null {
 
 // ─── When the learner's model can't be asked ─────────────────────────────────
 
-const NEGATIONS = new Set(["not", "no", "isnt", "nope", "never", "wrong", "except", "but"]);
+const LOOSE_PREFIXES: readonly string[][] = [
+	[], ["the", "answer", "is"], ["answer", "is"], ["its"], ["it", "is"],
+	["ill", "go", "with"], ["i", "will", "go", "with"], ["id", "go", "with"], ["i", "would", "go", "with"],
+	["i", "would", "say"], ["id", "say"], ["lets", "say"], ["i", "say"],
+	["i", "think"], ["i", "guess"], ["i", "think", "its"], ["i", "think", "it", "is"], ["i", "guess", "its"], ["i", "guess", "it", "is"],
+	["definitely"], ["probably"], ["maybe"],
+];
+const LOOSE_SUFFIXES: readonly string[][] = [[], ["is", "the", "answer"], ["for", "sure"], ["definitely"], ["i", "think"], ["please"]];
+
+/** The whole of `tokens` as one choice: a letter B to H (optionally after option/answer/letter) or one option's own words. */
+function looseChoiceAt(tokens: readonly string[], question: VoiceQuestion): number | null {
+	let said = tokens;
+	if (said.length === 2 && (said[0] === "option" || said[0] === "answer" || said[0] === "letter")) said = said.slice(1);
+	if (said.length === 1 && said[0]!.length === 1 && said[0] !== "a" && said[0] !== "i") {
+		// A letter that is a word of an option ("vitamin C") isn't taken for a letter.
+		if (question.options.some((o) => words(o.label).includes(said[0]!))) return null;
+		const index = question.options.findIndex((o) => o.letter.toLowerCase() === said[0]);
+		return index >= 0 ? index : null;
+	}
+	const phrase = tokens.join(" ");
+	const matches = question.options.flatMap((o, index) => (words(o.label).join(" ") === phrase ? [index] : []));
+	return matches.length === 1 ? matches[0]! : null;
+}
 
 /**
- * The trial page's reading of an answer (spokenChoice in live.ts, which took a
- * letter and an option's own words on the owner's iPhone), kept as the
- * fallback for when the learner's model can't read the words (its call
- * failed, timed out, gave no text or a reply that didn't fit): one option
- * letter other than "a" and "i" anywhere in the utterance ("B is the
- * answer", "I'll go with C"), or, with no such letter, the trial's clear
- * repeat of one option's words or a position. Never for a multi-select
- * question; nothing when the utterance asks something ("?"), weighs
- * alternatives ("or") or negates ("not B"), or names two letters. The
- * letters "a" and "i" stay strict (the fixed rules only).
+ * The fallback for when the learner's model can't read the words (its call
+ * failed, timed out, gave no text or a reply that didn't fit): the answer
+ * shapes the trial page took (spokenChoice in live.ts, which took a letter and
+ * an option's own words on the owner's iPhone), as an allow-list. After the
+ * fillers, the utterance must be exactly `<choice>`, with at most one of the
+ * lead-ins ("the answer is", "it's", "I'll go with", "I'd say", "I think
+ * it's", "maybe" …) or one of the endings ("is the answer", "for sure",
+ * "definitely", "I think", "please"), optionally followed by "because …"
+ * (the rest is ignored for the choice). `<choice>` is one letter B to H
+ * (optionally after "option", "answer" or "letter") or one option's own words,
+ * whole. Anything else, a question ("what is B", "can you repeat option B")
+ * included, is not taken. Never for a multi-select question; the letters "a"
+ * and "i" stay strict (the fixed rules only).
  */
 export function looseChoice(text: string, question: VoiceQuestion): number | null {
 	if (question.multi || question.options.length === 0 || !text.trim()) return null;
-	const lexed = lex(text);
-	const tokens = lexed.t;
-	if (tokens.includes("?") || tokens.includes("or") || tokens.some((t) => NEGATIONS.has(t))) return null;
-	const letters = new Set<number>();
-	// A letter that is a word of an option ("vitamin C") isn't taken for a letter.
-	const inLabels = new Set(question.options.flatMap((o) => words(o.label)));
-	for (const t of tokens) {
-		if (t.length !== 1 || t === "a" || t === "i" || inLabels.has(t)) continue;
-		const index = question.options.findIndex((o) => o.letter.toLowerCase() === t);
-		if (index >= 0) letters.add(index);
+	const all = lex(text).t;
+	if (all.includes("?")) return null;
+	let tokens = all.filter((t, i) => !SEPARATORS.has(t) && !ANSWER_FILLERS.has(t) && !(i === 0 && LEADING_ONLY.has(t)));
+	const because = tokens.indexOf("because");
+	if (because >= 0) tokens = tokens.slice(0, because);
+	if (tokens.length === 0) return null;
+	const starts = (prefix: readonly string[]) => prefix.every((w, k) => tokens[k] === w);
+	const ends = (suffix: readonly string[]) => suffix.length <= tokens.length && suffix.every((w, k) => tokens[tokens.length - suffix.length + k] === w);
+	for (const prefix of LOOSE_PREFIXES) {
+		if (!starts(prefix)) continue;
+		for (const suffix of LOOSE_SUFFIXES) {
+			if (prefix.length > 0 && suffix.length > 0) continue; // one lead-in or one ending, not both
+			if (!ends(suffix) || prefix.length + suffix.length >= tokens.length) continue;
+			const choice = looseChoiceAt(tokens.slice(prefix.length, tokens.length - suffix.length), question);
+			if (choice !== null) return choice;
+		}
 	}
-	if (letters.size > 1) return null;
-	if (letters.size === 1) return [...letters][0]!;
-	// No letter: the trial's own reading of the option's words or a position, with every lone letter left out (read above).
-	const choice = spokenChoice(text.replace(/\b[A-Za-z]\b/g, " "), question.options.map((o) => o.label));
-	return typeof choice === "number" ? choice : null;
+	return null;
 }
 
 /**
