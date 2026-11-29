@@ -16,7 +16,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { MicIcon, MicOffIcon } from "lucide-react";
+import { HandIcon, MicIcon, MicOffIcon } from "lucide-react";
 import {
 	callFigure,
 	DELEGATION_FAILED_NOTE,
@@ -30,6 +30,7 @@ import {
 	type VoiceInterpretation,
 	SpeakDriver,
 	VOICE_BUTTON,
+	VOICE_NO_INTERRUPT_LABEL,
 	VOICE_NEEDS_TEXT_VIEW,
 	VOICE_REGION,
 	VOICE_STATUS,
@@ -52,7 +53,7 @@ import type { QuestionVoiceHandle } from "@/components/question-dock";
 import { LessonCall, type LessonCallDeps, type LessonCallState } from "./lesson-call";
 import type { CallMeter } from "@/src/core";
 import { VoiceChoiceControl } from "./voice-choice";
-import { readVoiceChoice, writeVoiceChoice, type VoiceChoice } from "./voice-choice-store";
+import { readNoInterrupt, readVoiceChoice, writeNoInterrupt, writeVoiceChoice, type VoiceChoice } from "./voice-choice-store";
 import type { PeerConnectionLike, StreamLike } from "./live-call";
 
 const buttonClass = "rounded-full border border-border px-4 py-2 font-ui text-sm text-foreground transition-colors hover:bg-accent disabled:opacity-40";
@@ -242,6 +243,10 @@ export function VoiceView(props: VoiceViewProps) {
 	// Phase 3: the voice and GPT-Live version, per device. Read here, when the
 	// view opens, and never by a lesson that doesn't open it.
 	const [choice, setChoice] = useState<VoiceChoice>(readVoiceChoice);
+	// Phase 3 (decision 21): the "Don't interrupt" mode, per device, read when the view opens.
+	const [noInterrupt, setNoInterrupt] = useState<boolean>(readNoInterrupt);
+	const noInterruptRef = useRef(noInterrupt);
+	noInterruptRef.current = noInterrupt;
 	const choiceRef = useRef(choice);
 	/** What the running call was started with. */
 	const callChoiceRef = useRef(choice);
@@ -285,6 +290,8 @@ export function VoiceView(props: VoiceViewProps) {
 		expectTeacher: () => call.expectTeacher(),
 		recentVoice: () => call.recentVoice(),
 		voiceBusy: () => call.voiceBusy(),
+		noInterrupt: () => noInterruptRef.current,
+		holdForStop: (held) => call.setStopHeld(held),
 	}));
 	// Phase 2: a delegation is put to the side-question route, one at a time, in order.
 	// The chain stops when the view closes or the call ends: no side question
@@ -306,6 +313,7 @@ export function VoiceView(props: VoiceViewProps) {
 				if (over(mine)) return;
 				const prose = answer ? sideAnswerProse(answer) : "";
 				call.answerDelegation(id, prose ? fitCommentary(delegationAnswer, prose) : [DELEGATION_FAILED_NOTE]);
+				ear.noteDelegationAnswered();
 			}).catch(() => undefined);
 		};
 		return () => { closed.abort(); call.onLearnerDelta = null; call.onDelegation = null; ear.dispose(); };
@@ -358,6 +366,7 @@ export function VoiceView(props: VoiceViewProps) {
 		call.setBusy(snapshotRef.current.streaming);
 		call.handOver(opening.outgoing, opening.boardStep);
 		showBoard(opening.boardStep);
+		call.setNoInterrupt(noInterruptRef.current);
 		void call.start({ choice: choiceRef.current, muted });
 	}, [call, showBoard]);
 
@@ -505,6 +514,25 @@ export function VoiceView(props: VoiceViewProps) {
 				{state.paused && state.phase === "live" && (
 					<button type="button" className={buttonClass} onClick={() => call.wake()} data-testid="voice-carry-on">{VOICE_BUTTON.carryOn}</button>
 				)}
+				<button
+					type="button"
+					className={`${buttonClass} flex items-center gap-2 ${noInterrupt ? "border-foreground bg-foreground text-background hover:bg-foreground/85" : ""}`}
+					aria-pressed={noInterrupt}
+					title={VOICE_NO_INTERRUPT_LABEL}
+					onClick={() => {
+						const next = !noInterruptRef.current;
+						noInterruptRef.current = next;
+						setNoInterrupt(next);
+						writeNoInterrupt(next);
+						call.setNoInterrupt(next);
+					}}
+					data-testid="voice-no-interrupt"
+					data-voice="no-interrupt"
+				>
+					<HandIcon className="size-4" aria-hidden />
+					{/* On a narrow phone the icon alone; the words stay for screen readers and the tooltip. */}
+					<span className="max-[480px]:sr-only">{VOICE_NO_INTERRUPT_LABEL}</span>
+				</button>
 				<button
 					type="button"
 					className={`${buttonClass} flex items-center gap-2`}

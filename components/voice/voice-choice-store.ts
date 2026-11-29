@@ -63,3 +63,23 @@ export function writeVoiceChoice(choice: VoiceChoice): void {
 		s?.setItem(VOICE_MODEL_KEY, choice.model);
 	} catch { /* blocked or full: the choice lasts for this view only */ }
 }
+
+/**
+ * The "Don't interrupt" mode (decision 21), per device, off by default: the
+ * same store, the same rules (no words of the learner's; it stays at sign-out).
+ */
+export const VOICE_NO_INTERRUPT_KEY = "lh:voice:no-interrupt";
+
+/** Whether the mode was left on; anything but "on" (or an unreadable store) reads as off. */
+export function readNoInterrupt(): boolean {
+	return read(VOICE_NO_INTERRUPT_KEY) === "on";
+}
+
+/** Remember the mode; a browser that won't store it just forgets it. */
+export function writeNoInterrupt(on: boolean): void {
+	try {
+		const s = store();
+		if (on) s?.setItem(VOICE_NO_INTERRUPT_KEY, "on");
+		else s?.removeItem(VOICE_NO_INTERRUPT_KEY);
+	} catch { /* blocked or full: the mode lasts for this view only */ }
+}

@@ -469,6 +469,61 @@ describe("Phase 3: the call's time and cost in the view", () => {
 	});
 });
 
+describe("Phase 3: the \"Don't interrupt\" button", () => {
+	it("a toggle beside Mute, remembered per device, the voice told on and off; nothing read before the view opens", async () => {
+		const local = globalThis.localStorage as Storage;
+		local.clear();
+		const reads: string[] = [];
+		const getItem = local.getItem.bind(local);
+		local.getItem = (key: string) => { reads.push(key); return getItem(key); };
+		try {
+			scriptServer(lesson(false));
+			const lessonHost = await mountChat("teach", lesson(false));
+			assert.ok(!reads.includes("lh:voice:no-interrupt"), "the lesson alone reads nothing of voice");
+			assert.ok(byTest(lessonHost, "voice-talk"));
+		} finally { local.getItem = getItem; }
+		const h = voiceCallHarness({ chatId: "c7" });
+		const host = document.createElement("div");
+		document.body.appendChild(host);
+		const root = createRoot(host);
+		roots.push({ root, host });
+		const render = () => root.render(
+			<InteractionLayersProvider><VoiceView chatId="c7" messages={[]} busy={false} pending={null} pluginQuestionOpen={false} onSubmitAnswer={() => undefined} onClose={() => undefined} createCall={() => h.call} /></InteractionLayersProvider>,
+		);
+		await act(async () => render());
+		await h.flush();
+		await act(async () => { h.channel.open(); h.channel.deliver({ type: "session.started" }); });
+		const button = () => byTest(host, "voice-no-interrupt")!;
+		assert.equal(button().getAttribute("aria-pressed"), "false", "off by default");
+		assert.equal(button().getAttribute("title"), core.VOICE_NO_INTERRUPT_LABEL);
+		assert.equal(button().textContent, core.VOICE_NO_INTERRUPT_LABEL);
+		assert.equal(button().nextElementSibling?.getAttribute("data-testid"), "voice-mute", "beside Mute");
+		assert.deepEqual(h.sentOf("session.instructions.append"), [], "nothing told while it was never on");
+		await act(async () => { button().click(); });
+		assert.equal(button().getAttribute("aria-pressed"), "true");
+		assert.equal(local.getItem("lh:voice:no-interrupt"), "on");
+		assert.deepEqual(h.sentOf("session.instructions.append").map((e) => e.content), [core.NO_INTERRUPT_ON_NOTE]);
+		await act(async () => { button().click(); });
+		assert.equal(button().getAttribute("aria-pressed"), "false");
+		assert.equal(local.getItem("lh:voice:no-interrupt"), null);
+		assert.deepEqual(h.sentOf("session.instructions.append").map((e) => e.content), [core.NO_INTERRUPT_ON_NOTE, core.NO_INTERRUPT_OFF_NOTE]);
+		assert.equal(h.call.getState().phase, "live", "switching never restarts the call");
+		// Left on: the next view reads it, and the voice is told when its call starts.
+		local.setItem("lh:voice:no-interrupt", "on");
+		const k = voiceCallHarness({ chatId: "c8" });
+		const host2 = document.createElement("div");
+		document.body.appendChild(host2);
+		const root2 = createRoot(host2);
+		roots.push({ root: root2, host: host2 });
+		await act(async () => root2.render(<InteractionLayersProvider><VoiceView chatId="c8" messages={[]} busy={false} pending={null} pluginQuestionOpen={false} onSubmitAnswer={() => undefined} onClose={() => undefined} createCall={() => k.call} /></InteractionLayersProvider>));
+		await k.flush();
+		await act(async () => { k.channel.open(); k.channel.deliver({ type: "session.started" }); });
+		assert.equal(byTest(host2, "voice-no-interrupt")!.getAttribute("aria-pressed"), "true");
+		assert.deepEqual(k.sentOf("session.instructions.append").map((e) => e.content), [core.NO_INTERRUPT_ON_NOTE]);
+		local.clear();
+	});
+});
+
 describe("the lesson screen and server mode", () => {
 	it("the server-mode read lives in the talk control, not in the lesson screen's render", async () => {
 		const { readFileSync } = await import("node:fs");

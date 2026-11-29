@@ -29,6 +29,7 @@ export function findStopPhrase(text: string): { found: boolean; rest: string } {
 	PATTERN.lastIndex = 0;
 	const rest = text.replace(PATTERN, " ")
 		.replace(/\s+([,.;:!?])/g, "$1")
+		.replace(/([,;:])(?:\s*[,;:])+/g, "$1")
 		.replace(/^[\s,.;:!?–—-]+/, "")
 		.replace(/\s+/g, " ")
 		.trim();

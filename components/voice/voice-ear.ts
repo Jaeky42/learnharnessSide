@@ -49,6 +49,8 @@ import {
 	looseChoice,
 	recogniseAnswer,
 	recogniseConfidence,
+	findStopPhrase,
+	VOICE_STOP_HOLD_MS,
 	UNCLEAR,
 	UtteranceCollector,
 	VOICE_ANSWER_SETTLE_MS,
@@ -108,6 +110,10 @@ export interface VoiceEarDeps {
 	recentVoice(): string;
 	/** The voice is speaking, spoke within VOICE_QUIET_MS, or has pieces queued. */
 	voiceBusy(): boolean;
+	/** Phase 3: whether the "Don't interrupt" mode is on (absent: off). */
+	noInterrupt?(): boolean;
+	/** Phase 3: hold (or release) the lesson's hand-overs for a learner who said a stop phrase. */
+	holdForStop?(held: boolean): void;
 }
 
 /** A delegation takes the learner's last utterance as its question when it ended this recently. */
@@ -140,6 +146,10 @@ export class VoiceEar {
 	private readonly timers = new Set<unknown>();
 	private disposed = false;
 	private inflight = 0;
+	/** Phase 3: the utterance under way began while the voice had more to say (the mode on). */
+	private startedBusy = false;
+	/** Phase 3: a stop phrase holds the hand-overs; until the follow-up is dealt with, or a delegation is answered. */
+	private stop: { timer: unknown; forDelegation: boolean } | null = null;
 
 	constructor(deps: VoiceEarDeps) {
 		this.deps = deps;
@@ -148,8 +158,49 @@ export class VoiceEar {
 	/** One of the learner's transcript fragments. */
 	hear(delta: string, now: number): void {
 		if (this.disposed || !delta) return;
+		// Phase 3: whether this utterance began while the voice had more to say.
+		if (!this.collector.pending && delta.trim()) this.startedBusy = this.deps.noInterrupt?.() === true && this.deps.voiceBusy();
 		this.collector.hear(delta, now);
+		// After a stop phrase, the hold lasts while the learner keeps talking.
+		if (this.stop) this.armStopTimer();
 		this.schedule();
+	}
+
+	/** Takes the "began while the voice was busy" mark of the utterance just taken. */
+	private takeStartedBusy(): boolean {
+		const busy = this.startedBusy;
+		this.startedBusy = false;
+		return busy;
+	}
+
+	// ─── Phase 3: the "Don't interrupt" mode ─────────────────────────────────
+
+	private startStop(): void {
+		if (this.stop) return;
+		this.stop = { timer: null, forDelegation: false };
+		this.deps.holdForStop?.(true);
+		this.armStopTimer();
+	}
+
+	private armStopTimer(): void {
+		const stop = this.stop;
+		if (!stop) return;
+		this.cancel(stop.timer);
+		stop.timer = this.later(() => this.endStop(), VOICE_STOP_HOLD_MS);
+	}
+
+	/** The held hand-overs resume, once. */
+	private endStop(): void {
+		const stop = this.stop;
+		if (!stop) return;
+		this.stop = null;
+		this.cancel(stop.timer);
+		this.deps.holdForStop?.(false);
+	}
+
+	/** A delegation's answer went to the voice: a stop that waited for it ends. */
+	noteDelegationAnswered(): void {
+		if (this.stop?.forDelegation) this.endStop();
 	}
 
 	/** How long an utterance must settle for what is open now. */
@@ -181,8 +232,9 @@ export class VoiceEar {
 			this.timer = null;
 			const utterance = this.collector.take(this.deps.now(), this.settleMs());
 			if (!utterance) { this.schedule(); return; }
+			const startedBusy = this.takeStartedBusy();
 			if (this.waiter) { this.giveToWaiter(utterance); return; }
-			void this.read(utterance);
+			void this.read(utterance, startedBusy);
 		}, Math.max(0, due - this.deps.now()));
 	}
 
@@ -207,7 +259,9 @@ export class VoiceEar {
 	claimForDelegation(): Promise<string | null> {
 		if (this.disposed) return Promise.resolve(null);
 		const now = this.collector.takeNow();
+		this.takeStartedBusy();
 		if (now) {
+			if (this.stop) this.stop.forDelegation = true;
 			this.cancel(this.timer);
 			this.timer = null;
 			this.used.add(now.id);
@@ -216,6 +270,7 @@ export class VoiceEar {
 		}
 		const last = this.last;
 		if (last && this.deps.now() - last.at <= DELEGATION_UTTERANCE_MS && !this.used.has(last.utterance.id)) {
+			if (this.stop) this.stop.forDelegation = true;
 			this.used.add(last.utterance.id);
 			return Promise.resolve(last.utterance.text);
 		}
@@ -224,6 +279,7 @@ export class VoiceEar {
 			const timer = this.later(() => {
 				if (this.waiter?.timer !== timer) return;
 				const words = this.collector.takeNow();
+				this.takeStartedBusy();
 				if (words) { this.cancel(this.timer); this.timer = null; this.giveToWaiter(words); return; }
 				this.waiter = null;
 				resolve(null);
@@ -247,6 +303,7 @@ export class VoiceEar {
 		this.reading = null;
 		this.awaiting = null;
 		if (this.waiter) { const waiter = this.waiter; this.waiter = null; waiter.resolve(null); }
+		if (this.stop) { this.stop = null; this.deps.holdForStop?.(false); }
 	}
 
 	/** One reading at a time: a newer one aborts the older (whose words it may take over). */
@@ -279,7 +336,31 @@ export class VoiceEar {
 		return { id: utterance.id, text: `${older.utterance.text} ${utterance.text}` };
 	}
 
-	private async read(heard: Utterance): Promise<void> {
+	/**
+	 * Phase 3: with the "Don't interrupt" mode on, an utterance that began
+	 * while the voice had more to say is let go, unless it holds a stop phrase;
+	 * a stop phrase then holds the hand-overs, and the words that came with it
+	 * (or the learner's next utterance) are read as if the voice were quiet;
+	 * once they are dealt with, or after VOICE_STOP_HOLD_MS with nothing more,
+	 * the hand-overs resume. A stop phrase said to a quiet voice is just taken
+	 * out of the words ("wait" alone is nothing). With the mode off: as before.
+	 */
+	private async read(heard: Utterance, startedBusy = false): Promise<void> {
+		if (this.disposed || this.deps.noInterrupt?.() !== true) return this.readNow(heard);
+		const following = this.stop !== null;
+		const said = findStopPhrase(heard.text);
+		if (startedBusy && !following && !said.found) return; // talked over the voice: let go
+		if (said.found && startedBusy && !following) this.startStop();
+		if (said.found && !said.rest) return; // the phrase alone: the next utterance is the learner's
+		const words = said.found ? { id: heard.id, text: said.rest } : heard;
+		const stopping = this.stop !== null;
+		await this.readNow(words);
+		// Dealt with (an answer, a message, an ask-back, nothing to take): the lesson goes on.
+		// A question the voice handed over waits for its answer (noteDelegationAnswered).
+		if (stopping && this.stop && !this.stop.forDelegation) this.endStop();
+	}
+
+	private async readNow(heard: Utterance): Promise<void> {
 		if (this.disposed) return;
 		this.last = { utterance: heard, at: this.deps.now() };
 		if (this.used.has(heard.id)) return;
@@ -326,6 +407,7 @@ export class VoiceEar {
 			if (confidenceMode && (result.options?.length ?? 0) === 0 && result.confidence != null) return this.confidence(toolCallId, result.confidence, result.thinking ?? null);
 			return this.answer(context, result);
 		}
+		if (result.kind === "question" && this.stop) this.stop.forDelegation = true; // the voice hands it over: wait for the answer
 		if (result.kind !== "unclear") return; // a question for the tutor, or one for the voice: nothing is sent
 		// The model couldn't read the words: the trial's reading of a letter or an option's words, if it finds one.
 		if ((result.failure || result.unread) && !confidenceMode) {
@@ -347,7 +429,8 @@ export class VoiceEar {
 	private sendWhenQuiet(utterance: Utterance, text: string, since: number): void {
 		if (this.disposed || this.used.has(utterance.id)) return;
 		if (this.deps.context().kind !== "idle") return;
-		if (this.deps.voiceBusy()) {
+		// A learner who stopped the voice ("hold on, …") is not made to wait for it.
+		if (this.deps.voiceBusy() && !this.stop) {
 			if (this.deps.now() - since >= VOICE_MESSAGE_HOLD_MAX_MS) return;
 			this.later(() => this.sendWhenQuiet(utterance, text, since), QUIET_CHECK_MS);
 			return;
