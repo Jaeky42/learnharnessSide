@@ -364,6 +364,65 @@ describe("the voice view with a scripted call", () => {
 	});
 });
 
+describe("Phase 2 fix round: the call ending", () => {
+	it("a reading still in flight when the call ends (the session moved) sends nothing", async () => {
+		const h = voiceCallHarness({ chatId: "c4" });
+		const host = document.createElement("div");
+		document.body.appendChild(host);
+		const root = createRoot(host);
+		roots.push({ root, host });
+		const pending = core.pendingQuestionOf(lesson(true) as never)!;
+		let release: (v: unknown) => void = () => {};
+		let signal = null as AbortSignal | null;
+		const submitted: unknown[] = [];
+		await act(async () => root.render(
+			<InteractionLayersProvider><VoiceView chatId="c4" messages={[]} busy={false} pending={pending} pluginQuestionOpen={false}
+				onSubmitAnswer={(answer: unknown) => { submitted.push(answer); }} onClose={() => undefined} createCall={() => h.call}
+				interpret={(_text, _mode, request) => { signal = request.signal; return new Promise((r) => { release = r as never; }); }} /></InteractionLayersProvider>,
+		));
+		await h.flush();
+		await act(async () => { h.channel.open(); h.channel.deliver({ type: "session.started" }); });
+		await act(async () => { h.channel.deliver({ type: "session.input_transcript.delta", delta: "the one about collisions", start_ms: 0, end_ms: 100 }); });
+		await settle(core.VOICE_ANSWER_SETTLE_MS + 300);
+		assert.ok(signal, "the words went to the model");
+		await act(async () => { await h.call.end("moved"); });
+		await h.flush();
+		await settle();
+		assert.equal((signal as AbortSignal | null)?.aborted, true, "the request is aborted when the call ends");
+		release({ kind: "answer", options: [1], confidence: 90, thinking: null });
+		await settle(200);
+		assert.deepEqual(submitted, [], "nothing is submitted after the call ended");
+	});
+});
+
+describe("Phase 2 fix round: the question box refusing a send", () => {
+	it("a spoken answer the box can't send during compaction is sent once it can, once", async () => {
+		const h = voiceCallHarness({ chatId: "c5" });
+		const host = document.createElement("div");
+		document.body.appendChild(host);
+		const root = createRoot(host);
+		roots.push({ root, host });
+		const pending = core.pendingQuestionOf(lesson(true) as never)!;
+		const submitted: Array<{ confidence?: number }> = [];
+		const render = (compacting: boolean) => root.render(
+			<InteractionLayersProvider><VoiceView chatId="c5" messages={[]} busy={false} pending={pending} pluginQuestionOpen={false} compactionRunning={compacting}
+				onSubmitAnswer={(answer: unknown) => { submitted.push(answer as never); }} onClose={() => undefined} createCall={() => h.call} /></InteractionLayersProvider>,
+		);
+		await act(async () => render(true));
+		await h.flush();
+		await act(async () => { h.channel.open(); h.channel.deliver({ type: "session.started" }); });
+		await act(async () => { h.channel.deliver({ type: "session.input_transcript.delta", delta: "B, 90 percent", start_ms: 0, end_ms: 100 }); });
+		await settle(core.VOICE_ANSWER_SETTLE_MS + 300);
+		assert.equal(submitted.length, 0, "refused while compaction runs");
+		await act(async () => render(false));
+		await settle(800);
+		assert.equal(submitted.length, 1, "sent once the box can");
+		assert.equal(submitted[0]!.confidence, 90);
+		await settle(1200);
+		assert.equal(submitted.length, 1);
+	});
+});
+
 describe("the lesson screen and server mode", () => {
 	it("the server-mode read lives in the talk control, not in the lesson screen's render", async () => {
 		const { readFileSync } = await import("node:fs");
@@ -440,7 +499,7 @@ describe("Phase 2: answering and asking by voice, through the real question box"
 		const { server, say } = await openVoice(true);
 		await say("B I think, pretty sure, because a longer wire has more atoms in the way", core.VOICE_ANSWER_SETTLE_MS + 300);
 		const interpret = server.posts.find((p) => p.url.endsWith("/voice/interpret"));
-		assert.deepEqual(interpret?.body, { text: "B I think, pretty sure, because a longer wire has more atoms in the way", mode: "answer" }, "only the words and the mode are sent");
+		assert.deepEqual(interpret?.body, { text: "B I think, pretty sure, because a longer wire has more atoms in the way", mode: "answer", toolCallId: "call_q1" }, "only the words, the mode and the open question's id are sent");
 		const answer = chatPosts(server)[0]!.answer as Answer;
 		assert.equal(answer.confidence, 70);
 		assert.equal(answer.thinking, "longer wire, more atoms");
@@ -469,6 +528,15 @@ describe("Phase 2: answering and asking by voice, through the real question box"
 		await settle(60);
 		await say("ninety percent", core.VOICE_ANSWER_SETTLE_MS + 300);
 		assert.equal(chatPosts(server).length, 1, "one answer");
+	});
+
+	it("fix round: words heard before the call ended are never sent after it", async () => {
+		const { server, say, view } = await openVoice(true);
+		await say("B, 90 percent", 100);
+		await click(byTest(view, "voice-end"));
+		await settle(core.VOICE_ANSWER_SETTLE_MS + 400);
+		assert.equal(chatPosts(server).length, 0, "no answer after End");
+		assert.ok(!server.urls.some((u) => u.endsWith("/voice/interpret")));
 	});
 
 	it("'I don't know' is sent at once", async () => {
