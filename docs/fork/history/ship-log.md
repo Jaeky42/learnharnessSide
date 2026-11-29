@@ -322,5 +322,5 @@ Status: **Phases 1–4 done (server mode, sign-in on the server, phone layouts, 
 - **Commits:** `99258b8` (the build, with a work-in-progress checkpoint before it), the review's three fixes, and docs commits.
 - **Checked before it went:** the builder's tests; an independent verification that passed and a security review whose verdict was "ship", with its three findings fixed first ("A fast listener, as built", "Checked, and not" in `plans/voice-session-plan.md`).
 - **Never tried:** the real OpenAI service: whether the server's key may use `gpt-6-luna`, how fast it answers, whether it keeps to the JSON shape. A refusal (a 404) falls to the teaching model at once and logs one line.
-- **The way back:** the server image tagged for `cb247f2`; `git revert` of the range; or removing the OpenAI API key's use is not needed: with no key there is no fast listener.
+- **The way back:** the server image tagged for `cb247f2`; `git revert` of the range.
 - **The owner's word:** decisions 28 to 28c; GPT-6 Luna chosen after asking "is there no cheap gpt 6 model that could do it?"; the model's role confirmed ("this small model isnt doing the teaching correct? only interpreting"); the push approved in advance for a build that passes verification ("Approve, push when verified").
