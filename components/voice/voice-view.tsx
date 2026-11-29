@@ -219,6 +219,7 @@ export function VoiceView(props: VoiceViewProps) {
 	// Phase 2: a delegation is put to the side-question route, one at a time, in order.
 	const delegations = useRef<Promise<void>>(Promise.resolve());
 	useEffect(() => {
+		ear.resume();
 		call.onLearnerDelta = (delta, now) => ear.hear(delta, now);
 		call.onDelegation = (id) => {
 			const text = ear.claimForDelegation();

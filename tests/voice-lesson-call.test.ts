@@ -56,6 +56,35 @@ describe("a lesson call", () => {
 		assert.deepEqual(h.sentOf("session.commentary.append").at(-1), { type: "session.commentary.append", content: DELEGATION_NOT_YET, delegation_id: "del_1" });
 	});
 
+	it("Phase 2: the learner's words go to the ear; a delegation goes to the page; held hand-overs wait; the ear's notes and a delegation's answer go at once", async () => {
+		const h = voiceCallHarness();
+		await h.goLive();
+		const heard: string[] = [];
+		const delegated: string[] = [];
+		h.call.onLearnerDelta = (delta) => heard.push(delta);
+		h.call.onDelegation = (id) => delegated.push(id);
+		h.channel.deliver({ type: "session.input_transcript.delta", delta: "B,", start_ms: 0, end_ms: 100 });
+		h.channel.deliver({ type: "session.output_transcript.delta", delta: "Not mine.", start_ms: 100, end_ms: 200 });
+		assert.deepEqual(heard, ["B,"], "the input transcript only");
+		h.channel.deliver({ type: "session.delegation.created", delegation: { id: "del_2" } });
+		assert.deepEqual(delegated, ["del_2"]);
+		assert.ok(!h.sentOf("session.commentary.append").some((e) => e.content === DELEGATION_NOT_YET), "Phase 1's sentence isn't sent");
+		h.call.answerDelegation("del_2", ["first part", "second part"]);
+		assert.deepEqual(h.sentOf("session.commentary.append").slice(-2).map((e) => [e.content, e.delegation_id]), [["first part", "del_2"], ["second part", "del_2"]]);
+		h.call.setHeld(true);
+		h.advance(VOICE_HANDOVER_QUIET_MS + 300);
+		const before = h.sentOf("session.commentary.append").length;
+		h.call.handOver([say("next step")]);
+		h.advance(VOICE_HANDOVER_QUIET_MS + 300);
+		assert.equal(h.sentOf("session.commentary.append").length, before, "held while the words are worked out");
+		h.call.say("Ask how sure.");
+		assert.deepEqual(h.sentOf("session.commentary.append").at(-1), { type: "session.commentary.append", content: "Ask how sure.", delegation_id: null });
+		h.call.setHeld(false);
+		h.tutorSays("How sure are you?");
+		h.advance(VOICE_HANDOVER_QUIET_MS + 300);
+		assert.equal(h.sentOf("session.commentary.append").at(-1)!.content, "next step");
+	});
+
 	it("leaving the page silences the voice and holds commentary; coming back restores it", async () => {
 		const h = voiceCallHarness();
 		await h.goLive();
