@@ -31,6 +31,8 @@ import {
 	DELEGATION_NOT_YET,
 	EMPTY_CALL_METER,
 	HandoverPacer,
+	NO_INTERRUPT_OFF_NOTE,
+	NO_INTERRUPT_ON_NOTE,
 	readLiveUsage,
 	type CallMeter,
 	VOICE_ALIVE_EVERY_MS,
@@ -126,6 +128,11 @@ export class LessonCall {
 	private busy = false;
 	/** Phase 2: while the learner's words are being worked out, nothing new is handed over. */
 	private held = false;
+	/** Phase 3: a stop phrase was heard while the voice had more to say; hand-overs wait for the learner. */
+	private stopHeld = false;
+	/** Phase 3: the "Don't interrupt" mode, and whether the voice was told of it in this call. */
+	private noInterrupt = false;
+	private noInterruptTold = false;
 	/** Phase 2: each of the learner's transcript fragments (the voice view's ear). */
 	onLearnerDelta: ((delta: string, now: number) => void) | null = null;
 	/** Phase 2: a delegation is answered by the page (a side question); without it, Phase 1's sentence. */
@@ -200,6 +207,35 @@ export class LessonCall {
 		if (!held) this.pump();
 	}
 
+	/** Phase 3: hold (or release) the hand-overs for a learner who said a stop phrase. */
+	setStopHeld(held: boolean): void {
+		this.stopHeld = held;
+		if (!held) this.pump();
+	}
+
+	/**
+	 * Phase 3: the "Don't interrupt" mode. Set before a call starts, the voice
+	 * is told when the session starts; switched during a call, it is told at
+	 * once (session.instructions.append); never restarts the call. A mode that
+	 * was never on tells the voice nothing.
+	 */
+	setNoInterrupt(on: boolean): void {
+		if (this.noInterrupt === on) return;
+		this.noInterrupt = on;
+		if (this.state.phase !== "live") return;
+		if (on) this.tellNoInterrupt();
+		else if (this.noInterruptTold) { this.instruct(NO_INTERRUPT_OFF_NOTE); this.noInterruptTold = false; }
+	}
+
+	private tellNoInterrupt(): void {
+		if (this.instruct(NO_INTERRUPT_ON_NOTE)) this.noInterruptTold = true;
+	}
+
+	/** Developer instructions appended to the live conversation (session.instructions.append). */
+	private instruct(content: string): boolean {
+		return this.send({ type: "session.instructions.append", content, delegation_id: null });
+	}
+
 	/** Phase 2: what the voice said in the last VOICE_ECHO_WINDOW_MS (its output transcript). */
 	recentVoice(): string {
 		const now = this.deps.now();
@@ -240,7 +276,7 @@ export class LessonCall {
 	private pump(): void {
 		if (this.state.phase !== "live") return;
 		for (;;) {
-			const item = this.pacer.next(this.deps.now(), { busy: this.busy, hold: this.state.away || this.held });
+			const item = this.pacer.next(this.deps.now(), { busy: this.busy, hold: this.state.away || this.held || this.stopHeld });
 			if (!item) break;
 			this.deliver(item);
 		}
@@ -261,6 +297,7 @@ export class LessonCall {
 		const muted = options.muted === true;
 		// A call started again begins with nothing of the last one's voice in it.
 		this.held = false;
+		this.stopHeld = false;
 		this.voiceWords = [];
 		this.voiceSpokeAt = null;
 		this.tutorTurnEnded = true;
@@ -422,6 +459,9 @@ export class LessonCall {
 			case "session.started":
 				if (!this.active) return;
 				this.set({ phase: "live", meter: { ...EMPTY_CALL_METER, liveAt: now } });
+				// The "Don't interrupt" mode, before the first hand-over.
+				this.noInterruptTold = false;
+				if (this.noInterrupt) this.tellNoInterrupt();
 				// A call started muted (after a change of voice) tells the voice so.
 				if (this.state.muted) this.send({ type: "session.input_audio.mute" });
 				this.pumpTimer = this.later(() => this.pumpLoop(), LESSON_PUMP_MS);

@@ -141,4 +141,5 @@ export * from "./voice/handover.ts";
 export * from "./voice/speak.ts";
 // FORK (voice): Phase 2, hearing the learner and the interpreter's prompt.
 export * from "./voice/hear.ts";
+export * from "./voice/no-interrupt.ts";
 export * from "./voice/interpret.ts";

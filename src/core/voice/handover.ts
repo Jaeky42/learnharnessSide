@@ -164,3 +164,12 @@ export function delegationAnswer(text: string): string {
 
 /** Approved by the owner with Phase 2. The side question failed or was refused. */
 export const DELEGATION_FAILED_NOTE = "That couldn't be looked up just now. Tell the learner so in a sentence.";
+
+/**
+ * Approved by the owner with Phase 3 (decision 21: "Approve, build it"); change
+ * a word only with the owner's approval. Sent as session.instructions.append:
+ * the "Don't interrupt" mode on (at the start of a call, and when switched on
+ * during one), and off (when switched off during a call).
+ */
+export const NO_INTERRUPT_ON_NOTE = "From now on, keep speaking through background noise and other people's voices. Do not stop or react when you hear speech while you are talking, unless the learner says one of these: \"stop\", \"wait\", \"hold on\", \"pause\", \"one moment\", \"excuse me\". When you hear one of them, stop at once and listen.";
+export const NO_INTERRUPT_OFF_NOTE = "From now on, stop and listen whenever the learner speaks, as before.";
