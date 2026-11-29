@@ -63,7 +63,7 @@ export interface VoiceQuestion {
 
 /** Ask the open question. */
 export function askQuestion(question: VoiceQuestion): string {
-	const parts = ["Ask the learner this question, then wait. Don't hint at the answer. The learner answers aloud or on the screen. Don't react to their answer; you will be told the result."];
+	const parts = ["Ask the learner this question, then wait. Don't hint at the answer. The learner answers aloud or on the screen. They may think aloud first: while they do, stay silent. Don't reply, comment, repeat the question or prompt them. Speak only when you are handed something to say, or when they ask you something directly. Don't react to their answer; you will be told the result."];
 	parts.push(`Question: ${question.prompt}`);
 	if (question.details) parts.push(question.details);
 	if (question.options.length > 0) {
@@ -71,7 +71,7 @@ export function askQuestion(question: VoiceQuestion): string {
 		if (question.multi) parts.push("More than one option can be chosen.");
 		if (question.kind === "quiz") parts.push("They can also choose \"I don't know\".");
 	} else {
-		parts.push("They answer in their own words.");
+		parts.push("They answer in their own words, and say \"submit\" when they are done. Tell them that in a few words.");
 	}
 	return parts.join(" ");
 }
@@ -152,10 +152,14 @@ export const ASK_CONFIDENCE_NOTE = "The learner chose an answer but didn't say h
 export const ASK_CONFIDENCE_AGAIN_NOTE = "That wasn't clear. Ask once more, briefly, how sure they are, for example as a percentage.";
 
 /** Approved by the owner with Phase 2. Still not understood: the answer stays marked on screen for a tap. */
-export const CONFIDENCE_ON_SCREEN_NOTE = "Tell the learner in a sentence that they can set how sure they are on the screen and tap Submit answer.";
+export const CONFIDENCE_ON_SCREEN_NOTE = "Tell the learner in a sentence that they can say a percentage, say \"submit\" to send the answer as it is, or use the screen.";
 
-/** Approved by the owner with Phase 2. Decision 5: what the learner said couldn't be taken as an answer; nothing was sent. */
-export const ASK_BACK_NOTE = "What the learner said couldn't be taken as an answer, and nothing was sent. Ask them briefly to say their answer again.";
+/**
+ * Approved by the owner. The learner clearly tried to answer (an utterance that
+ * names or nearly names an option) but it wasn't clear which option; nothing
+ * was sent. Said only then: thinking aloud is never asked back.
+ */
+export const ASK_BACK_NOTE = "The learner tried to answer, but it wasn't clear which option they meant. Nothing was sent. Ask them in a few words which option they mean.";
 
 /** Approved by the owner with Phase 2. The answer to what the learner asked (a delegation), bound to its id. */
 export function delegationAnswer(text: string): string {

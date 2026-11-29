@@ -415,9 +415,99 @@ export function recogniseConfidence(text: string): number | null {
 	const tokens = lex(text).t;
 	if (tokens.includes("?")) return null;
 	const i = skipFillers(tokens, 0);
+	// A command lead-in before the number ("make it 90 percent"), then the same rules.
+	for (const lead of CONFIDENCE_LEADS) {
+		if (!lead.every((w, k) => tokens[i + k] === w)) continue;
+		const led = confidenceAt(tokens, i + lead.length, true);
+		if (led && skipFillers(tokens, i + lead.length + led[1]) >= tokens.length) return led[0];
+	}
 	const said = confidenceAt(tokens, i, true);
 	if (!said) return null;
 	return skipFillers(tokens, i + said[1]) >= tokens.length ? said[0] : null;
+}
+
+/** Lead-ins of a confidence said as a command ("make it 90 percent"), as lexed words (apostrophes dropped). */
+const CONFIDENCE_LEADS: readonly string[][] = [
+	["set", "my", "confidence", "to"], ["set", "the", "confidence", "to"], ["change", "my", "confidence", "to"], ["set", "confidence", "to"],
+	["set", "it", "to"], ["set", "it", "at"], ["change", "it", "to"], ["make", "it"], ["make", "that"], ["put", "it", "at"], ["call", "it"],
+	["i", "would", "say"], ["lets", "say"], ["id", "say"], ["say"],
+];
+
+// ─── Submitting by voice ─────────────────────────────────────────────────────
+
+/** Said at the end of an utterance, these send the answer as it stands (a written answer, or a choice with a bar left where it is). */
+export const VOICE_SUBMIT_PHRASES: readonly string[] = [
+	"submit", "submit it", "submit that", "submit my answer", "send it", "send that", "send my answer", "that's my answer", "final answer", "I'm done",
+];
+
+const SUBMIT_PATTERN = (() => {
+	const alternatives = [...VOICE_SUBMIT_PHRASES]
+		.sort((a, b) => b.length - a.length)
+		.map((p) => p.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/['’]/g, "['’]?").replace(/\s+/g, "\\s+"));
+	const tail = "(?:[\\s.,!;:]|\\b(?:um|umm|uh|uhh|er|erm|hmm|ok|okay|please)\\b)*$";
+	return new RegExp(`^(.*?)[\\s,;:.\\-–—]*(?<![A-Za-z0-9])(?:${alternatives.join("|")})(?![A-Za-z0-9])${tail}`, "isu");
+})();
+const LEADING_NOISE = /^(?:[\s,;:.]|\b(?:um|umm|uh|uhh|er|erm|hmm|mm|ok|okay|so|well|oh|ah|right|yeah|yes)\b)*$/iu;
+
+/**
+ * Whether the utterance ENDS with a submit phrase (whole words; only closing
+ * punctuation and the answer fillers after it). `rest` is what came before it,
+ * with the separator tidied away, or "" when the phrase (after leading fillers)
+ * is the whole utterance. A phrase in the middle, a question mark anywhere, or
+ * a longer word ("submitted") is not a command.
+ */
+export function findSubmitCommand(text: string): { rest: string } | null {
+	if (text.includes("?")) return null;
+	const match = SUBMIT_PATTERN.exec(text.trim());
+	if (!match) return null;
+	const rest = match[1]!.trim();
+	return { rest: LEADING_NOISE.test(rest) ? "" : rest };
+}
+
+// ─── A confidence said in words, when the model can't be asked ──────────────
+
+/** Approved by the owner. Only the safety net `looseConfidence` reads these. */
+export const VOICE_CONFIDENCE_PHRASES: ReadonlyArray<{ stop: 0 | 30 | 50 | 70 | 90 | 100; phrases: readonly string[] }> = [
+	{ stop: 100, phrases: ["certain", "positive", "definitely", "absolutely", "completely sure", "no doubt"] },
+	{ stop: 90, phrases: ["very sure", "very confident", "really sure", "almost certain", "quite confident"] },
+	{ stop: 70, phrases: ["pretty sure", "fairly sure", "quite sure", "fairly confident", "I think so", "probably"] },
+	{ stop: 50, phrases: ["fifty fifty", "not sure", "unsure", "maybe", "could be either", "on the fence"] },
+	{ stop: 30, phrases: ["not very sure", "not really sure", "doubtful", "a guess", "just guessing", "I doubt it"] },
+	{ stop: 0, phrases: ["no idea", "total guess", "wild guess", "not sure at all"] },
+];
+
+const CONFIDENCE_PHRASE_STOPS = new Map<string, number>(
+	VOICE_CONFIDENCE_PHRASES.flatMap(({ stop, phrases }) => phrases.map((p) => [words(p).join(" "), stop] as const)),
+);
+const CONFIDENCE_PHRASE_LEADS: readonly string[][] = [[], ["im"], ["i", "am"], ["id", "say"], ["i", "would", "say"], ["i", "feel"], ["its"], ["it", "is"], ["thats"], ["honestly"]];
+const CONFIDENCE_PHRASE_ENDINGS: readonly string[][] = [[], ["about", "it"], ["about", "that"], ["i", "think"], ["i", "guess"]];
+
+/**
+ * An allow-list for the reply to "how sure are you" when the learner's model
+ * can't read the words: after the fillers, at most one lead-in ("I'm", "I'd
+ * say", "it's" …) and one ending ("about it", "I think" …), the utterance is
+ * exactly ONE phrase of VOICE_CONFIDENCE_PHRASES (whole words; "fifty-fifty"
+ * and "50/50" count as "fifty fifty"). The stop it stands for, or null.
+ */
+export function looseConfidence(text: string): number | null {
+	const all = lex(text).t;
+	if (all.includes("?")) return null;
+	const tokens = all.filter((t, i) => !SEPARATORS.has(t) && !ANSWER_FILLERS.has(t) && !(i === 0 && LEADING_ONLY.has(t)));
+	let found: number | null = null;
+	for (const lead of CONFIDENCE_PHRASE_LEADS) {
+		if (!lead.every((w, k) => tokens[k] === w)) continue;
+		for (const ending of CONFIDENCE_PHRASE_ENDINGS) {
+			if (lead.length + ending.length >= tokens.length) continue;
+			if (!ending.every((w, k) => tokens[tokens.length - ending.length + k] === w)) continue;
+			let phrase = tokens.slice(lead.length, tokens.length - ending.length).join(" ");
+			if (phrase === "50 50") phrase = "fifty fifty";
+			const stop = CONFIDENCE_PHRASE_STOPS.get(phrase);
+			if (stop === undefined) continue;
+			if (found !== null && found !== stop) return null;
+			found = stop;
+		}
+	}
+	return found;
 }
 
 // ─── When the learner's model can't be asked ─────────────────────────────────
