@@ -11,7 +11,10 @@
  * client, and given to the model as its words and options only
  * (voiceQuestionOf reads neither the correct answer nor the explanation).
  * ONE model call on the session's own conversation model, at the lowest
- * thinking level it allows, with a timeout; its reply is read strictly
+ * thinking level it allows, with a timeout (and, when its reply has no text
+ * at all, one more call with INTERPRET_RETRY_NOTE added, within the same
+ * timeout: a reasoning model answers only in its thinking at times); its
+ * reply is read strictly
  * (parseInterpretation) and nothing it can't vouch for leaves as anything
  * but "unclear". Nothing of the call is written to the record but its token
  * usage: each model call that reached the model adds one entry to the
@@ -36,9 +39,11 @@ import type { ChatStore } from "../core/ports.ts";
 import { CLAUDE_CODE_PROVIDER } from "../agent/claude-code/constants.ts";
 import { piEngineForSpec, type PiEngine } from "../agent/models.ts";
 import { isSubscriptionProvider } from "../agent/subscription-connections.ts";
+import { chatGPTModel } from "../agent/chatgpt-bridge.ts";
+import { nativeSubscriptionId, nativeSubscriptionModel } from "../agent/subscription-bridge.ts";
 import { pendingQuestionOf } from "../core/native-messages.ts";
 import { resolveConversationSpec } from "../core/settings-resolution.ts";
-import { INTERPRET_MODES, interpreterPrompt, readInterpretation, VOICE_UTTERANCE_MAX_CHARS, type InterpretMode } from "../core/voice/interpret.ts";
+import { INTERPRET_MODES, INTERPRET_RETRY_NOTE, interpreterPrompt, readInterpretation, VOICE_UTTERANCE_MAX_CHARS, type InterpretMode } from "../core/voice/interpret.ts";
 import { voiceQuestionOf } from "../core/voice/speak.ts";
 import type { VoiceQuestion } from "../core/voice/handover.ts";
 import { providerKeyPresent } from "./keys.ts";
@@ -52,14 +57,21 @@ export const VOICE_INTERPRET_TIMEOUT_MS = 20_000;
 export const VOICE_INTERPRET_MAX_TOKENS = 400;
 /** The budget for a model whose thinking can't be turned off: room for its lowest level of thinking, and still a cap. */
 export const VOICE_INTERPRET_REASONING_MAX_TOKENS = 4000;
+/** A reply with no text is asked again only while at least this much of the timeout is left. */
+export const VOICE_INTERPRET_RETRY_MIN_MS = 2000;
 
 /** Always a cap on the output: a small one with thinking off, a larger one where the model must think. */
 export function interpretBudget(level: string | undefined): { maxTokens: number; reasoning?: never } | { maxTokens: number; reasoning: string } {
 	return level === "off" || level === undefined ? { maxTokens: VOICE_INTERPRET_MAX_TOKENS } : { reasoning: level, maxTokens: VOICE_INTERPRET_REASONING_MAX_TOKENS };
 }
 
-/** One model call: the prompt in, the model's text out (throws on failure or abort; an InterpretFailure says which). */
-export type InterpretModel = (call: { chatId: string; system: string; user: string; signal: AbortSignal }) => Promise<string>;
+/**
+ * One model call: the prompt in, the model's text out (throws on failure or
+ * abort; an InterpretFailure says which). `retryNote`, when set, is sent as
+ * one more user message after `user` (the retry after a reply with no text).
+ */
+export interface InterpretCall { chatId: string; system: string; user: string; retryNote?: string; signal: AbortSignal }
+export type InterpretModel = (call: InterpretCall) => Promise<string>;
 
 /**
  * Why the model gave no text: no model is set up, its provider has no key or
@@ -138,8 +150,9 @@ export function failureClass(source: unknown): string {
  * (it would try to resume a live process). Throws an InterpretFailure with
  * the provider's own message when the call fails.
  */
-export async function interpretOnEngine(engine: PiEngine, call: { chatId: string; system: string; user: string; signal: AbortSignal }, onUsage?: (usage: Usage) => void): Promise<string> {
+export async function interpretOnEngine(engine: PiEngine, call: InterpretCall, onUsage?: (usage: Usage) => void): Promise<string> {
 	const messages: Message[] = [{ role: "user", content: call.user, timestamp: Date.now() }];
+	if (call.retryNote) messages.push({ role: "user", content: call.retryNote, timestamp: Date.now() });
 	const sessionId = engine.model.provider !== CLAUDE_CODE_PROVIDER ? call.chatId : undefined;
 	let text = "";
 	try {
@@ -184,6 +197,7 @@ export type InterpretOutcome =
 	| { kind: "no model" }
 	| { kind: "no key" }
 	| { kind: "reply not understood"; length: number; brace: boolean }
+	| { kind: "empty reply, asked again" }
 	| { kind: "unclear" };
 
 /**
@@ -220,17 +234,31 @@ function running(): Map<string, Running> {
 }
 
 /**
+ * Whether a subscription's model is in its catalog as it stands, with its
+ * sign-in connected: then the interpreter uses it without asking the
+ * provider for its catalog again.
+ */
+function subscriptionModelReady(provider: string, id: string): boolean {
+	if (!providerKeyPresent(provider)) return false;
+	if (provider === "chatgpt") return !!chatGPTModel(id);
+	return !!nativeSubscriptionId(provider) && !!nativeSubscriptionModel(provider, id);
+}
+
+/**
  * The session's own conversation model, at the lowest thinking level it
  * allows, resolved as the side question's engine is (productionEngineFor in
- * src/server/side-chat.ts): a subscription's catalog refreshed first, its
- * sign-in or the provider's key required. A foreground request: ChatGPT's
+ * src/server/side-chat.ts), its sign-in or the provider's key required. A
+ * subscription's catalog is refreshed only when the model isn't in it as it
+ * stands (or its sign-in reads as not connected): a refresh is a network
+ * request that would cost every utterance time against the timeout, and a
+ * failed one empties the catalog. A foreground request: ChatGPT's
  * "background use" switch doesn't apply to it, as to the Tutor's answers.
  */
 const productionModel: InterpretModel = async (call) => {
 	const record = stores.chatStore.getChat(call.chatId);
 	const spec = resolveConversationSpec(record?.settings, effectiveSettings().models.strong);
 	if (!spec) throw new InterpretFailure("no_model");
-	if (isSubscriptionProvider(spec.provider)) await refreshConnectionCatalog(spec.provider);
+	if (isSubscriptionProvider(spec.provider) && !subscriptionModelReady(spec.provider, spec.id)) await refreshConnectionCatalog(spec.provider);
 	if (!providerKeyPresent(spec.provider)) throw new InterpretFailure("no_key");
 	let engine: PiEngine;
 	try { engine = piEngineForSpec({ ...spec, thinkingLevel: "off" }, false, { captured() {}, beforeDispatch() {}, noDispatch() {} }); }
@@ -301,16 +329,26 @@ export async function voiceLessonInterpretResponse(request: Request, chatId: str
 	else request.signal.addEventListener("abort", leave, { once: true });
 	const { system, user } = interpreterPrompt(mode as InterpretMode, question, text.trim());
 	const timeoutMs = deps.timeoutMs ?? VOICE_INTERPRET_TIMEOUT_MS;
+	const deadline = Date.now() + timeoutMs;
 	const log = (outcome: InterpretOutcome) => {
 		let model = "unknown";
 		try { model = (deps.modelLabel ?? (deps.model ? () => "scripted" : interpretModelLabel))(chatId); } catch { /* the label is best effort */ }
 		(deps.log ?? ((line: string) => console.warn(line)))(interpretLogLine(model, mode as InterpretMode, outcome));
 	};
 	try {
-		const raw = await (deps.model ?? productionModel)({ chatId, system, user, signal: controller.signal });
+		const model = deps.model ?? productionModel;
+		let raw = await model({ chatId, system, user, signal: controller.signal });
 		if (controller.signal.aborted) throw new Error("aborted");
 		// A reply with no text at all (a reasoning model that answered only in its
-		// thinking, as GPT-6.x does at times) is the model failing, not the learner.
+		// thinking, as GPT-6.x does at times): asked once more, with the note, while
+		// enough of the timeout is left. The same controller, so a newer utterance,
+		// the page going away and the timeout stop it as they stop the first call.
+		if (!raw.trim() && deadline - Date.now() >= VOICE_INTERPRET_RETRY_MIN_MS) {
+			log({ kind: "empty reply, asked again" });
+			raw = await model({ chatId, system, user, retryNote: INTERPRET_RETRY_NOTE, signal: controller.signal });
+			if (controller.signal.aborted) throw new Error("aborted");
+		}
+		// Still no text: the model failing, not the learner.
 		if (!raw.trim()) {
 			log({ kind: "model failed", detail: "the reply had no text" });
 			return json({ code: "empty_reply", error: "The words couldn't be worked out." }, 502);

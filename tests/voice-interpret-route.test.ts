@@ -19,7 +19,9 @@ process.env.LH_AUTH_FILE = path.join(TMP, "secrets", "auth.json");
 process.env.LH_DATA_DIR = path.join(TMP, "data");
 
 const { stores } = await import("../src/server/stores.ts");
-const { interpretBudget, recordInterpretUsage, failureClass, interpretLogLine, InterpretFailure, voiceLessonInterpretResponse, VOICE_INTERPRET_MAX_TOKENS, VOICE_INTERPRET_REASONING_MAX_TOKENS, VOICE_INTERPRET_TIMEOUT_MS } = await import("../src/server/voice-interpret.ts");
+const { interpretBudget, recordInterpretUsage, failureClass, interpretLogLine, InterpretFailure, voiceLessonInterpretResponse, VOICE_INTERPRET_MAX_TOKENS, VOICE_INTERPRET_REASONING_MAX_TOKENS, VOICE_INTERPRET_RETRY_MIN_MS, VOICE_INTERPRET_TIMEOUT_MS } = await import("../src/server/voice-interpret.ts");
+const { INTERPRET_RETRY_NOTE, interpreterPrompt, parseInterpretation, readInterpretation } = await import("../src/core/voice/interpret.ts");
+type VoiceQuestion = import("../src/core/voice/handover.ts").VoiceQuestion;
 const { writeCloudPairing } = await import("../src/store/sync/pairing.ts");
 const { proxy } = await import("../proxy.ts");
 const { NextRequest } = await import("next/server");
@@ -212,7 +214,10 @@ describe("the live fix round: one log line for a request with no usable reading"
 		const empty = await run(async () => "   ");
 		assert.equal(empty.response.status, 502);
 		assert.equal(empty.body.code, "empty_reply", "a reply with no text is the model failing");
-		assert.deepEqual(empty.lines, ["[LearnHarness] Voice interpret: chatgpt:gpt-6.2-astra; mode answer; model failed: the reply had no text"]);
+		assert.deepEqual(empty.lines, [
+			"[LearnHarness] Voice interpret: chatgpt:gpt-6.2-astra; mode answer; empty reply, asked again",
+			"[LearnHarness] Voice interpret: chatgpt:gpt-6.2-astra; mode answer; model failed: the reply had no text",
+		], "asked once more, then the same failure");
 		const garbled = await run(async () => "SECRET-REPLY I think they meant {B");
 		assert.equal(garbled.body.outcome, "not_understood");
 		assert.deepEqual(garbled.lines, ['[LearnHarness] Voice interpret: chatgpt:gpt-6.2-astra; mode answer; reply not understood (length 34, has "{")']);
@@ -286,5 +291,164 @@ describe("a session another device holds (proxy.ts)", () => {
 		const turnsBefore = stores.chatStore.getChat(teach.id)!.turns;
 		recordInterpretUsage(teach.id, "openai:gpt-5", { input: 5, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 10, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
 		assert.deepEqual(stores.chatStore.getChat(teach.id)!.turns, turnsBefore);
+	});
+});
+
+describe("thinking aloud, asking to submit, and the retry after an empty reply", () => {
+	const quiz: VoiceQuestion = { kind: "quiz", prompt: "Why?", multi: false, options: [{ letter: "A", label: "x" }, { letter: "B", label: "y" }] };
+	const explain: VoiceQuestion = { kind: "explain", prompt: "Explain it.", multi: false, options: [] };
+	const SHAPE = 'Reply with JSON of this shape: {"kind": …, "options": [numbers], "dontKnow": true or false, "text": string or null, "confidence": 0, 30, 50, 70, 90, 100 or null, "thinking": string or null}';
+	const QUIZ_LINES = ["Question: Why?", "Options, numbered from 0 in the order on screen:", "0 = A: x", "1 = B: y", "Exactly one option may be chosen.", "The learner may also say they don't know."];
+	const TO_VOICE = '- "to-voice": they asked the voice itself to repeat, slow down or wait.';
+	const THINKING = '- "thinking": they are thinking aloud or reasoning about the question and have not given an answer.';
+	const SUBMIT = '- "submit": they asked for their answer to be sent as it is.';
+
+	it("the prompts, word for word", () => {
+		assert.equal(interpreterPrompt("answer", quiz, "hm").system, "You read what a learner said aloud in a spoken lesson and work out what they meant. You never answer the question yourself and never guess. Reply with one JSON object and nothing else.");
+		assert.equal(interpreterPrompt("answer", quiz, "hm").user, [
+			"A question is open on the learner's screen.", ...QUIZ_LINES, 'The learner said: "hm"', SHAPE,
+			'- "answer": they answered. "options": the numbers of the options they chose. "dontKnow": true when they said they don\'t know. "text": their answer in their own words, when the question is answered in words or their answer is none of the options; otherwise null. "confidence": only when they said how sure they are, the nearest of 0, 30, 50, 70, 90, 100 (a value exactly between two goes to the higher); otherwise null. "thinking": only the reason they gave for their answer, in their words; otherwise null.',
+			'- "question": they asked the tutor something instead of answering. A question is never an answer.',
+			TO_VOICE, THINKING, SUBMIT,
+			'- "unclear": they tried to answer, but you can\'t tell which option they meant.',
+		].join("\n"));
+		assert.equal(interpreterPrompt("confidence", quiz, "hm").user, [
+			"The learner chose an answer to this question and was then asked how sure they are.", ...QUIZ_LINES, 'The learner said: "hm"', SHAPE,
+			'- "answer": they said how sure they are. "confidence": the nearest of 0, 30, 50, 70, 90, 100 to what they said (a value exactly between two goes to the higher). If they also changed their answer, "options" holds the new choice, otherwise [].',
+			'- "question": they asked the tutor something instead.',
+			TO_VOICE, THINKING, SUBMIT,
+			'- "unclear": you can\'t tell how sure they are.',
+		].join("\n"));
+		assert.equal(interpreterPrompt("idle", null, "hm").user, [
+			"No question is open. The lesson is waiting for the learner.", 'The learner said: "hm"', SHAPE,
+			'- "message": something for the teacher (a reply, a remark, a question about the lesson, a request to go on). "text": what they said, cleaned of filler words, in their words.',
+			TO_VOICE,
+			'- "unclear": you can\'t tell, or it was only a sound or a filler.',
+			"The other fields are null or empty.",
+		].join("\n"), "idle is unchanged");
+		const words = interpreterPrompt("answer", explain, "hm").user;
+		assert.match(words, /It is answered in the learner's own words\./);
+		assert.ok(words.includes(THINKING) && words.includes(SUBMIT), "the new kinds for a question answered in words too");
+		assert.equal(INTERPRET_RETRY_NOTE, "Your previous reply was empty. Reply now with the one JSON object and nothing else.");
+	});
+
+	it("reads thinking and submit with a question open, their other fields left out; idle doesn't take them", () => {
+		for (const kind of ["thinking", "submit"] as const) {
+			for (const mode of ["answer", "confidence"] as const) {
+				assert.deepEqual(readInterpretation(JSON.stringify({ kind, options: [1], dontKnow: true, text: "SECRET", confidence: 90, thinking: "SECRET" }), mode, quiz), { interpretation: { kind }, understood: true }, `${kind} in ${mode}`);
+				assert.deepEqual(parseInterpretation(`Sure: {"kind":"${kind}"}`, mode, explain), { kind }, `${kind} in ${mode}, a question answered in words`);
+			}
+			assert.deepEqual(readInterpretation(JSON.stringify({ kind }), "idle", null), { interpretation: { kind: "unclear" }, understood: false }, `${kind} doesn't fit idle`);
+		}
+		// Still strict: two objects, or none, are unclear.
+		assert.deepEqual(parseInterpretation('{"kind":"thinking"} {"kind":"submit"}', "answer", quiz), { kind: "unclear" });
+		assert.deepEqual(parseInterpretation("thinking", "answer", quiz), { kind: "unclear" });
+	});
+
+	it("through the route: thinking and submit come back; idle reads them as not understood", async () => {
+		for (const kind of ["thinking", "submit"]) {
+			const { model } = scriptedModel(() => `{"kind":"${kind}","options":[0],"text":"x"}`);
+			assert.deepEqual((await read(await voiceLessonInterpretResponse(req(teach.id, { text: "hmm let me think", mode: "answer" }), teach.id, { model, liveCall }))).body, { interpretation: { kind } });
+			const lines: string[] = [];
+			assert.deepEqual((await read(await voiceLessonInterpretResponse(req(idle.id, { text: "hmm", mode: "idle" }), idle.id, { model, liveCall, log: (line) => lines.push(line), modelLabel: () => "m" }))).body, { interpretation: { kind: "unclear" }, outcome: "not_understood" });
+			assert.equal(lines.length, 1);
+		}
+	});
+
+	const run = async (model: Model, extra: Record<string, unknown> = {}) => {
+		const lines: string[] = [];
+		const response = await voiceLessonInterpretResponse(req(teach.id, { text: "SECRET-SAID the second", mode: "answer" }), teach.id, { model, liveCall, log: (line) => lines.push(line), modelLabel: () => "chatgpt:gpt-6.2-astra", ...extra });
+		return { response, body: (await response.json()) as Record<string, unknown>, lines };
+	};
+	const ASKED_AGAIN = "[LearnHarness] Voice interpret: chatgpt:gpt-6.2-astra; mode answer; empty reply, asked again";
+
+	it("an empty reply is asked once more, with the note after the same prompt, and the retry's reading is used", async () => {
+		const replies = ["", '{"kind":"answer","options":[1],"confidence":null}'];
+		const { calls, model } = scriptedModel(() => replies.shift()!);
+		const { response, body, lines } = await run(model);
+		assert.equal(response.status, 200);
+		assert.deepEqual(body, { interpretation: { kind: "answer", options: [1], confidence: null, thinking: null } });
+		assert.equal(calls.length, 2);
+		assert.equal(calls[0]!.retryNote, undefined, "the first call has no note");
+		assert.ok(!(calls[0]!.system + calls[0]!.user).includes(INTERPRET_RETRY_NOTE));
+		assert.equal(calls[1]!.retryNote, INTERPRET_RETRY_NOTE);
+		assert.equal(calls[1]!.system, calls[0]!.system);
+		assert.equal(calls[1]!.user, calls[0]!.user);
+		assert.equal(calls[1]!.signal, calls[0]!.signal, "the same abort, the same overall limit");
+		assert.deepEqual(lines, [ASKED_AGAIN], "one line for the retry, none for the reading");
+		for (const line of lines) assert.ok(!/SECRET|second/.test(line), line);
+	});
+
+	it("empty twice: empty_reply, as before", async () => {
+		const { calls, model } = scriptedModel(() => " ");
+		const { response, body, lines } = await run(model);
+		assert.equal(response.status, 502);
+		assert.equal(body.code, "empty_reply");
+		assert.equal(calls.length, 2, "only one retry");
+		assert.deepEqual(lines, [ASKED_AGAIN, "[LearnHarness] Voice interpret: chatgpt:gpt-6.2-astra; mode answer; model failed: the reply had no text"]);
+	});
+
+	it("a retry that is unclear, or doesn't fit, logs as a first reply would", async () => {
+		const replies = ["", '{"kind":"unclear"}'];
+		const unclear = await run(scriptedModel(() => replies.shift()!).model);
+		assert.deepEqual(unclear.body, { interpretation: { kind: "unclear" }, outcome: "unclear" });
+		assert.deepEqual(unclear.lines, [ASKED_AGAIN, "[LearnHarness] Voice interpret: chatgpt:gpt-6.2-astra; mode answer; unclear"]);
+	});
+
+	it("no retry when too little of the timeout is left", async () => {
+		assert.equal(VOICE_INTERPRET_RETRY_MIN_MS, 2000);
+		const { calls, model } = scriptedModel(() => "");
+		const { response, body, lines } = await run(model, { timeoutMs: 1500 });
+		assert.equal(response.status, 502);
+		assert.equal(body.code, "empty_reply");
+		assert.equal(calls.length, 1);
+		assert.deepEqual(lines, ["[LearnHarness] Voice interpret: chatgpt:gpt-6.2-astra; mode answer; model failed: the reply had no text"]);
+	});
+
+	it("a newer utterance during the retry supersedes it", async () => {
+		let retrying: () => void = () => {};
+		const inRetry = new Promise<void>((resolve) => { retrying = resolve; });
+		const first = run(({ retryNote, signal }) => retryNote
+			? new Promise((_, reject) => { retrying(); signal.addEventListener("abort", () => reject(new Error("aborted"))); })
+			: Promise.resolve(""));
+		await inRetry;
+		const second = await voiceLessonInterpretResponse(req(teach.id, { text: "B", mode: "answer" }), teach.id, { model: async () => '{"kind":"submit"}', liveCall });
+		const older = await first;
+		assert.equal(older.response.status, 409);
+		assert.equal(older.body.code, "superseded");
+		assert.deepEqual(older.lines, [ASKED_AGAIN], "nothing more is logged for a superseded call");
+		assert.equal(second.status, 200);
+	});
+
+	it("the page going away during the retry stops it", async () => {
+		const page = new AbortController();
+		let retrying: () => void = () => {};
+		const inRetry = new Promise<void>((resolve) => { retrying = resolve; });
+		let aborted = false;
+		const model: Model = ({ retryNote, signal }) => retryNote
+			? new Promise((_, reject) => { retrying(); signal.addEventListener("abort", () => { aborted = true; reject(new Error("aborted")); }); })
+			: Promise.resolve("");
+		const request = new Request(`http://localhost/api/chats/${teach.id}/voice/interpret`, { method: "POST", headers: APP, body: JSON.stringify({ text: "A", mode: "answer" }), signal: page.signal });
+		const pending = voiceLessonInterpretResponse(request, teach.id, { model, liveCall, log: () => {} });
+		await inRetry;
+		page.abort();
+		const response = await pending;
+		assert.equal(aborted, true);
+		assert.equal(response.status, 409);
+		assert.equal(((await response.json()) as { code: string }).code, "gone");
+	});
+
+	it("the timeout covers both calls", async () => {
+		const keep = setTimeout(() => undefined, 3000);
+		const model: Model = ({ retryNote, signal }) => retryNote
+			? new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("aborted"))))
+			: Promise.resolve("");
+		const started = Date.now();
+		const { response, body, lines } = await run(model, { timeoutMs: 2100 });
+		clearTimeout(keep);
+		assert.equal(response.status, 504);
+		assert.equal(body.code, "timeout");
+		assert.ok(Date.now() - started < 2900, "the retry used what was left of the one limit");
+		assert.deepEqual(lines, [ASKED_AGAIN, "[LearnHarness] Voice interpret: chatgpt:gpt-6.2-astra; mode answer; timeout after 2.1 s"]);
 	});
 });
