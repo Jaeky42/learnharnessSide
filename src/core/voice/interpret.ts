@@ -11,7 +11,7 @@
  * record through voiceQuestionOf, which reads neither).
  */
 
-import { CONFIDENCE_STOPS } from "../question-core.ts";
+import { snapConfidence } from "./hear.ts";
 import type { VoiceQuestion } from "./handover.ts";
 
 export type InterpretMode = "answer" | "confidence" | "idle";
@@ -83,7 +83,7 @@ export function interpreterPrompt(mode: InterpretMode, question: VoiceQuestion |
 				...questionLines(question),
 				said,
 				`Reply with JSON of this shape: ${SHAPE}`,
-				'- "answer": they said how sure they are. "confidence": the nearest of 0, 30, 50, 70, 90, 100 to what they said. If they also changed their answer, "options" holds the new choice, otherwise [].',
+				'- "answer": they said how sure they are. "confidence": the nearest of 0, 30, 50, 70, 90, 100 to what they said (a value exactly between two goes to the higher). If they also changed their answer, "options" holds the new choice, otherwise [].',
 				'- "question": they asked the tutor something instead.',
 				'- "to-voice": they asked the voice itself to repeat, slow down or wait.',
 				'- "unclear": you can\'t tell how sure they are.',
@@ -97,7 +97,7 @@ export function interpreterPrompt(mode: InterpretMode, question: VoiceQuestion |
 			...questionLines(question),
 			said,
 			`Reply with JSON of this shape: ${SHAPE}`,
-			'- "answer": they answered. "options": the numbers of the options they chose. "dontKnow": true when they said they don\'t know. "text": their answer in their own words, when the question is answered in words or their answer is none of the options; otherwise null. "confidence": only when they said how sure they are, the nearest of 0, 30, 50, 70, 90, 100; otherwise null. "thinking": only the reason they gave for their answer, in their words; otherwise null.',
+			'- "answer": they answered. "options": the numbers of the options they chose. "dontKnow": true when they said they don\'t know. "text": their answer in their own words, when the question is answered in words or their answer is none of the options; otherwise null. "confidence": only when they said how sure they are, the nearest of 0, 30, 50, 70, 90, 100 (a value exactly between two goes to the higher); otherwise null. "thinking": only the reason they gave for their answer, in their words; otherwise null.',
 			'- "question": they asked the tutor something instead of answering. A question is never an answer.',
 			'- "to-voice": they asked the voice itself to repeat, slow down or wait.',
 			'- "unclear": you can\'t tell what they answered.',
@@ -156,9 +156,9 @@ export function parseInterpretation(raw: string, mode: InterpretMode, question: 
 	const thinking = boundedText(o.thinking);
 	if (text === undefined || thinking === undefined) return UNCLEAR;
 	let confidence: number | null = null;
-	if (o.confidence !== null && o.confidence !== undefined) {
-		if (typeof o.confidence !== "number" || !CONFIDENCE_STOPS.includes(o.confidence)) return UNCLEAR;
-		confidence = question.kind === "quiz" ? o.confidence : null;
+	// A number from 0 to 100 is snapped to the bar's stops (exactly between two: the higher); anything else is no confidence.
+	if (typeof o.confidence === "number" && Number.isFinite(o.confidence) && o.confidence >= 0 && o.confidence <= 100) {
+		confidence = question.kind === "quiz" ? snapConfidence(o.confidence) : null;
 	}
 	options.sort((a, b) => a - b);
 

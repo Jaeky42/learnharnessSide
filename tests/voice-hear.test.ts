@@ -58,14 +58,15 @@ describe("the fixed rules", () => {
 	it("take a confidence said as a number, snapped to the bar's stops", () => {
 		assert.deepEqual(recogniseAnswer("B, 90 percent", quiz), { options: [1], dontKnow: false, confidence: 90 });
 		assert.deepEqual(recogniseAnswer("B, 90%", quiz), { options: [1], dontKnow: false, confidence: 90 });
-		assert.deepEqual(recogniseAnswer("C, about eighty percent sure", quiz), { options: [2], dontKnow: false, confidence: 70 }, "halfway: the lower stop");
+		assert.deepEqual(recogniseAnswer("C, about eighty percent sure", quiz), { options: [2], dontKnow: false, confidence: 90 }, "halfway: the higher stop (the owner's choice)");
 		assert.deepEqual(recogniseAnswer("B, seventy five percent", quiz), { options: [1], dontKnow: false, confidence: 70 });
 		assert.deepEqual(recogniseAnswer("A, a hundred percent", quiz), { options: [0], dontKnow: false, confidence: 100 });
 		assert.equal(recogniseConfidence("ninety percent"), 90);
 		assert.equal(recogniseConfidence("ninety"), 90);
-		assert.equal(recogniseConfidence("um, I'm about 60 percent sure"), 50);
+		assert.equal(recogniseConfidence("um, I'm about 60 percent sure"), 70);
 		assert.equal(recogniseConfidence("20%"), 30);
-		assert.deepEqual([0, 14, 15, 16, 40, 60, 95, 100].map(snapConfidence), [0, 0, 0, 30, 30, 50, 90, 100]);
+		assert.deepEqual([0, 14, 15, 16, 40, 60, 80, 95, 100].map(snapConfidence), [0, 0, 30, 30, 50, 70, 90, 100, 100], "exactly between two stops: the higher");
+		for (const [said, stop] of [["80 percent", 90], ["40 percent", 50], ["15 percent", 30], ["60", 70], ["95", 100]] as const) assert.equal(recogniseConfidence(said), stop, said);
 	});
 	it("guess nothing: anything not accounted for goes to the model", () => {
 		for (const text of [
@@ -90,6 +91,10 @@ describe("the fixed rules", () => {
 });
 
 describe("the interpreter's prompt and its reply", () => {
+	it("tells the model that a value exactly between two stops goes to the higher", () => {
+		assert.match(interpreterPrompt("answer", quiz, "x").user, /a value exactly between two goes to the higher/);
+		assert.match(interpreterPrompt("confidence", quiz, "x").user, /a value exactly between two goes to the higher/);
+	});
 	it("gives the model the question's words and options, never more", () => {
 		const { system, user } = interpreterPrompt("answer", quiz, "the one with collisions, pretty sure");
 		assert.match(system, /never guess/);
@@ -106,7 +111,7 @@ describe("the interpreter's prompt and its reply", () => {
 		assert.deepEqual(read({ kind: "question" }), { kind: "question" });
 		assert.deepEqual(read({ kind: "to-voice" }), { kind: "to-voice" });
 		for (const bad of [
-			{ kind: "answer", options: [3] }, { kind: "answer", options: [0, 1] }, { kind: "answer", options: [1.5] }, { kind: "answer", options: [1], confidence: 80 },
+			{ kind: "answer", options: [3] }, { kind: "answer", options: [0, 1] }, { kind: "answer", options: [1.5] },
 			{ kind: "answer", options: [] }, { kind: "answer", options: [1], dontKnow: true }, { kind: "message", text: "hi" }, { kind: "answer", options: [1], thinking: "x".repeat(2001) },
 			{ kind: "maybe" }, "not json", null, [],
 		]) assert.deepEqual(read(bad), { kind: "unclear" }, JSON.stringify(bad));
@@ -114,6 +119,10 @@ describe("the interpreter's prompt and its reply", () => {
 		assert.deepEqual(read({ kind: "answer", text: "Friction for electrons" }, "answer", explain), { kind: "answer", options: [], text: "Friction for electrons", confidence: null, thinking: null });
 		assert.deepEqual(read({ kind: "answer", text: "Optics" }, "answer", ask), { kind: "answer", options: [], text: "Optics", confidence: null, thinking: null });
 		assert.deepEqual(read({ kind: "answer", options: [], confidence: 70 }, "confidence"), { kind: "answer", options: [], confidence: 70, thinking: null });
+		// A number the model gives that isn't a stop is snapped (between two: the higher); a confidence that isn't a number in 0–100 is none.
+		for (const [given, stop] of [[80, 90], [40, 50], [15, 30], [60, 70], [95, 100], [72, 70]] as const) assert.deepEqual(read({ kind: "answer", options: [1], confidence: given }), { kind: "answer", options: [1], confidence: stop, thinking: null }, String(given));
+		for (const given of [120, -5, "90", true]) assert.deepEqual(read({ kind: "answer", options: [1], confidence: given }), { kind: "answer", options: [1], confidence: null, thinking: null }, String(given));
+		assert.deepEqual(read({ kind: "answer", options: [], confidence: 150 }, "confidence"), { kind: "unclear" });
 		assert.deepEqual(read({ kind: "answer", options: [] }, "confidence"), { kind: "unclear" });
 		assert.deepEqual(read({ kind: "message", text: "  go on please " }, "idle", null), { kind: "message", text: "go on please" });
 		assert.deepEqual(read({ kind: "answer", options: [1] }, "idle", null), { kind: "unclear" });

@@ -9,6 +9,7 @@ import { describe, it } from "node:test";
 import {
 	AWAY_NOTE,
 	BACK_NOTE,
+	askQuestion,
 	boardNote,
 	estimateVoiceTokens,
 	HandoverPacer,
@@ -267,5 +268,13 @@ describe("the pacer", () => {
 		assert.equal(pacer.next(60_000, { busy: true })?.content, "The next step.");
 		pacer.noteTutorWords(70_000);
 		assert.equal(pacer.next(70_000 + VOICE_PREPARING_AFTER_MS, { busy: true }), null, "the step went: nothing is owed any more");
+	});
+});
+
+describe("the question note (the owner's wording)", () => {
+	it("tells the voice the learner answers aloud or on the screen, and not to react", () => {
+		const note = askQuestion({ kind: "quiz", prompt: "Why?", multi: false, options: [{ letter: "A", label: "x" }, { letter: "B", label: "y" }] });
+		assert.ok(note.startsWith("Ask the learner this question, then wait. Don't hint at the answer. The learner answers aloud or on the screen. Don't react to their answer; you will be told the result. Question: Why?"), note);
+		assert.ok(!note.includes("The learner answers on the screen."));
 	});
 });

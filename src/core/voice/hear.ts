@@ -140,10 +140,10 @@ function numberAt(tokens: readonly string[], at: number): [number, number] | nul
 	return null;
 }
 
-/** The nearest of the confidence bar's stops (0, 30, 50, 70, 90, 100); halfway between two, the lower. */
+/** The nearest of the confidence bar's stops (0, 30, 50, 70, 90, 100); exactly halfway between two, the higher (the owner's choice). */
 export function snapConfidence(value: number): number {
 	let best = CONFIDENCE_STOPS[0]!;
-	for (const stop of CONFIDENCE_STOPS) if (Math.abs(stop - value) < Math.abs(best - value)) best = stop;
+	for (const stop of CONFIDENCE_STOPS) if (Math.abs(stop - value) <= Math.abs(best - value)) best = stop;
 	return best;
 }
 
