@@ -321,6 +321,7 @@ Status: **Phases 1–4 done (server mode, sign-in on the server, phone layouts, 
 - **Where:** `claude/pensive-goldberg-7dty2m` only, a fast-forward from `cb247f2`. `side-tutor` was not pushed; no release.
 - **Commits:** `99258b8` (the build, with a work-in-progress checkpoint before it), the review's three fixes, and docs commits.
 - **Checked before it went:** the builder's tests; an independent verification that passed and a security review whose verdict was "ship", with its three findings fixed first ("A fast listener, as built", "Checked, and not" in `plans/voice-session-plan.md`).
+- **The image workflow's run for the pushed commit** (run 137, `f5db7c3`) succeeded: tests, the image built and published as `:dev`, and the `deploy` job, which updates the server.
 - **Never tried:** the real OpenAI service: whether the server's key may use `gpt-6-luna`, how fast it answers, whether it keeps to the JSON shape. A refusal (a 404) falls to the teaching model at once and logs one line.
 - **The way back:** the server image tagged for `cb247f2`; `git revert` of the range.
 - **The owner's word:** decisions 28 to 28c; GPT-6 Luna chosen after asking "is there no cheap gpt 6 model that could do it?"; the model's role confirmed ("this small model isnt doing the teaching correct? only interpreting"); the push approved in advance for a build that passes verification ("Approve, push when verified").
