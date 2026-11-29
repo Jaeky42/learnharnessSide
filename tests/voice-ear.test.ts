@@ -16,6 +16,7 @@ import {
 	UNCLEAR,
 	VOICE_ANSWER_SETTLE_MS,
 	VOICE_LONG_SETTLE_MS,
+	VOICE_STOP_HOLD_MS,
 	type InterpretMode,
 	type VoiceInterpretation,
 	type VoiceQuestion,
@@ -27,7 +28,9 @@ const quiz: VoiceQuestion = {
 };
 
 type Reply = EarReading | null | ((signal: AbortSignal) => Promise<VoiceInterpretation | null>);
-function harness(start: EarContext, replies: Reply[] = []) {
+function harness(start: EarContext, replies: Reply[] = [], options: { noInterrupt?: boolean } = {}) {
+	let noInterrupt = options.noInterrupt;
+	const stopHolds: boolean[] = [];
 	let clock = 0;
 	let timers: Array<{ at: number; run: () => void; id: number }> = [];
 	let next = 1;
@@ -68,6 +71,7 @@ function harness(start: EarContext, replies: Reply[] = []) {
 		expectTeacher: () => { teacher++; },
 		recentVoice: () => voice,
 		voiceBusy: () => voiceBusy,
+		...(noInterrupt === undefined ? {} : { noInterrupt: () => noInterrupt === true, holdForStop: (h: boolean) => stopHolds.push(h) }),
 	});
 	const advance = async (ms: number) => {
 		const until = clock + ms;
@@ -87,6 +91,8 @@ function harness(start: EarContext, replies: Reply[] = []) {
 		ear, applied, said, messages, asked, held, advance, speak, refused,
 		setVoice: (text: string) => { voice = text; },
 		setVoiceBusy: (busy: boolean) => { voiceBusy = busy; },
+		setNoInterrupt: (on: boolean) => { noInterrupt = on; },
+		stopHolds,
 		setDockAble: (able: boolean) => { dockAble = able; },
 		get teacher() { return teacher; },
 		tapBar: (stop: number) => { bar = stop; },
@@ -448,5 +454,99 @@ describe("the live fix round: what the owner met", () => {
 		await h.speak("the one that halves", VOICE_ANSWER_SETTLE_MS);
 		await h.speak("the halving one", VOICE_ANSWER_SETTLE_MS);
 		assert.deepEqual(h.said, [ASK_BACK_NOTE, ASK_BACK_NOTE]);
+	});
+});
+
+describe("Phase 3: the \"Don't interrupt\" mode (decision 21)", () => {
+	const halves: VoiceQuestion = { kind: "quiz", prompt: "If the length doubles, the resistance is…", multi: false, options: ["Twice as large", "Half as large", "Unchanged"].map((label, i) => ({ letter: "ABC"[i]!, label })) };
+	it("mode off (absent or off): what is said while the voice talks is read as before", async () => {
+		for (const mode of [undefined, false]) {
+			const h = harness(open(halves), [], { noInterrupt: mode });
+			h.setVoiceBusy(true);
+			await h.speak("B, 90 percent", VOICE_ANSWER_SETTLE_MS);
+			assert.deepEqual(h.applied, [{ draft: { options: [1], confidence: 90 }, submit: true }], String(mode));
+			const k = harness({ kind: "idle" }, [{ kind: "message", text: "Wait for me" }], { noInterrupt: mode });
+			await k.speak("wait for me", VOICE_LONG_SETTLE_MS);
+			assert.deepEqual(k.messages, ["Wait for me"], "no phrase matching with the mode off");
+			assert.deepEqual(k.stopHolds, []);
+		}
+	});
+	it("mode on: noise while the voice has more to say is let go, in every mode, with no model call", async () => {
+		for (const context of [open(halves), { kind: "idle" } as EarContext]) {
+			const h = harness(context, [{ kind: "message", text: "x" }], { noInterrupt: true });
+			h.setVoiceBusy(true);
+			await h.speak("B, 90 percent", VOICE_LONG_SETTLE_MS);
+			await h.speak("someone talking in the room", VOICE_LONG_SETTLE_MS);
+			assert.deepEqual(h.applied, []);
+			assert.deepEqual(h.asked, []);
+			assert.deepEqual(h.said, []);
+			assert.deepEqual(h.messages, []);
+		}
+		const c = harness(open(halves), [], { noInterrupt: true });
+		await c.speak("B", VOICE_ANSWER_SETTLE_MS); // asked how sure, the voice quiet
+		c.setVoiceBusy(true);
+		await c.speak("ninety", VOICE_ANSWER_SETTLE_MS);
+		assert.equal(c.applied.filter((a) => a.submit).length, 0, "confidence mode too");
+	});
+	it("mode on: an answer said after the voice finished is taken", async () => {
+		const h = harness(open(halves), [], { noInterrupt: true });
+		h.setVoiceBusy(false);
+		await h.speak("B, half as large, 90 percent", VOICE_ANSWER_SETTLE_MS);
+		assert.deepEqual(h.applied, [{ draft: { options: [1], confidence: 90 }, submit: true }]);
+		assert.deepEqual(h.stopHolds, []);
+	});
+	it("\"hold on\", then a question: the hand-overs wait, the question is read as with the voice quiet, then they resume, once", async () => {
+		const h = harness({ kind: "idle" }, [{ kind: "message", text: "Why does it double?" }], { noInterrupt: true });
+		h.setVoiceBusy(true);
+		await h.speak("hold on", VOICE_LONG_SETTLE_MS);
+		assert.deepEqual(h.stopHolds, [true]);
+		assert.equal(h.asked.length, 0, "the phrase alone is nothing to read");
+		await h.speak("why does it double", VOICE_LONG_SETTLE_MS);
+		assert.deepEqual(h.asked.map((a) => a.text), ["why does it double"]);
+		assert.deepEqual(h.messages, ["Why does it double?"], "sent although the voice still has pieces held");
+		assert.deepEqual(h.stopHolds, [true, false]);
+	});
+	it("\"hold on, why does it double?\" in one utterance: the phrase taken out, the rest read", async () => {
+		const h = harness({ kind: "idle" }, [{ kind: "message", text: "Why does it double?" }], { noInterrupt: true });
+		h.setVoiceBusy(true);
+		await h.speak("Hold on, why does it double", VOICE_LONG_SETTLE_MS);
+		assert.deepEqual(h.asked.map((a) => a.text), ["why does it double"]);
+		assert.deepEqual(h.messages, ["Why does it double?"]);
+		assert.deepEqual(h.stopHolds, [true, false]);
+	});
+	it("\"wait\" then silence: the hand-overs resume after 10 seconds, once", async () => {
+		const h = harness(open(halves), [], { noInterrupt: true });
+		h.setVoiceBusy(true);
+		await h.speak("wait", VOICE_ANSWER_SETTLE_MS);
+		assert.deepEqual(h.stopHolds, [true]);
+		await h.advance(VOICE_STOP_HOLD_MS - 1);
+		assert.deepEqual(h.stopHolds, [true]);
+		await h.advance(2);
+		assert.deepEqual(h.stopHolds, [true, false]);
+		await h.advance(20_000);
+		assert.deepEqual(h.stopHolds, [true, false]);
+	});
+	it("a stop phrase to a quiet voice is just speech: taken out of the words; \"wait\" alone is nothing", async () => {
+		const h = harness(open(halves), [], { noInterrupt: true });
+		await h.speak("wait", VOICE_ANSWER_SETTLE_MS);
+		assert.deepEqual([h.said, h.asked, h.stopHolds], [[], [], []]);
+		await h.speak("wait, B, 90 percent", VOICE_ANSWER_SETTLE_MS);
+		assert.deepEqual(h.applied, [{ draft: { options: [1], confidence: 90 }, submit: true }]);
+	});
+	it("a stop then an answer: marked and sent, then the lesson goes on", async () => {
+		const h = harness(open(halves), [], { noInterrupt: true });
+		h.setVoiceBusy(true);
+		await h.speak("stop", VOICE_ANSWER_SETTLE_MS);
+		await h.speak("B, 90 percent", VOICE_ANSWER_SETTLE_MS);
+		assert.deepEqual(h.applied, [{ draft: { options: [1], confidence: 90 }, submit: true }]);
+		assert.deepEqual(h.stopHolds, [true, false]);
+	});
+	it("a question the voice hands over: the hold waits for the delegation's answer", async () => {
+		const h = harness(open(halves), [{ kind: "question" }], { noInterrupt: true });
+		h.setVoiceBusy(true);
+		await h.speak("excuse me, what does resistance mean", VOICE_ANSWER_SETTLE_MS);
+		assert.deepEqual(h.stopHolds, [true]);
+		h.ear.noteDelegationAnswered();
+		assert.deepEqual(h.stopHolds, [true, false]);
 	});
 });

@@ -19,6 +19,7 @@
  *     lh.graph.folder-filter.v1    the graph's folder filter (folder ids only)     view
  *     lh:keymap                    keyboard shortcut overrides (a preference)      view
  *     lh:voice:voice, lh:voice:model  the voice view's voice and GPT-Live version (a per-device preference)   view
+ *     lh:voice:no-interrupt        the voice view's "Don't interrupt" mode (a per-device preference)      view
  *   sessionStorage
  *     lh.openingPrompt.<chatId>    the first message of a new session, until it is sent   content
  *     lh:kbdebug                   a phone readout switch                          view
