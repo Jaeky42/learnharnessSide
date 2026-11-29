@@ -2,7 +2,7 @@
 
 A teaching lesson can be taken as a spoken conversation. A talk control switches the lesson to a full-screen voice view: a board, live captions, the question box, mute and end. The learner's chosen model still writes the lesson; OpenAI's GPT-Live speaks it and listens. "Back to text" returns to the written lesson, which holds everything that happened.
 
-**State:** the first plan (a session kind of its own) was approved and its Phase 0, an iPhone trial page, was built, shipped to the server's branch and tried by the owner ("the voice works"). The owner then moved voice inside the lesson (decision 3b). **This file is the plan for that, written again, and the owner approved it whole** ("Approve all, start Phase 1": the phases, the eleven smaller rules and both texts as written). Phase 1 is built and on the server's branch (`ab839b9`; not on `side-tutor`), untried with the real service; Phases 2 and 3 are not built. Change a decision only with the owner's approval.
+**State:** the first plan (a session kind of its own) was approved and its Phase 0, an iPhone trial page, was built, shipped to the server's branch and tried by the owner ("the voice works"). The owner then moved voice inside the lesson (decision 3b). **This file is the plan for that, written again, and the owner approved it whole** ("Approve all, start Phase 1": the phases, the eleven smaller rules and both texts as written). Phase 1 is on the server's branch (`ab839b9`; not on `side-tutor`), where its first real call failed at once on the pause setting; the fix and Phase 2 are built on the working branch and wait for the owner's word to push. Phase 3 is not built. Change a decision only with the owner's approval.
 
 ## The owner's decisions
 
@@ -149,6 +149,39 @@ Commits `220d630` to `ab839b9`, on the server's branch only (`docs/fork/history/
 - **Known limits:** a call created at OpenAI whose answer can't be read is one this server can't hang up; nothing hangs calls up when the server stops; the trial page's calls are capped apart from lesson calls; a multi-commentary queue, a commentary waking a paused call and silent context not cutting speech are assumptions about GPT-Live.
 - **Not checked:** the real voice service, a real iPhone or microphone, the real server's voice routes from a browser, the two server timers in real time.
 - **The first real call failed at once** (the owner's iPhone, right after the ship): "The call failed." with OpenAI's own reason, `session.idle_timeout_s` above its maximum of 60. The plan's 3 minutes had only ever met the stand-in. Fixed by setting 60; nothing else of the session's settings differs from the trial page's, which the service took.
+
+## Phase 2, as built
+
+On the working branch `claude/brave-knuth-kt24vk` (from `153802c`, the pause fix, to the commit that records the approval); not yet on the server's branch. **Its wording is approved by the owner** ("Approve both": six new notes to the voice in `src/core/voice/handover.ts`, and the interpreter's prompt in `src/core/voice/interpret.ts`), as are decisions 15 and 16.
+
+- **Hearing** (`src/core/voice/hear.ts`, pure): the learner's words arrive as transcript fragments; an utterance ends after 1 second with no new fragment for a single-choice answer, 2 seconds for a multi-select, a written answer or a message (rule 7).
+- **Not the voice's own echo:** the call keeps what the voice said in the last 15 seconds; an utterance of three words or more whose neighbouring word pairs mostly appear there is dropped, in every mode. With no question open, a message waits until the voice has been quiet for a second and is dropped after 10 seconds.
+- **Fixed rules first** (decision 13), only when the whole utterance is one of the clear forms: a letter alone or after "option", "answer" or "letter" (other letters than A and I also after "it's", "I'd say", "go with"); an ordinal, "2", "number two", "the last one"; an option's own words; "I don't know"; optionally a confidence with "percent" after it; a few fillers and hedges around it. Anything with "or", a question mark, a sign before a number or leftover words goes to the model.
+- **The interpreter** (`POST /api/chats/<id>/voice/interpret`, `src/server/voice-interpret.ts`): one call on the session's own conversation model, with no tools, at the lowest thinking level the model allows, an output cap (400 tokens, 4,000 where the model must think) and a 20-second limit. The server reads the open question from the record (its words and options, never its answer or explanation), requires a live lesson call for the chat and the open question's own id, and checks the model's reply strictly: anything that doesn't fit is "unclear". Nothing is logged.
+- **Answers** (`components/voice/voice-ear.ts`): the option is marked in the question box, the bar moves, a stated reason is written into "Your thinking", and the answer goes through the box's own Submit path (a small handle on `QuestionDock`). A multiple-choice answer with no confidence is marked and not sent; the voice asks how sure, once more if that isn't understood, then points to the bar and leaves the answer for a tap (decision 11b). "I don't know" is sent at once. A tap always works and wins; one answer per question.
+- **Outside an answer:** with no question open, a message goes to the teacher through the lesson's own send. A delegation takes the learner's latest unused utterance (it waits up to 4 seconds for one), asks upstream's side-question route for the step on screen (`components/voice/voice-side.ts`), and hands the answer back bound to the delegation's id; an utterance is used once only.
+- **The teacher's note** (decision 9; `src/agent/voice-note.ts`): every request the page sends while the voice view is open carries a flag (`voice: true` on the turn's input); in server mode, in a teaching session, the teacher agent's first model request of that turn gets the approved note as a trailing message. It is never stored, synced or shown, and the flag does nothing anywhere else.
+- **After the call ends** nothing in flight or scheduled submits or sends; requests are aborted.
+
+### Rulings made while building (for the owner to review)
+
+Shown to the owner on the Phase 2 review page and approved with it ("the nine things decided while building"), not one by one.
+
+1. The settle times (1 second; 2 seconds), and 15 seconds for how far back a delegation looks for its words.
+2. The fixed rules are strict on purpose; anything doubtful goes to the model, which is slower.
+3. A bare number after "how sure?" counts by rule only from 20 up or with "percent".
+4. Not understood twice when asked how sure: the answer waits for a tap.
+5. A bar the learner moves while the voice is asking is the value sent.
+6. The teacher's note goes to the teacher agent only (not the prober, never practice), on the first request of a turn.
+7. A message waits for the voice to be quiet and is dropped after 10 seconds.
+8. A side answer is spoken as prose; its formulas are left out (the full answer is in the Tutor window).
+9. The interpreter's token use is counted nowhere yet (Phase 3's meter).
+
+### Checked, and not
+
+- **Checked:** the builder's tests; a first independent verification that **failed** on a wrong answer sent from "a hundred percent" and on words sent twice; a security review (pass with fixes: an echo could loop as messages to the teacher, double sends, sends after the call ended, a request with no limit); the fix round; a second independent verification that passed (about 330 utterances against the rules, the five earlier failures, the echo guard, every confidence from 0 to 100, the whole suite but the known sandbox failures); a last tightening of the rules it asked for ("b or c", a cut-off "it's a", leftover words), after which the voice tests (357), the neighbouring suites, typecheck and lint were run again, the whole suite not.
+- **Known limits:** an echo of one or two words isn't told from the learner; with no question open it can reach the teacher as a message once the voice is quiet. A message held for more than 10 seconds while the voice talks is dropped without a word. The interpreter adds 2 to 5 seconds to anything the rules don't take. The note to the teacher is a trailing message after a tool result, which Anthropic's and OpenAI's own APIs take; other compatible endpoints were not tried.
+- **Not checked:** the real voice service (for Phase 1 either: its first real call failed on the pause setting), a real model behind the interpreter, real echo on a loudspeaker, a real iPhone.
 
 ## The two texts, approved by the owner
 
