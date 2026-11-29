@@ -22,6 +22,7 @@ import {
 	type VoiceOutgoing,
 } from "../src/core/index.ts";
 import { voiceCallHarness } from "./helpers/voice-call-fakes.ts";
+import { VOICE_TAIL_GAP_MS } from "../components/voice/lesson-call.ts";
 
 const say = (content: string, step = 0): VoiceOutgoing => ({ event: "commentary", content, step, what: "say" });
 
@@ -145,6 +146,25 @@ describe("a lesson call", () => {
 		h.call.setHeld(false);
 		h.advance(VOICE_ECHO_WINDOW_MS + 1);
 		assert.equal(h.call.recentVoice().includes("More collisions"), false, "older words are forgotten");
+	});
+
+	it("the voice's tail: stopped producing words, nothing queued, but spoke within a second", async () => {
+		const h = voiceCallHarness();
+		await h.goLive();
+		assert.equal(h.call.voiceTail(), false, "never spoke");
+		h.tutorSays("That is right.");
+		assert.equal(h.call.voiceTail(), false, "still producing words");
+		h.advance(VOICE_TAIL_GAP_MS - 1);
+		assert.equal(h.call.voiceTail(), false);
+		h.advance(1);
+		assert.equal(h.call.voiceTail(), true, "its tail");
+		assert.equal(h.call.voiceBusy(), true, "still busy for the quiet rule");
+		h.call.setHeld(true);
+		h.call.handOver([say("queued")]);
+		assert.equal(h.call.voiceTail(), false, "a piece still to say is not a tail");
+		h.call.setHeld(false);
+		h.advance(VOICE_QUIET_MS);
+		assert.equal(h.call.voiceTail(), false, "quiet: no longer its tail");
 	});
 
 	it("leaving the page silences the voice and holds commentary; coming back restores it", async () => {

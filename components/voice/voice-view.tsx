@@ -136,7 +136,7 @@ function browserInterpret(chatId: string, onOutcome: (code: string) => void) {
 			if (typeof body.outcome === "string") onOutcome(body.outcome);
 			// The server read the model's reply strictly; here only its kind is checked.
 			const kind = body.interpretation?.kind;
-			if (kind === "answer" || kind === "question" || kind === "message" || kind === "to-voice") return body.interpretation as VoiceInterpretation;
+			if (kind === "answer" || kind === "question" || kind === "message" || kind === "to-voice" || kind === "thinking" || kind === "submit") return body.interpretation as VoiceInterpretation;
 			return body.outcome === "not_understood" ? { kind: "unclear", unread: true } : UNCLEAR;
 		} catch {
 			if (timedOut) return failed("timeout");
@@ -267,6 +267,8 @@ export function VoiceView(props: VoiceViewProps) {
 	const [lastInterpret, setLastInterpret] = useState<string | null>(null);
 	const live = useRef(props);
 	live.current = props;
+	/** A question for the tutor no delegation took: asked by the page itself (set while the call's listeners are). */
+	const askTutorRef = useRef<((text: string) => void) | null>(null);
 	const [ear] = useState(() => new VoiceEar({
 		now: () => Date.now(),
 		setTimeout: (run, ms) => window.setTimeout(run, ms),
@@ -290,8 +292,10 @@ export function VoiceView(props: VoiceViewProps) {
 		expectTeacher: () => call.expectTeacher(),
 		recentVoice: () => call.recentVoice(),
 		voiceBusy: () => call.voiceBusy(),
+		voiceTail: () => call.voiceTail(),
 		noInterrupt: () => noInterruptRef.current,
 		holdForStop: (held) => call.setStopHeld(held),
+		askTutor: (text) => askTutorRef.current?.(text),
 	}));
 	// Phase 2: a delegation is put to the side-question route, one at a time, in order.
 	// The chain stops when the view closes or the call ends: no side question
@@ -302,21 +306,38 @@ export function VoiceView(props: VoiceViewProps) {
 		const over = (mine: number) => closed.signal.aborted || epoch.current !== mine || call.getState().phase !== "live";
 		ear.resume();
 		call.onLearnerDelta = (delta, now) => ear.hear(delta, now);
+		// The Tutor's answer to the learner's words, as prose for the voice (the full answer is in the Tutor window).
+		const askAbout = async (text: string | null): Promise<string[]> => {
+			const segment = live.current.sideSegment?.() ?? null;
+			const answer = text && segment ? await (live.current.askSide ?? askSideQuestion)({ chatId, ...segment, text }, closed.signal) : null;
+			const prose = answer ? sideAnswerProse(answer) : "";
+			return prose ? fitCommentary(delegationAnswer, prose) : [DELEGATION_FAILED_NOTE];
+		};
 		call.onDelegation = (id) => {
 			const mine = epoch.current;
 			const words = ear.claimForDelegation();
 			delegations.current = delegations.current.then(async () => {
 				const text = await words;
 				if (over(mine)) return;
-				const segment = live.current.sideSegment?.() ?? null;
-				const answer = text && segment ? await (live.current.askSide ?? askSideQuestion)({ chatId, ...segment, text }, closed.signal) : null;
+				const parts = await askAbout(text);
 				if (over(mine)) return;
-				const prose = answer ? sideAnswerProse(answer) : "";
-				call.answerDelegation(id, prose ? fitCommentary(delegationAnswer, prose) : [DELEGATION_FAILED_NOTE]);
+				call.answerDelegation(id, parts);
 				ear.noteDelegationAnswered();
 			}).catch(() => undefined);
 		};
-		return () => { closed.abort(); call.onLearnerDelta = null; call.onDelegation = null; ear.dispose(); };
+		// A question for the tutor the voice didn't hand over: the same side question, in the
+		// same queue, its answer handed to the voice as plain commentary (no delegation to bind to).
+		askTutorRef.current = (text) => {
+			const mine = epoch.current;
+			delegations.current = delegations.current.then(async () => {
+				if (over(mine)) return;
+				const parts = await askAbout(text);
+				if (over(mine)) return;
+				for (const part of parts) call.say(part);
+				ear.noteDelegationAnswered();
+			}).catch(() => undefined);
+		};
+		return () => { closed.abort(); call.onLearnerDelta = null; call.onDelegation = null; askTutorRef.current = null; ear.dispose(); };
 	}, [call, ear, chatId]);
 	// The call ended, for any reason (End, a failure, the session moved, the
 	// pause limit, the page gone): nothing in flight or scheduled may act.

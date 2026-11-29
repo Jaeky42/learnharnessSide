@@ -96,6 +96,13 @@ export interface LessonCallState {
 
 /** How often the pacer is looked at while a call runs. */
 export const LESSON_PUMP_MS = 250;
+/**
+ * The voice's tail: no word of its transcript for this long, nothing queued,
+ * though it spoke within VOICE_QUIET_MS. With "Don't interrupt" on, a
+ * confidence or "submit" begun then is not discarded (the voice has stopped
+ * producing words). A ruling, for the owner to review.
+ */
+export const VOICE_TAIL_GAP_MS = 400;
 
 function errorName(error: unknown): string {
 	if (error && typeof error === "object") {
@@ -247,6 +254,13 @@ export class LessonCall {
 	voiceBusy(): boolean {
 		const now = this.deps.now();
 		return (this.voiceSpokeAt !== null && now - this.voiceSpokeAt < VOICE_QUIET_MS) || this.pacer.length > 0;
+	}
+
+	/** The voice has stopped producing words and has nothing queued, but spoke within VOICE_QUIET_MS (VOICE_TAIL_GAP_MS). */
+	voiceTail(): boolean {
+		if (this.voiceSpokeAt === null || this.pacer.length > 0) return false;
+		const since = this.deps.now() - this.voiceSpokeAt;
+		return since >= VOICE_TAIL_GAP_MS && since < VOICE_QUIET_MS;
 	}
 
 	/** Phase 2: the learner's answer or message went to the teacher (the "being prepared" note may cover the wait). */

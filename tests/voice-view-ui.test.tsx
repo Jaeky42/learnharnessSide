@@ -550,9 +550,9 @@ describe("the lesson screen and server mode", () => {
 
 describe("Phase 2: answering and asking by voice, through the real question box", () => {
 	const chatPosts = (server: Scripted) => server.posts.filter((p) => p.url === "/api/chat").map((p) => (p.body as { input: Record<string, unknown> }).input);
-	async function openVoice(withQuestion: boolean) {
-		const server = scriptServer(lesson(withQuestion));
-		const host = await mountChat("teach", lesson(withQuestion));
+	async function openVoice(withQuestion: boolean, messages: unknown[] = lesson(withQuestion)) {
+		const server = scriptServer(messages);
+		const host = await mountChat("teach", messages);
 		await click(byTest(host, "voice-talk"));
 		const channel = peers[0]!.channels[0]!;
 		await act(async () => { channel.deliver({ type: "session.started" }); });
@@ -572,6 +572,9 @@ describe("Phase 2: answering and asking by voice, through the real question box"
 		return QUIZ_INPUT.options.find((o) => o.label === shown)!.value;
 	};
 	type Answer = { answers: Array<{ value: string }>; confidence?: number; thinking?: string; dontKnow?: boolean };
+	/** What the open question's visible field shows (Your thinking, or Your answer). */
+	const fieldText = (view: HTMLElement, id: "thinking-field" | "answer-field") =>
+		view.querySelector("[data-testid='voice-question']")?.querySelector(`[data-testid='${id}']`)?.querySelector("[role='textbox']")?.textContent ?? null;
 
 	it("a letter and a confidence in one go: marked and sent through the lesson's answer path, flagged as a voice turn", async () => {
 		const { server, say } = await openVoice(true);
@@ -599,30 +602,75 @@ describe("Phase 2: answering and asking by voice, through the real question box"
 		assert.equal((posts[0]!.answer as Answer).confidence, 90);
 	});
 
-	it("a reason said with the answer fills Your thinking (the learner's model)", async () => {
+	it("a reason said with the answer: the whole utterance stays in Your thinking and goes with the answer", async () => {
 		interpretReplies = [{ kind: "answer", options: [1], dontKnow: false, text: null, confidence: 70, thinking: "longer wire, more atoms" }];
 		const { server, say } = await openVoice(true);
-		await say("B I think, pretty sure, because a longer wire has more atoms in the way", core.VOICE_ANSWER_SETTLE_MS + 300);
+		await say("B I think, pretty sure, because a longer wire has more atoms in the way", core.VOICE_LONG_SETTLE_MS + 300);
 		const interpret = server.posts.find((p) => p.url.endsWith("/voice/interpret"));
 		assert.deepEqual(interpret?.body, { text: "B I think, pretty sure, because a longer wire has more atoms in the way", mode: "answer", toolCallId: "call_q1" }, "only the words, the mode and the open question's id are sent");
 		const answer = chatPosts(server)[0]!.answer as Answer;
 		assert.equal(answer.confidence, 70);
-		assert.equal(answer.thinking, "longer wire, more atoms");
+		assert.equal(answer.thinking, "B I think, pretty sure, because a longer wire has more atoms in the way", "the learner's own words, not the model's extract");
 	});
 
-	it("unclear twice: the voice says the bar is on screen, and a tap on Submit sends it, once", async () => {
-		interpretReplies = [{ kind: "unclear" }, { kind: "unclear" }];
+	it("thinking aloud goes into Your thinking, in silence, and then goes with the answer", async () => {
+		interpretReplies = [{ kind: "thinking" }, { kind: "thinking" }];
 		const { server, say, commentaries, view } = await openVoice(true);
+		const before = commentaries().length;
+		await say("a longer wire means further to travel", core.VOICE_LONG_SETTLE_MS + 300);
+		await say("so more bumping into atoms", core.VOICE_LONG_SETTLE_MS + 300);
+		assert.equal(fieldText(view, "thinking-field"), "a longer wire means further to travel so more bumping into atoms", "the box shows the words");
+		assert.equal(commentaries().length, before, "the voice says nothing");
+		await say("B, 90 percent", core.VOICE_ANSWER_SETTLE_MS + 300);
+		const answer = chatPosts(server)[0]!.answer as Answer;
+		assert.equal(answer.thinking, "a longer wire means further to travel so more bumping into atoms");
+		assert.equal(answer.confidence, 90);
+	});
+
+	it("a confidence not understood: asked again, told the screen, then silence; \"submit\" then sends with the bar where it is", async () => {
+		interpretReplies = [{ kind: "unclear" }, { kind: "unclear" }, { kind: "unclear" }];
+		const { server, say, commentaries } = await openVoice(true);
 		await say("B", core.VOICE_ANSWER_SETTLE_MS + 300);
-		await say("hmm well", core.VOICE_ANSWER_SETTLE_MS + 300);
-		await say("kind of", core.VOICE_ANSWER_SETTLE_MS + 300);
+		await say("hmm well", core.VOICE_LONG_SETTLE_MS + 300);
+		await say("kind of", core.VOICE_LONG_SETTLE_MS + 300);
 		assert.deepEqual(commentaries().slice(-3).map((e) => e.content), [core.ASK_CONFIDENCE_NOTE, core.ASK_CONFIDENCE_AGAIN_NOTE, core.CONFIDENCE_ON_SCREEN_NOTE]);
+		const told = commentaries().length;
+		await say("sort of", core.VOICE_LONG_SETTLE_MS + 300);
+		assert.equal(commentaries().length, told, "silence after that");
 		assert.equal(chatPosts(server).length, 0);
+		await say("submit", core.VOICE_ANSWER_SETTLE_MS + 300);
+		const posts = chatPosts(server);
+		assert.equal(posts.length, 1, "sent by voice");
+		const answer = posts[0]!.answer as Answer;
+		assert.equal(answer.answers[0]!.value, second());
+		assert.equal(answer.confidence, 50, "the bar where it is");
+		assert.equal(answer.thinking, "hmm well kind of sort of");
+	});
+
+	it("a confidence not understood, then a tap on Submit sends it, once", async () => {
+		interpretReplies = [{ kind: "unclear" }];
+		const { server, say, view } = await openVoice(true);
+		await say("B", core.VOICE_ANSWER_SETTLE_MS + 300);
+		await say("hmm well", core.VOICE_LONG_SETTLE_MS + 300);
 		const form = view.querySelector("[data-testid='voice-question'] form")!;
 		await act(async () => { form.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })); });
 		await settle(60);
 		assert.equal(chatPosts(server).length, 1);
 		assert.equal(((chatPosts(server)[0]!.answer as Answer).answers[0]!).value, second());
+	});
+
+	it("a question answered in words: spoken words collect in Your answer, nothing is sent on silence, \"…, submit\" sends", async () => {
+		const EXPLAIN = { question: "Explain resistance.", correctAnswer: "Electrons collide with atoms." };
+		const messages = [lesson(false)[0], { ...lesson(false)[1], stopReason: "toolUse", content: [{ type: "text", text: "Your turn." }, { type: "toolCall", id: "call_e1", name: "explain", arguments: EXPLAIN }] }];
+		interpretReplies = [{ kind: "answer", options: [], text: "Electrons collide", confidence: null, thinking: null }];
+		const { server, say, view } = await openVoice(true, messages);
+		await say("electrons collide with the atoms", core.VOICE_LONG_SETTLE_MS + 600);
+		assert.equal(chatPosts(server).length, 0, "not sent on silence");
+		assert.equal(fieldText(view, "answer-field"), "electrons collide with the atoms", "the words in Your answer");
+		await say("in the wire, submit", core.VOICE_LONG_SETTLE_MS + 300);
+		const posts = chatPosts(server);
+		assert.equal(posts.length, 1);
+		assert.equal((posts[0]!.answer as { text?: string }).text, "electrons collide with the atoms in the wire");
 	});
 
 	it("a tap on Submit while the voice asks how sure wins; what is said after sends nothing more", async () => {
@@ -644,17 +692,33 @@ describe("Phase 2: answering and asking by voice, through the real question box"
 		assert.ok(!server.urls.some((u) => u.endsWith("/voice/interpret")));
 	});
 
-	it("live fix round: the interpreter failing: asked back each time; the last failure is on the view", async () => {
+	it("live fix round: the interpreter failing: silent, the words kept in Your thinking; the last failure is on the view", async () => {
 		interpretReplies = [{ status: 502, code: "model_failed" }, { status: 502, code: "model_failed" }];
 		const { server, say, commentaries, view } = await openVoice(true);
-		await say("the one about collisions", core.VOICE_ANSWER_SETTLE_MS + 300);
+		const before = commentaries().length;
+		await say("the one about collisions", core.VOICE_LONG_SETTLE_MS + 300);
 		assert.equal(view.getAttribute("data-voice-last-interpret"), "model_failed");
-		assert.equal(commentaries().at(-1)!.content, core.ASK_BACK_NOTE);
-		await say("the collisions one", core.VOICE_ANSWER_SETTLE_MS + 300);
-		assert.equal(commentaries().at(-1)!.content, core.ASK_BACK_NOTE, "asked back again (decision 17)");
-		assert.equal(commentaries().filter((e) => e.content === core.ASK_BACK_NOTE).length, 2);
+		await say("the collisions one", core.VOICE_LONG_SETTLE_MS + 300);
+		assert.equal(commentaries().length, before, "no ask-back for a failing model");
+		assert.equal(fieldText(view, "thinking-field"), "the one about collisions the collisions one");
 		assert.equal(chatPosts(server).length, 0);
 		assert.equal(view.textContent?.includes("model_failed"), false, "no words on screen");
+	});
+
+	it("a question for the tutor the voice doesn't hand over is asked by the page, and the answer handed to the voice", async () => {
+		interpretReplies = [{ kind: "question" }];
+		sideReply = "Resistance is how much a material opposes current.";
+		const { server, say, channel } = await openVoice(true);
+		await say("what does resistance even mean", core.VOICE_LONG_SETTLE_MS + 300);
+		assert.ok(!server.posts.some((p) => p.url === "/api/chats/c1/side-chats"), "the voice's own delegation gets the first chance");
+		await settle(4300);
+		const side = server.posts.filter((p) => p.url === "/api/chats/c1/side-chats");
+		assert.equal(side.length, 1);
+		assert.equal((side[0]!.body as { text: string }).text, "what does resistance even mean");
+		const answer = channel.sent.filter((e) => e.type === "session.commentary.append" && e.content === core.delegationAnswer("Resistance is how much a material opposes current."));
+		assert.equal(answer.length, 1);
+		assert.equal(answer[0]!.delegation_id, null, "a plain commentary");
+		assert.equal(chatPosts(server).length, 0);
 	});
 
 	it("'I don't know' is sent at once", async () => {

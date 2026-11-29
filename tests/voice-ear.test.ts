@@ -6,7 +6,7 @@
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { DELEGATION_WAIT_MS, VOICE_SUBMIT_RETRY_MS, VoiceEar, type EarContext, type EarReading } from "../components/voice/voice-ear.ts";
+import { appendSpokenText, DELEGATION_WAIT_MS, removeSpokenText, VOICE_SUBMIT_CONFIRM_MS, VOICE_SUBMIT_RETRY_MS, VoiceEar, type EarContext, type EarReading } from "../components/voice/voice-ear.ts";
 import type { QuestionVoiceDraft } from "../components/question-dock.tsx";
 import {
 	ASK_BACK_NOTE,
@@ -28,7 +28,13 @@ const quiz: VoiceQuestion = {
 };
 
 type Reply = EarReading | null | ((signal: AbortSignal) => Promise<VoiceInterpretation | null>);
-function harness(start: EarContext, replies: Reply[] = [], options: { noInterrupt?: boolean } = {}) {
+/**
+ * The stand-in question box keeps one visible field (Your thinking, or Your
+ * answer for a question answered in words) and whether an answer is marked.
+ * A submission the box accepts leaves (the question is no longer the open
+ * one) unless `stays` is set, as the lesson taking the answer does.
+ */
+function harness(start: EarContext, replies: Reply[] = [], options: { noInterrupt?: boolean; stays?: boolean } = {}) {
 	let noInterrupt = options.noInterrupt;
 	const stopHolds: boolean[] = [];
 	let clock = 0;
@@ -36,16 +42,21 @@ function harness(start: EarContext, replies: Reply[] = [], options: { noInterrup
 	let next = 1;
 	let context = start;
 	let bar = 50;
+	let field = "";
+	let marked = false;
 	const applied: Array<{ draft: QuestionVoiceDraft; submit: boolean }> = [];
 	const said: string[] = [];
 	const messages: string[] = [];
+	const tutor: string[] = [];
 	const asked: Array<{ text: string; mode: InterpretMode; toolCallId?: string; signal: AbortSignal }> = [];
 	let voice = "";
 	let voiceBusy = false;
+	let voiceTail = false;
 	let dockAble = true;
 	const refused: QuestionVoiceDraft[] = [];
 	const held: boolean[] = [];
 	let teacher = 0;
+	const textMode = () => context.kind === "question" && context.question.options.length === 0;
 	const ear = new VoiceEar({
 		now: () => clock,
 		setTimeout: (run, ms) => { const id = next++; timers.push({ at: clock + ms, run, id }); return id; },
@@ -59,11 +70,16 @@ function harness(start: EarContext, replies: Reply[] = [], options: { noInterrup
 		dock: () => (context.kind === "question" ? {
 			apply: async (draft, submit) => {
 				if (draft.confidence !== undefined) bar = draft.confidence;
+				if (draft.options || draft.dontKnow || draft.other !== undefined) marked = true;
 				if (submit && !dockAble) { refused.push(draft); return false; }
 				applied.push({ draft, submit });
+				if (submit && !options.stays) context = { kind: "none" };
 				return true;
 			},
 			confidence: () => bar,
+			hasAnswer: () => (textMode() ? field.trim().length > 0 : marked),
+			appendSpoken: (words) => { const added = appendSpokenText(field, words); if (!added) return null; field = added.value; return added.mark; },
+			removeSpoken: (mark) => { const out = removeSpokenText(field, mark); if (out === null) return false; field = out; return true; },
 		} : null),
 		sendMessage: (text) => messages.push(text),
 		say: (content) => said.push(content),
@@ -71,6 +87,8 @@ function harness(start: EarContext, replies: Reply[] = [], options: { noInterrup
 		expectTeacher: () => { teacher++; },
 		recentVoice: () => voice,
 		voiceBusy: () => voiceBusy,
+		voiceTail: () => voiceTail,
+		askTutor: (text) => tutor.push(text),
 		...(noInterrupt === undefined ? {} : { noInterrupt: () => noInterrupt === true, holdForStop: (h: boolean) => stopHolds.push(h) }),
 	});
 	const advance = async (ms: number) => {
@@ -88,19 +106,138 @@ function harness(start: EarContext, replies: Reply[] = [], options: { noInterrup
 	};
 	const speak = async (text: string, settle: number) => { ear.hear(text, clock); await advance(settle); };
 	return {
-		ear, applied, said, messages, asked, held, advance, speak, refused,
+		ear, applied, said, messages, asked, held, advance, speak, refused, tutor,
 		setVoice: (text: string) => { voice = text; },
 		setVoiceBusy: (busy: boolean) => { voiceBusy = busy; },
+		setVoiceTail: (tail: boolean) => { voiceTail = tail; },
 		setNoInterrupt: (on: boolean) => { noInterrupt = on; },
 		stopHolds,
 		setDockAble: (able: boolean) => { dockAble = able; },
 		get teacher() { return teacher; },
+		get box() { return field; },
+		setBox: (text: string) => { field = text; },
+		mark: () => { marked = true; },
 		tapBar: (stop: number) => { bar = stop; },
 		setContext: (c: EarContext) => { context = c; },
+		get context() { return context; },
 	};
 }
 
+
 const open = (question = quiz, toolCallId = "call_q1"): EarContext => ({ kind: "question", toolCallId, question });
+const explain: VoiceQuestion = { kind: "explain", prompt: "Explain resistance.", multi: false, options: [] };
+const thinking: EarReading = { kind: "thinking" };
+const fail = (failure: EarReading["failure"]): EarReading => ({ kind: "unclear", failure });
+const sends = (h: { applied: Array<{ submit: boolean }> }) => h.applied.filter((a) => a.submit).length;
+
+describe("the learner's words in Your thinking", () => {
+	it("three utterances of thinking aloud go into the box, in silence; then \"B\" is marked and the voice asks how sure, once", async () => {
+		const h = harness(open(), [thinking, thinking, thinking]);
+		await h.speak("so a longer wire", VOICE_LONG_SETTLE_MS);
+		await h.speak("means the electrons travel further", VOICE_LONG_SETTLE_MS);
+		await h.speak("um and they bump into more atoms", VOICE_LONG_SETTLE_MS);
+		assert.equal(h.box, "so a longer wire means the electrons travel further um and they bump into more atoms", "word for word, one space between");
+		assert.deepEqual(h.asked.map((a) => a.mode), ["answer", "answer", "answer"]);
+		assert.deepEqual(h.said, [], "no ask-back for thinking aloud");
+		await h.speak("B", VOICE_ANSWER_SETTLE_MS);
+		assert.deepEqual(h.applied, [{ draft: { options: [1] }, submit: false }]);
+		assert.deepEqual(h.said, [ASK_CONFIDENCE_NOTE]);
+		assert.equal(h.box, "so a longer wire means the electrons travel further um and they bump into more atoms", "\"B\" is not put in the box");
+	});
+
+	it("the words go in before the model is asked, after what was already typed", async () => {
+		let seen = "";
+		const h = harness(open(), [() => { seen = h.box; return Promise.resolve(thinking); }]);
+		h.setBox("Typed first.");
+		await h.speak("then something said", VOICE_LONG_SETTLE_MS);
+		assert.equal(seen, "Typed first. then something said");
+		assert.equal(h.box, "Typed first. then something said");
+	});
+
+	it("an answer the fixed rules take, a confidence and a submit command are not put in the box", async () => {
+		const h = harness(open());
+		await h.speak("B", VOICE_ANSWER_SETTLE_MS);
+		await h.speak("ninety percent", VOICE_ANSWER_SETTLE_MS);
+		assert.equal(h.box, "");
+		assert.deepEqual(h.applied.at(-1), { draft: { confidence: 90 }, submit: true });
+		const k = harness(open());
+		k.mark();
+		await k.speak("submit", VOICE_ANSWER_SETTLE_MS);
+		assert.equal(k.box, "");
+	});
+
+	it("an answer with a reason stays whole in the box (the model's extracted reason no longer replaces it)", async () => {
+		const h = harness(open(), [{ kind: "answer", options: [1], confidence: null, thinking: "they collide more" }]);
+		await h.speak("I'd go with B because they collide more", VOICE_LONG_SETTLE_MS);
+		assert.equal(h.box, "I'd go with B because they collide more");
+		assert.deepEqual(h.applied, [{ draft: { options: [1] }, submit: false }], "no thinking in the draft");
+	});
+
+	it("a bare answer in other words, words to the voice and \"submit\" by the model are taken out of the box again", async () => {
+		const h = harness(open(), [thinking, { kind: "answer", options: [1], confidence: null, thinking: null }]);
+		await h.speak("hmm let me think", VOICE_LONG_SETTLE_MS);
+		await h.speak("the collisions one", VOICE_LONG_SETTLE_MS);
+		assert.equal(h.box, "hmm let me think", "the bare answer came out, the thinking stayed");
+		const k = harness(open(), [{ kind: "to-voice" }]);
+		await k.speak("can you say that again slowly", VOICE_LONG_SETTLE_MS);
+		assert.equal(k.box, "");
+		assert.deepEqual(k.said, []);
+	});
+
+	it("a question for the tutor comes out of the box; with no delegation within 4 seconds the page asks the Tutor itself, once", async () => {
+		const h = harness(open(), [thinking, { kind: "question" }]);
+		await h.speak("I think it is about length", VOICE_LONG_SETTLE_MS);
+		await h.speak("what does resistance actually mean", VOICE_LONG_SETTLE_MS);
+		assert.equal(h.box, "I think it is about length");
+		assert.deepEqual(h.tutor, []);
+		await h.advance(DELEGATION_WAIT_MS);
+		assert.deepEqual(h.tutor, ["what does resistance actually mean"]);
+		const late = h.ear.claimForDelegation();
+		await h.advance(DELEGATION_WAIT_MS);
+		assert.equal(await late, null, "a late delegation can't take them again");
+	});
+
+	it("a delegation that claims the words within 4 seconds asks once; the page doesn't", async () => {
+		const h = harness(open(), [{ kind: "question" }]);
+		await h.speak("what does resistance actually mean", VOICE_LONG_SETTLE_MS);
+		await h.advance(1000);
+		assert.equal(await h.ear.claimForDelegation(), "what does resistance actually mean");
+		await h.advance(DELEGATION_WAIT_MS);
+		assert.deepEqual(h.tutor, []);
+	});
+
+	it("a delegation that claims the words while the model is still reading them takes them out of the box", async () => {
+		let release: (v: VoiceInterpretation) => void = () => {};
+		const h = harness(open(), [() => new Promise<VoiceInterpretation>((r) => { release = r; })]);
+		await h.speak("why does it get warmer", VOICE_LONG_SETTLE_MS);
+		assert.equal(h.box, "why does it get warmer");
+		assert.equal(await h.ear.claimForDelegation(), "why does it get warmer");
+		assert.equal(h.box, "");
+		release({ kind: "question" });
+		await h.advance(DELEGATION_WAIT_MS + 100);
+		assert.deepEqual(h.tutor, [], "used once only");
+	});
+
+	it("with no question open, a question for the tutor is asked too", async () => {
+		const h = harness({ kind: "idle" }, [{ kind: "question" }]);
+		await h.speak("what is a volt again", VOICE_LONG_SETTLE_MS);
+		await h.advance(DELEGATION_WAIT_MS);
+		assert.deepEqual(h.tutor, ["what is a volt again"]);
+		assert.deepEqual(h.messages, []);
+	});
+
+	it("the box helpers: appended after one space, taken out again only while unchanged", () => {
+		const one = appendSpokenText("", "first")!;
+		const two = appendSpokenText(one.value, "second")!;
+		assert.equal(two.value, "first second");
+		assert.equal(removeSpokenText(two.value, one.mark), "second", "an earlier piece, a later one kept");
+		assert.equal(removeSpokenText("second", two.mark), "", "found again after the earlier one went");
+		assert.equal(removeSpokenText("first secund", two.mark), null, "not taken out once changed");
+		assert.equal(removeSpokenText("first second, then typed", two.mark), "first, then typed", "typing after them keeps them findable");
+		assert.equal(appendSpokenText("line\n", "said")!.value, "line\nsaid", "no extra space after whitespace");
+		assert.equal(appendSpokenText("x", "  ")!, null);
+	});
+});
 
 describe("an answer by voice", () => {
 	it("a letter with a confidence is sent at once, after the short settle, with no model call", async () => {
@@ -123,22 +260,91 @@ describe("an answer by voice", () => {
 		assert.equal(h.asked.length, 0, "a number needs no model");
 	});
 
-	it("unclear twice: asked again, then told the bar is on screen, and left for a tap", async () => {
-		const h = harness(open(), [UNCLEAR, UNCLEAR]);
+	it("a confidence not understood: asked again, then told the screen, then silence; still listening, and a percentage then sends it", async () => {
+		const h = harness(open(), [UNCLEAR, UNCLEAR, UNCLEAR]);
 		await h.speak("B", VOICE_ANSWER_SETTLE_MS);
-		await h.speak("hmm, well", VOICE_ANSWER_SETTLE_MS);
+		await h.speak("hmm, well", VOICE_LONG_SETTLE_MS);
 		assert.deepEqual(h.asked.map((a) => a.mode), ["confidence"]);
 		assert.deepEqual(h.said, [ASK_CONFIDENCE_NOTE, ASK_CONFIDENCE_AGAIN_NOTE]);
-		await h.speak("I mean, kind of", VOICE_ANSWER_SETTLE_MS);
+		await h.speak("I mean, kind of", VOICE_LONG_SETTLE_MS);
 		assert.deepEqual(h.said, [ASK_CONFIDENCE_NOTE, ASK_CONFIDENCE_AGAIN_NOTE, CONFIDENCE_ON_SCREEN_NOTE]);
-		assert.equal(h.applied.filter((a) => a.submit).length, 0, "nothing sent: the learner taps Submit");
+		await h.speak("sort of", VOICE_LONG_SETTLE_MS);
+		assert.deepEqual(h.said, [ASK_CONFIDENCE_NOTE, ASK_CONFIDENCE_AGAIN_NOTE, CONFIDENCE_ON_SCREEN_NOTE], "silence after that");
+		assert.equal(sends(h), 0);
+		assert.equal(h.box, "hmm, well I mean, kind of sort of", "the words stay in the box");
+		await h.speak("ninety percent", VOICE_ANSWER_SETTLE_MS);
+		assert.deepEqual(h.applied.at(-1), { draft: { confidence: 90 }, submit: true }, "the dead end is gone");
 	});
 
-	it("the model's confidence reading sends the marked answer, with the reason in Your thinking", async () => {
-		const h = harness(open(), [{ kind: "answer", options: [], confidence: 70, thinking: "longer path" }]);
+	it("\"pretty sure\" while a confidence is awaited: by the model (70, sent), or by the phrase table when the model fails", async () => {
+		const h = harness(open(), [{ kind: "answer", options: [], confidence: 70, thinking: null }]);
 		await h.speak("B", VOICE_ANSWER_SETTLE_MS);
-		await h.speak("fairly sure, because the path is longer", VOICE_ANSWER_SETTLE_MS);
-		assert.deepEqual(h.applied.at(-1), { draft: { confidence: 70, thinking: "longer path" }, submit: true });
+		await h.speak("pretty sure", VOICE_LONG_SETTLE_MS);
+		assert.deepEqual(h.asked.map((a) => a.mode), ["confidence"]);
+		assert.deepEqual(h.applied.at(-1), { draft: { confidence: 70 }, submit: true });
+		assert.equal(h.box, "", "a bare confidence comes out of the box");
+		const k = harness(open(), [fail("model_failed")]);
+		await k.speak("B", VOICE_ANSWER_SETTLE_MS);
+		await k.speak("pretty sure", VOICE_LONG_SETTLE_MS);
+		assert.deepEqual(k.applied.at(-1), { draft: { confidence: 70 }, submit: true });
+	});
+
+	it("the model failing on \"blah\" twice: asked again, the on-screen note, silence, and then \"ninety percent\" still sends", async () => {
+		const h = harness(open(), [fail("model_failed"), fail("timeout"), fail("model_failed")]);
+		await h.speak("B", VOICE_ANSWER_SETTLE_MS);
+		await h.speak("blah", VOICE_LONG_SETTLE_MS);
+		await h.speak("blah", VOICE_LONG_SETTLE_MS);
+		await h.speak("blah blah", VOICE_LONG_SETTLE_MS);
+		assert.deepEqual(h.said, [ASK_CONFIDENCE_NOTE, ASK_CONFIDENCE_AGAIN_NOTE, CONFIDENCE_ON_SCREEN_NOTE]);
+		assert.equal(sends(h), 0);
+		await h.speak("ninety percent", VOICE_ANSWER_SETTLE_MS);
+		assert.deepEqual(h.applied.at(-1), { draft: { confidence: 90 }, submit: true });
+	});
+
+	it("\"make it 90 percent\" moves the bar and sends", async () => {
+		const h = harness(open());
+		await h.speak("B", VOICE_ANSWER_SETTLE_MS);
+		await h.speak("make it 90 percent", VOICE_ANSWER_SETTLE_MS);
+		assert.deepEqual(h.applied.at(-1), { draft: { confidence: 90 }, submit: true });
+		assert.equal(h.asked.length, 0);
+	});
+
+	it("\"submit\" sends the marked answer with the bar where it is; with nothing marked the voice asks which option", async () => {
+		const h = harness(open());
+		await h.speak("B", VOICE_ANSWER_SETTLE_MS);
+		h.tapBar(70);
+		await h.speak("submit", VOICE_ANSWER_SETTLE_MS);
+		assert.deepEqual(h.applied.at(-1), { draft: {}, submit: true });
+		assert.equal(h.asked.length, 0);
+		const k = harness(open());
+		await k.speak("submit", VOICE_ANSWER_SETTLE_MS);
+		assert.deepEqual(k.said, [ASK_BACK_NOTE]);
+		assert.equal(sends(k), 0);
+		const m = harness(open(), [{ kind: "submit" }]);
+		m.mark(); // tapped by hand
+		await m.speak("okay go ahead and send it now", VOICE_LONG_SETTLE_MS);
+		assert.deepEqual(m.applied.at(-1), { draft: {}, submit: true }, "the model's reading of submit too");
+		assert.equal(m.box, "");
+	});
+
+	it("a confidence said for an answer tapped by hand sends it", async () => {
+		const h = harness(open());
+		h.mark();
+		await h.speak("ninety percent", VOICE_ANSWER_SETTLE_MS);
+		assert.deepEqual(h.applied.at(-1), { draft: { confidence: 90 }, submit: true });
+	});
+
+	it("a changed answer while a confidence is awaited: the marked option changes, no second ask, and the confidence still sends", async () => {
+		const h = harness(open(), [{ kind: "answer", options: [0], confidence: null, thinking: null }]);
+		await h.speak("B", VOICE_ANSWER_SETTLE_MS);
+		await h.speak("C", VOICE_ANSWER_SETTLE_MS);
+		assert.deepEqual(h.applied.at(-1), { draft: { options: [2] }, submit: false });
+		await h.speak("actually the first one I reckon", VOICE_LONG_SETTLE_MS);
+		assert.deepEqual(h.asked.map((a) => a.mode), ["confidence"]);
+		assert.deepEqual(h.applied.at(-1), { draft: { options: [0] }, submit: false });
+		assert.deepEqual(h.said, [ASK_CONFIDENCE_NOTE]);
+		await h.speak("seventy percent", VOICE_ANSWER_SETTLE_MS);
+		assert.deepEqual(h.applied.at(-1), { draft: { confidence: 70 }, submit: true });
 	});
 
 	it("a tap on the bar while the voice asked wins over the number said after it", async () => {
@@ -164,37 +370,99 @@ describe("an answer by voice", () => {
 		assert.deepEqual(h.applied, [{ draft: { options: [1, 2] }, submit: true }]);
 	});
 
-	it("a written answer goes to the model after the long settle and is sent as the text", async () => {
-		const explain: VoiceQuestion = { kind: "explain", prompt: "Explain resistance.", multi: false, options: [] };
-		const h = harness(open(explain), [{ kind: "answer", options: [], text: "Electrons bump into atoms", confidence: null, thinking: null }]);
-		await h.speak("um so electrons bump into atoms", VOICE_LONG_SETTLE_MS);
-		assert.deepEqual(h.asked.map(({ text, mode }) => ({ text, mode })), [{ text: "um so electrons bump into atoms", mode: "answer" }]);
-		assert.deepEqual(h.applied, [{ draft: { text: "Electrons bump into atoms" }, submit: true }]);
-		assert.deepEqual(h.held, [true, false], "hand-overs held while it was worked out");
+	it("the settle: a clear case ends after 1 second; anything else keeps collecting until 2 seconds of silence", async () => {
+		const h = harness(open(), [{ kind: "answer", options: [1], confidence: 90, thinking: "more collisions" }]);
+		await h.speak("I think it's", VOICE_ANSWER_SETTLE_MS);
+		assert.equal(h.asked.length, 0, "not cut after 1 second");
+		assert.equal(h.box, "");
+		await h.speak(" B because of the collisions, very sure", VOICE_ANSWER_SETTLE_MS);
+		assert.equal(h.asked.length, 0);
+		await h.advance(VOICE_LONG_SETTLE_MS - VOICE_ANSWER_SETTLE_MS);
+		assert.deepEqual(h.asked.map((a) => a.text), ["I think it's B because of the collisions, very sure"], "one utterance");
+		assert.deepEqual(h.applied, [{ draft: { options: [1], confidence: 90 }, submit: true }]);
 	});
 
-	it("a question for the tutor, or for the voice, is not taken as an answer; unclear asks back", async () => {
+	it("a question for the tutor, or for the voice, is not taken as an answer; the model's unclear asks which option, once", async () => {
 		const h = harness(open(), [{ kind: "question" }, { kind: "to-voice" }, UNCLEAR]);
-		await h.speak("what does resistance mean", VOICE_ANSWER_SETTLE_MS);
-		await h.speak("can you say that again", VOICE_ANSWER_SETTLE_MS);
+		await h.speak("what does resistance mean", VOICE_LONG_SETTLE_MS);
+		await h.speak("can you say that again", VOICE_LONG_SETTLE_MS);
 		assert.deepEqual(h.applied, []);
 		assert.deepEqual(h.said, []);
-		await h.speak("blue", VOICE_ANSWER_SETTLE_MS);
+		await h.speak("the blue one maybe", VOICE_LONG_SETTLE_MS);
 		assert.deepEqual(h.said, [ASK_BACK_NOTE]);
 		assert.deepEqual(h.applied, []);
+		assert.equal(h.box, "the blue one maybe", "unclear words stay in the box");
 	});
 
-	it("one answer per question; a newer utterance supersedes an older one still worked out", async () => {
+	it("a newer utterance supersedes an older one still worked out; one answer per question", async () => {
 		let release: (v: VoiceInterpretation) => void = () => {};
 		const slow = () => new Promise<VoiceInterpretation>((r) => { release = r; });
 		const h = harness(open(), [slow]);
-		await h.speak("the one where it gets warmer", VOICE_ANSWER_SETTLE_MS);
+		await h.speak("the one where it gets warmer", VOICE_LONG_SETTLE_MS);
 		await h.speak("C, 50 percent", VOICE_ANSWER_SETTLE_MS);
 		release({ kind: "answer", options: [0], confidence: 90, thinking: null });
 		await h.advance(0);
 		assert.deepEqual(h.applied, [{ draft: { options: [2], confidence: 50 }, submit: true }], "the older reading is dropped");
+		h.setContext(open());
 		await h.speak("A, 100 percent", VOICE_ANSWER_SETTLE_MS);
 		assert.equal(h.applied.length, 1, "no second answer to the same question");
+	});
+
+	it("superseding for a question with options: the model is given the older and the newer words together", async () => {
+		let older: AbortSignal | null = null;
+		const h = harness(open(), [(signal) => { older = signal; return new Promise(() => {}); }, { kind: "answer", options: [2], confidence: 50, thinking: null }]);
+		await h.speak("the one about it getting warmer", VOICE_LONG_SETTLE_MS);
+		await h.speak("no wait, the voltage one, half sure", VOICE_LONG_SETTLE_MS);
+		assert.equal(older!.aborted, true);
+		assert.equal(h.asked[1]!.text, "the one about it getting warmer no wait, the voltage one, half sure", "joined, in order");
+		assert.equal(h.asked[1]!.toolCallId, "call_q1", "the request names its question");
+		assert.deepEqual(h.applied, [{ draft: { options: [2], confidence: 50 }, submit: true }]);
+		assert.equal(h.box, "", "both pieces came out with the bare answer");
+	});
+});
+
+describe("a question answered in words", () => {
+	it("every utterance is collected in Your answer; nothing is sent on silence; \"…, submit\" adds the rest and sends", async () => {
+		const h = harness(open(explain), [thinking, { kind: "answer", options: [], text: "x", confidence: null, thinking: null }, UNCLEAR]);
+		await h.speak("resistance is how much", VOICE_LONG_SETTLE_MS);
+		await h.speak("a material opposes the current", VOICE_LONG_SETTLE_MS);
+		await h.speak("um because electrons collide", VOICE_LONG_SETTLE_MS);
+		assert.equal(h.box, "resistance is how much a material opposes the current um because electrons collide");
+		assert.deepEqual(h.asked.map((a) => a.mode), ["answer", "answer", "answer"]);
+		await h.advance(30_000);
+		assert.equal(sends(h), 0, "nothing sent on silence");
+		assert.deepEqual(h.said, []);
+		await h.speak("with the atoms, submit", VOICE_LONG_SETTLE_MS);
+		assert.equal(h.box, "resistance is how much a material opposes the current um because electrons collide with the atoms");
+		assert.deepEqual(h.applied, [{ draft: {}, submit: true }]);
+		assert.equal(h.asked.length, 3, "the command needs no model");
+	});
+
+	it("\"submit\" with an empty box does nothing", async () => {
+		const h = harness(open(explain));
+		await h.speak("submit", VOICE_ANSWER_SETTLE_MS);
+		assert.deepEqual([h.applied, h.said, h.asked], [[], [], []]);
+	});
+
+	it("the model catches a question for the tutor (asked by the page), words to the voice and submit; each comes out of the box", async () => {
+		const h = harness(open(explain), [thinking, { kind: "question" }, { kind: "to-voice" }, { kind: "submit" }]);
+		await h.speak("it is the opposition to current", VOICE_LONG_SETTLE_MS);
+		await h.speak("what is current exactly", VOICE_LONG_SETTLE_MS);
+		await h.speak("say that again", VOICE_LONG_SETTLE_MS);
+		assert.equal(h.box, "it is the opposition to current");
+		await h.advance(DELEGATION_WAIT_MS);
+		assert.deepEqual(h.tutor, ["what is current exactly"]);
+		await h.speak("okay that's all of it go ahead", VOICE_LONG_SETTLE_MS);
+		assert.equal(h.box, "it is the opposition to current");
+		assert.deepEqual(h.applied, [{ draft: {}, submit: true }]);
+		assert.deepEqual(h.said, []);
+	});
+
+	it("a failure leaves the words in the box, in silence", async () => {
+		const h = harness(open(explain), [fail("model_failed")]);
+		await h.speak("electrons bump into atoms", VOICE_LONG_SETTLE_MS);
+		assert.equal(h.box, "electrons bump into atoms");
+		assert.deepEqual([h.said, h.applied], [[], []]);
 	});
 });
 
@@ -233,7 +501,7 @@ describe("no question open", () => {
 describe("the fix round", () => {
 	const OPTIONS_READ = "Why does a longer wire have more resistance? A: The current speeds up. B: More collisions. C: The voltage drops.";
 
-	it("the voice reading the options, heard back, is not an answer (nothing reaches the rules or the model)", async () => {
+	it("the voice reading the options, heard back, is not an answer (nothing reaches the rules, the model or the box)", async () => {
 		const h = harness(open());
 		h.setVoice(OPTIONS_READ);
 		await h.speak("B more collisions C the voltage drops", VOICE_LONG_SETTLE_MS);
@@ -242,6 +510,7 @@ describe("the fix round", () => {
 		assert.deepEqual(h.applied, []);
 		assert.deepEqual(h.asked, []);
 		assert.deepEqual(h.said, []);
+		assert.equal(h.box, "");
 		// One option heard back alone, letter and words, reads like the learner choosing it: it is
 		// taken (the owner's decision: a letter with the option's words is an answer; on the trial
 		// page, with no echo guard at all, the voice reading the options never triggered one).
@@ -256,12 +525,13 @@ describe("the fix round", () => {
 		assert.deepEqual(h.applied, [{ draft: { options: [1] }, submit: false }], "marked; the voice asks how sure");
 	});
 
-	it("a learner using words of the question in a sentence of their own is still taken", async () => {
+	it("a learner using words of the question in a sentence of their own is still taken, the sentence kept in the box", async () => {
 		const h = harness(open(), [{ kind: "answer", options: [1], confidence: null, thinking: "the wire is longer" }]);
 		h.setVoice(OPTIONS_READ);
-		await h.speak("B because the wire is longer and so has more resistance", VOICE_ANSWER_SETTLE_MS);
+		await h.speak("B because the wire is longer and so has more resistance", VOICE_LONG_SETTLE_MS);
 		assert.equal(h.asked.length, 1, "read by the model, not dropped as an echo");
-		assert.deepEqual(h.applied.at(-1), { draft: { options: [1], thinking: "the wire is longer" }, submit: false });
+		assert.deepEqual(h.applied.at(-1), { draft: { options: [1] }, submit: false });
+		assert.equal(h.box, "B because the wire is longer and so has more resistance");
 	});
 
 	it("an echoed step is not a message; a message waits while the voice speaks, and goes when it is quiet", async () => {
@@ -315,7 +585,7 @@ describe("the fix round", () => {
 		assert.deepEqual(h.messages, []);
 	});
 
-	it("a newer utterance joins the words still being read for a message, and aborts that request; a choice supersedes", async () => {
+	it("a newer utterance joins the words still being read for a message, and aborts that request", async () => {
 		let first: AbortSignal | null = null;
 		const h = harness({ kind: "idle" }, [(signal) => { first = signal; return new Promise(() => {}); }, { kind: "message", text: "Can we do an example with numbers?" }]);
 		await h.speak("can we do an example", VOICE_LONG_SETTLE_MS);
@@ -323,19 +593,12 @@ describe("the fix round", () => {
 		assert.equal(first!.aborted, true, "the older request is aborted");
 		assert.deepEqual(h.asked.map((a) => a.text), ["can we do an example", "can we do an example with numbers"]);
 		assert.deepEqual(h.messages, ["Can we do an example with numbers?"]);
-		let older: AbortSignal | null = null;
-		const q = harness(open(), [(signal) => { older = signal; return new Promise(() => {}); }, { kind: "answer", options: [2], confidence: 50, thinking: null }]);
-		await q.speak("the one about it getting warmer", VOICE_ANSWER_SETTLE_MS);
-		await q.speak("no wait, the voltage one, half sure", VOICE_ANSWER_SETTLE_MS);
-		assert.equal(older!.aborted, true);
-		assert.equal(q.asked[1]!.text, "no wait, the voltage one, half sure", "a choice is not joined");
-		assert.equal(q.asked[1]!.toolCallId, "call_q1", "the request names its question");
 	});
 
 	it("after the call ended nothing in flight or scheduled acts", async () => {
 		let release: (v: VoiceInterpretation) => void = () => {};
 		const h = harness(open(), [() => new Promise((r) => { release = r; })]);
-		await h.speak("the one about collisions", VOICE_ANSWER_SETTLE_MS);
+		await h.speak("the one about collisions", VOICE_LONG_SETTLE_MS);
 		h.ear.hear("B, 90 percent", 0);
 		const signal = h.asked[0]!.signal;
 		h.ear.dispose();
@@ -348,7 +611,7 @@ describe("the fix round", () => {
 
 	it("a reading for a question that changed (the route's 409) is dropped silently", async () => {
 		const h = harness(open(), [null]);
-		await h.speak("the one about collisions", VOICE_ANSWER_SETTLE_MS);
+		await h.speak("the one about collisions", VOICE_LONG_SETTLE_MS);
 		assert.equal(h.asked.length, 1);
 		assert.deepEqual(h.said, []);
 		assert.deepEqual(h.applied, []);
@@ -366,7 +629,7 @@ describe("the fix round", () => {
 		assert.deepEqual(h.applied.at(-1), { draft: {}, submit: true });
 		assert.equal(h.teacher, 1);
 		await h.speak("C, 50 percent", VOICE_ANSWER_SETTLE_MS);
-		assert.equal(h.applied.filter((a) => a.submit).length, 1, "still one answer");
+		assert.equal(sends(h), 1, "still one answer");
 	});
 
 	it("an answer the box never can send is left marked for a tap, and the voice says so", async () => {
@@ -375,24 +638,54 @@ describe("the fix round", () => {
 		await h.speak("B, 90 percent", VOICE_ANSWER_SETTLE_MS);
 		await h.advance(VOICE_SUBMIT_RETRY_MS + 1000);
 		assert.deepEqual(h.said, [CONFIDENCE_ON_SCREEN_NOTE]);
-		assert.equal(h.applied.filter((a) => a.submit).length, 0);
+		assert.equal(sends(h), 0);
 		assert.equal(h.teacher, 0);
+	});
+
+	it("an answer the box said it sent but that didn't leave is sent again; after the window, the on-screen note", async () => {
+		const h = harness(open(), [], { stays: true });
+		await h.speak("B, 90 percent", VOICE_ANSWER_SETTLE_MS);
+		assert.equal(sends(h), 1);
+		assert.equal(h.teacher, 0, "not counted until it leaves");
+		await h.advance(VOICE_SUBMIT_CONFIRM_MS + 500);
+		assert.equal(sends(h), 2, "sent again");
+		assert.deepEqual(h.applied.at(-1), { draft: {}, submit: true });
+		await h.advance(VOICE_SUBMIT_RETRY_MS);
+		assert.deepEqual(h.said, [CONFIDENCE_ON_SCREEN_NOTE]);
+		const n = sends(h);
+		await h.advance(VOICE_SUBMIT_RETRY_MS);
+		assert.equal(sends(h), n, "no more tries");
+		// Still listening: "submit" tries again.
+		await h.speak("submit", VOICE_ANSWER_SETTLE_MS);
+		assert.equal(sends(h), n + 1);
+	});
+
+	it("a send that leaves on the second try counts once", async () => {
+		const h = harness(open(), [], { stays: true });
+		await h.speak("B, 90 percent", VOICE_ANSWER_SETTLE_MS);
+		await h.advance(VOICE_SUBMIT_CONFIRM_MS + 500);
+		assert.equal(sends(h), 2);
+		h.setContext({ kind: "none" });
+		await h.advance(VOICE_SUBMIT_RETRY_MS);
+		assert.equal(sends(h), 2);
+		assert.equal(h.teacher, 1);
+		assert.deepEqual(h.said, []);
 	});
 });
 
 describe("the live fix round: the interpreter failing", () => {
-	const fail = (failure: EarReading["failure"]): EarReading => ({ kind: "unclear", failure });
-	it("every failure asks back, with no limit (the owner's decision 17: keep asking)", async () => {
-		const h = harness(open(), [fail("model_failed"), fail("model_failed"), fail("model_failed"), fail("timeout"), fail("empty_reply")]);
-		for (const words of ["the one about collisions", "the collisions one", "collisions, I said", "the second thing", "the collision thing"]) await h.speak(words, VOICE_ANSWER_SETTLE_MS);
-		assert.deepEqual(h.said, [ASK_BACK_NOTE, ASK_BACK_NOTE, ASK_BACK_NOTE, ASK_BACK_NOTE, ASK_BACK_NOTE]);
-		assert.deepEqual(h.applied.filter((a) => a.submit), [], "nothing sent; the box stays usable by tap");
+	it("a failure in answer mode is silent: the words stay in the box, nothing sent, and a clear answer still goes", async () => {
+		const h = harness(open(), [fail("model_failed"), fail("model_failed"), fail("timeout"), fail("empty_reply")]);
+		for (const words of ["the one about collisions", "the collisions one", "the second thing", "the collision thing"]) await h.speak(words, VOICE_LONG_SETTLE_MS);
+		assert.deepEqual(h.said, []);
+		assert.equal(h.box, "the one about collisions the collisions one the second thing the collision thing");
+		assert.equal(sends(h), 0, "nothing sent; the box stays usable by tap");
 		await h.speak("B, 90 percent", VOICE_ANSWER_SETTLE_MS);
 		assert.deepEqual(h.applied.at(-1), { draft: { options: [1], confidence: 90 }, submit: true }, "a clear answer the fixed rules take still goes");
 	});
-	it("the model saying unclear asks back too", async () => {
+	it("the model saying unclear asks which option each time", async () => {
 		const h = harness(open(), [UNCLEAR, UNCLEAR, UNCLEAR]);
-		for (const words of ["mm the one", "the one about it", "that one"]) await h.speak(words, VOICE_ANSWER_SETTLE_MS);
+		for (const words of ["mm the one", "the one about it", "that one"]) await h.speak(words, VOICE_LONG_SETTLE_MS);
 		assert.deepEqual(h.said, [ASK_BACK_NOTE, ASK_BACK_NOTE, ASK_BACK_NOTE]);
 	});
 });
@@ -408,7 +701,7 @@ describe("the live fix round: what the owner met", () => {
 		assert.deepEqual(h.said, [ASK_CONFIDENCE_NOTE]);
 		const k = harness(open(halves), [{ kind: "answer", options: [0], confidence: null, thinking: null }]);
 		k.setVoice(READ);
-		await k.speak("twice as", VOICE_ANSWER_SETTLE_MS);
+		await k.speak("twice as", VOICE_LONG_SETTLE_MS);
 		assert.equal(k.asked.length, 1, "part of one option's words reaches the model, not dropped as an echo");
 	});
 	it("a letter with the option's words, right after the voice read them, is the answer; a letter with another option's words goes to the model", async () => {
@@ -418,7 +711,7 @@ describe("the live fix round: what the owner met", () => {
 		assert.deepEqual(h.applied, [{ draft: { options: [1], confidence: 90 }, submit: true }]);
 		const k = harness(open(halves), [{ kind: "answer", options: [1], confidence: null, thinking: null }]);
 		k.setVoice(READ);
-		await k.speak("B, twice as large", VOICE_ANSWER_SETTLE_MS);
+		await k.speak("B, twice as large", VOICE_LONG_SETTLE_MS);
 		assert.equal(k.asked.length, 1, "not dropped as an echo: the model reads it");
 	});
 	it("the voice reading the options heard back is still an echo", async () => {
@@ -430,30 +723,32 @@ describe("the live fix round: what the owner met", () => {
 	});
 	it("when the model can't read the words, a letter or an option's words the trial took are taken", async () => {
 		const h = harness(open(halves), [{ kind: "unclear", failure: "model_failed" }]);
-		await h.speak("I'll go with B because it halves", VOICE_ANSWER_SETTLE_MS);
+		await h.speak("I'll go with B because it halves", VOICE_LONG_SETTLE_MS);
 		assert.deepEqual(h.applied, [{ draft: { options: [1] }, submit: false }], "marked, and the voice asks how sure");
 		assert.deepEqual(h.said, [ASK_CONFIDENCE_NOTE]);
+		assert.equal(h.box, "I'll go with B because it halves", "the model couldn't say whether a reason came: the words stay");
 		const k = harness(open(halves), [{ kind: "unclear", unread: true }]);
-		await k.speak("B is the answer", VOICE_ANSWER_SETTLE_MS);
+		await k.speak("B is the answer", VOICE_LONG_SETTLE_MS);
 		assert.deepEqual(k.applied, [{ draft: { options: [1] }, submit: false }]);
 		const m = harness(open(halves), [UNCLEAR]);
-		await m.speak("B is the answer", VOICE_ANSWER_SETTLE_MS);
+		await m.speak("B is the answer", VOICE_LONG_SETTLE_MS);
 		assert.deepEqual(m.applied, [], "the model saying it is unclear is believed");
 		assert.deepEqual(m.said, [ASK_BACK_NOTE]);
 	});
-	it("while the model fails, a question about an option is not taken as an answer (round 4): the voice asks back", async () => {
+	it("while the model fails, a question about an option is not taken as an answer (round 4): silence, the words in the box", async () => {
 		for (const words of ["can you repeat option B", "what does B mean", "the voice said B", "tell me about B", "hold on B"]) {
 			const h = harness(open(halves), [{ kind: "unclear", failure: "model_failed" }]);
-			await h.speak(words, VOICE_ANSWER_SETTLE_MS);
+			await h.speak(words, VOICE_LONG_SETTLE_MS);
 			assert.deepEqual(h.applied, [], words);
-			assert.deepEqual(h.said, [ASK_BACK_NOTE], words);
+			assert.deepEqual(h.said, [], words);
+			assert.equal(h.box, words);
 		}
 	});
-	it("no call on the server counts as a failure of the service", async () => {
+	it("no call on the server counts as a failure of the service: silent", async () => {
 		const h = harness(open(halves), [{ kind: "unclear", failure: "no_call" }, { kind: "unclear", failure: "no_call" }]);
-		await h.speak("the one that halves", VOICE_ANSWER_SETTLE_MS);
-		await h.speak("the halving one", VOICE_ANSWER_SETTLE_MS);
-		assert.deepEqual(h.said, [ASK_BACK_NOTE, ASK_BACK_NOTE]);
+		await h.speak("the one that halves", VOICE_LONG_SETTLE_MS);
+		await h.speak("the halving one", VOICE_LONG_SETTLE_MS);
+		assert.deepEqual(h.said, []);
 	});
 });
 
@@ -481,12 +776,32 @@ describe("Phase 3: the \"Don't interrupt\" mode (decision 21)", () => {
 			assert.deepEqual(h.asked, []);
 			assert.deepEqual(h.said, []);
 			assert.deepEqual(h.messages, []);
+			assert.equal(h.box, "", "nothing let go reaches the box");
 		}
 		const c = harness(open(halves), [], { noInterrupt: true });
 		await c.speak("B", VOICE_ANSWER_SETTLE_MS); // asked how sure, the voice quiet
 		c.setVoiceBusy(true);
 		await c.speak("ninety", VOICE_ANSWER_SETTLE_MS);
-		assert.equal(c.applied.filter((a) => a.submit).length, 0, "confidence mode too");
+		assert.equal(sends(c), 0, "a confidence begun while the voice still speaks is let go");
+	});
+	it("mode on: an awaited confidence or \"submit\" begun in the voice's tail is taken; an answer begun there is still let go", async () => {
+		const c = harness(open(halves), [], { noInterrupt: true });
+		await c.speak("B", VOICE_ANSWER_SETTLE_MS);
+		c.setVoiceBusy(true);
+		c.setVoiceTail(true);
+		await c.speak("ninety percent", VOICE_ANSWER_SETTLE_MS);
+		assert.deepEqual(c.applied.at(-1), { draft: { confidence: 90 }, submit: true });
+		const s = harness(open(halves), [], { noInterrupt: true });
+		await s.speak("B", VOICE_ANSWER_SETTLE_MS);
+		s.setVoiceBusy(true);
+		s.setVoiceTail(true);
+		await s.speak("submit", VOICE_ANSWER_SETTLE_MS);
+		assert.deepEqual(s.applied.at(-1), { draft: {}, submit: true });
+		const a = harness(open(halves), [], { noInterrupt: true });
+		a.setVoiceBusy(true);
+		a.setVoiceTail(true);
+		await a.speak("B, 90 percent", VOICE_ANSWER_SETTLE_MS);
+		assert.deepEqual(a.applied, [], "only a confidence or submit");
 	});
 	it("mode on: an answer said after the voice finished is taken", async () => {
 		const h = harness(open(halves), [], { noInterrupt: true });
@@ -517,7 +832,7 @@ describe("Phase 3: the \"Don't interrupt\" mode (decision 21)", () => {
 	it("\"wait\" then silence: the hand-overs resume after 10 seconds, once", async () => {
 		const h = harness(open(halves), [], { noInterrupt: true });
 		h.setVoiceBusy(true);
-		await h.speak("wait", VOICE_ANSWER_SETTLE_MS);
+		await h.speak("wait", VOICE_LONG_SETTLE_MS);
 		assert.deepEqual(h.stopHolds, [true]);
 		await h.advance(VOICE_STOP_HOLD_MS - 1);
 		assert.deepEqual(h.stopHolds, [true]);
@@ -528,7 +843,7 @@ describe("Phase 3: the \"Don't interrupt\" mode (decision 21)", () => {
 	});
 	it("a stop phrase to a quiet voice is just speech: taken out of the words; \"wait\" alone is nothing", async () => {
 		const h = harness(open(halves), [], { noInterrupt: true });
-		await h.speak("wait", VOICE_ANSWER_SETTLE_MS);
+		await h.speak("wait", VOICE_LONG_SETTLE_MS);
 		assert.deepEqual([h.said, h.asked, h.stopHolds], [[], [], []]);
 		await h.speak("wait, B, 90 percent", VOICE_ANSWER_SETTLE_MS);
 		assert.deepEqual(h.applied, [{ draft: { options: [1], confidence: 90 }, submit: true }]);
@@ -536,7 +851,7 @@ describe("Phase 3: the \"Don't interrupt\" mode (decision 21)", () => {
 	it("a stop then an answer: marked and sent, then the lesson goes on", async () => {
 		const h = harness(open(halves), [], { noInterrupt: true });
 		h.setVoiceBusy(true);
-		await h.speak("stop", VOICE_ANSWER_SETTLE_MS);
+		await h.speak("stop", VOICE_LONG_SETTLE_MS);
 		await h.speak("B, 90 percent", VOICE_ANSWER_SETTLE_MS);
 		assert.deepEqual(h.applied, [{ draft: { options: [1], confidence: 90 }, submit: true }]);
 		assert.deepEqual(h.stopHolds, [true, false]);
@@ -544,7 +859,7 @@ describe("Phase 3: the \"Don't interrupt\" mode (decision 21)", () => {
 	it("a question the voice hands over: the hold waits for the delegation's answer", async () => {
 		const h = harness(open(halves), [{ kind: "question" }], { noInterrupt: true });
 		h.setVoiceBusy(true);
-		await h.speak("excuse me, what does resistance mean", VOICE_ANSWER_SETTLE_MS);
+		await h.speak("excuse me, what does resistance mean", VOICE_LONG_SETTLE_MS);
 		assert.deepEqual(h.stopHolds, [true]);
 		h.ear.noteDelegationAnswered();
 		assert.deepEqual(h.stopHolds, [true, false]);
