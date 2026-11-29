@@ -152,10 +152,10 @@ describe("an answer by voice", () => {
 
 	it("multi-select waits the long settle, and sends what was said", async () => {
 		const h = harness(open({ ...quiz, kind: "ask", multi: true }));
-		await h.speak("A and C", VOICE_ANSWER_SETTLE_MS);
+		await h.speak("B and C", VOICE_ANSWER_SETTLE_MS);
 		assert.equal(h.applied.length, 0);
 		await h.advance(VOICE_LONG_SETTLE_MS - VOICE_ANSWER_SETTLE_MS);
-		assert.deepEqual(h.applied, [{ draft: { options: [0, 2] }, submit: true }]);
+		assert.deepEqual(h.applied, [{ draft: { options: [1, 2] }, submit: true }]);
 	});
 
 	it("a written answer goes to the model after the long settle and is sent as the text", async () => {

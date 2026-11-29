@@ -70,7 +70,7 @@ describe("the fixed rules", () => {
 	});
 	it("guess nothing: anything not accounted for goes to the model", () => {
 		for (const text of [
-			"B I think, because the wire is longer", "B because it's longer", "maybe B", "B or C", "B, $90", "B, 90", "what is a wire?",
+			"B I think, because the wire is longer", "B because it's longer", "B so", "yes B", "B or C", "B, $90", "B, 90", "what is a wire?",
 			"is it B?", "B and C", "A, very sure", "the wire", "I don't know, maybe B", "repeat that please", "",
 		]) {
 			assert.equal(recogniseAnswer(text, quiz), null, text);
@@ -81,8 +81,9 @@ describe("the fixed rules", () => {
 		assert.equal(recogniseConfidence("a hundred and ten"), null);
 	});
 	it("multi-select takes several; other kinds take no confidence and no 'I don't know'", () => {
-		assert.deepEqual(recogniseAnswer("A and C", multi), { options: [0, 2], dontKnow: false, confidence: null });
-		assert.deepEqual(recogniseAnswer("A, C, 90 percent", multi), { options: [0, 2], dontKnow: false, confidence: 90 });
+		assert.deepEqual(recogniseAnswer("B and C", multi), { options: [1, 2], dontKnow: false, confidence: null });
+		assert.deepEqual(recogniseAnswer("B, C, 90 percent", multi), { options: [1, 2], dontKnow: false, confidence: 90 });
+		assert.equal(recogniseAnswer("A and C", multi), null, "the letter A is taken only alone or after option/answer/letter");
 		assert.deepEqual(recogniseAnswer("B", ask), { options: [1], dontKnow: false, confidence: null });
 		assert.equal(recogniseAnswer("B, 90 percent", ask), null);
 		assert.equal(recogniseAnswer("I don't know", ask), null);
@@ -142,8 +143,9 @@ describe("the fixed rules, as a table (the verifier's and the review's cases)", 
 		["a hundred percent sure", quiz, null],
 		["a hundred", quiz, null],
 		["A, a hundred percent", quiz, A(100)],
-		["a, a hundred percent", quiz, null],
-		["a", quiz, null],
+		["a, a hundred percent", quiz, A(100)],
+		["a", quiz, A()],
+		["a.", quiz, A()],
 		["A.", quiz, A()],
 		["A", quiz, A()],
 		["eh", quiz, null],
@@ -158,10 +160,11 @@ describe("the fixed rules, as a table (the verifier's and the review's cases)", 
 		["B or C", quiz, null],
 		["B and C", quiz, null],
 		["B and C", multi, { options: [1, 2], dontKnow: false, confidence: null }],
-		["A, C", multi, { options: [0, 2], dontKnow: false, confidence: null }],
+		["A, C", multi, null],
+		["B, C", multi, { options: [1, 2], dontKnow: false, confidence: null }],
 		["a 90 percent", quiz, null],
 		["A 90 percent", quiz, null],
-		["B 90 percent", quiz, null],
+		["B 90 percent", quiz, B(90)],
 		["B, 90 percent", quiz, B(90)],
 		["B with 90 percent", quiz, B(90)],
 		["B and 90 percent", quiz, B(90)],
@@ -171,12 +174,12 @@ describe("the fixed rules, as a table (the verifier's and the review's cases)", 
 		["a bit unsure", quiz, null],
 		["a lot", quiz, null],
 		["I think so", quiz, null],
-		["I'd say a", quiz, A()],
+		["I'd say a", quiz, null],
 		["I'd say a hundred", quiz, null],
 		["option A", quiz, A()],
 		["answer A", quiz, A()],
 		["letter A", quiz, A()],
-		["it's A", quiz, A()],
+		["it's A", quiz, null],
 		["option I", quiz, null],
 		["the second one, 70 percent", quiz, B(70)],
 		["more collisions, 90%", quiz, B(90)],
@@ -186,15 +189,43 @@ describe("the fixed rules, as a table (the verifier's and the review's cases)", 
 		["the zero", v, null],
 		["half", v, null],
 		["half as large", v, B()],
-		["half as large 90 percent", v, null],
+		["half as large 90 percent", v, B(90)],
 		["half as large, 90 percent", v, B(90)],
 		["be", odd, { options: [0], dontKnow: false, confidence: null }],
-		["a", odd, null],
+		["a", odd, A()],
 		["A", odd, A()],
 	];
 	for (const [text, question, expected] of table) {
 		it(JSON.stringify(text), () => assert.deepEqual(recogniseAnswer(text, question), expected));
 	}
+	// The third round (the second verifier's attack table).
+	const D = (confidence: number | null = null) => ({ options: [3], dontKnow: false, confidence });
+	const vm: VoiceQuestion = { ...v, multi: true };
+	const round3: Array<[string, VoiceQuestion, unknown]> = [
+		// 1. "or" is an alternative: to the model, on single- and multi-select.
+		["b or c", v, null], ["b or c", vm, null], ["c or d", vm, null], ["either a or b", vm, null],
+		// 2. "a" and "i" only alone or after option / answer / letter.
+		["its a", v, null], ["it's a", v, null], ["it is a", v, null], ["i say a", v, null], ["go with a", v, null], ["i pick a", v, null],
+		["the answer is a", v, null], ["number a", v, null], ["A", v, A()], ["a.", v, A()], ["option a", v, A()], ["answer a", v, A()],
+		["letter a", v, A()], ["the answer is option a", v, A()], ["a, a hundred percent", v, A(100)], ["option a, 90 percent", v, A(90)],
+		["a hundred percent", v, null], ["a 90 percent", v, null], ["option a 90 percent", v, null], ["option a hundred percent", v, null], ["a and b", vm, null],
+		["it's b", v, B()], ["i'd say c", v, { options: [2], dontKnow: false, confidence: null }], ["go with d", v, D()],
+		// 3. Leftover words go to the model; only the listed fillers and hedges go with a choice.
+		["b so", v, null], ["b right", v, null], ["b yes", v, null], ["yes b", v, null], ["well b", v, null], ["right b", v, null], ["b no", v, null],
+		["um b", v, B()], ["uh, b", v, B()], ["okay b", v, B()], ["b okay", v, B()], ["so b", v, B()], ["b please", v, B()],
+		["maybe b", v, B()], ["b maybe", v, B()], ["b probably", v, B()], ["i think b", v, B()], ["b i think", v, B()], ["i guess b", v, B()],
+		["b 😀", v, null],
+		// 4. A sign before a number.
+		["b, -90 percent", v, null], ["b, +90 percent", v, null],
+		// 5. Added forms.
+		["b 90 percent", v, B(90)], ["d 100%", v, D(100)], ["b ninety percent", v, B(90)], ["b with ninety percent confidence", v, B(90)],
+		["2", v, B()], ["number 2", v, B()], ["option two", v, B()], ["option 2", v, B()], ["the last one", v, D()],
+		["b 90", v, null], ["2, 90 percent", v, null], ["two", v, null], ["5", v, null], ["option five", v, null],
+	];
+	for (const [text, question, expected] of round3) {
+		it(`round 3: ${JSON.stringify(text)}${question.multi ? " (multi)" : ""}`, () => assert.deepEqual(recogniseAnswer(text, question), expected));
+	}
+	it("a sign before a number is no confidence after 'how sure' either", () => assert.equal(recogniseConfidence("-90 percent"), null));
 	it("has at least 40 rows", () => assert.ok(table.length >= 40));
 	it("a bare number after 'how sure' only from the floor up, or with percent", () => {
 		assert.equal(VOICE_BARE_CONFIDENCE_FLOOR, 20);
