@@ -199,6 +199,52 @@ Shown to the owner on the Phase 2 review page and approved with it ("the nine th
 - **Known limits:** an echo of one or two words isn't told from the learner; with no question open it can reach the teacher as a message once the voice is quiet. A message held for more than 10 seconds while the voice talks is dropped without a word. The interpreter adds 2 to 5 seconds to anything the rules don't take. The note to the teacher is a trailing message after a tool result, which Anthropic's and OpenAI's own APIs take; other compatible endpoints were not tried.
 - **Not checked:** the real voice service (for Phase 1 either: its first real call failed on the pause setting), a real model behind the interpreter, real echo on a loudspeaker, a real iPhone.
 
+## After the first real calls: thinking aloud and sending by voice, as built
+
+Commit `0bc4a51`, on the working branch `claude/brave-knuth-kt24vk`. **Not on the server's branch and not tried on the real service.** The owner's decisions are rows 22 to 27 of the table above (they replace rows 10, 12 and 17); the plan and its wording were approved ("Approve, build it"). The detail of how it works now is in `docs/fork/voice.md`, "Hearing the learner".
+
+What was built, in short:
+
+- **The settle rule changed.** An utterance ends after 2 seconds of quiet, or after 1 second when the fixed rules take it whole (a plain answer, a confidence for a marked answer, a whole "submit"). A pause to think is no longer an end.
+- **Thinking aloud goes into the question's box** ("Your thinking", or "Your answer" for a question answered in words), word for word, before any model call, through new calls on the question box's handle (`hasAnswer`, `appendSpoken`, `removeSpoken`). The words come out again when the learner's model reads the utterance as a question for the tutor, words to the voice, "submit" or a bare answer.
+- **The voice stays silent while the learner thinks.** The question note now says so; the app's own prompts for thinking are gone. It speaks only to ask how sure, to ask which option when the learner tried to answer and it can't be told, and for the tutor's answer.
+- **A spoken confidence or "submit" sends an answer.** A confidence said at any time moves the bar and sends, however many tries it takes (the dead end is gone); "submit" (ten phrases, at the end of what is said) sends with the bar where it is. A question answered in words is sent only by "submit" or a tap.
+- **The interpreter sorts thinking and "submit"** (two new kinds, "unclear" narrowed), asks once more after a reply with no text, and no longer refreshes a subscription's model list per utterance. Safety nets for when the model fails: `looseConfidence` (the approved phrase table) and `looseChoice`.
+- **A question for the tutor the voice doesn't hand over** is asked by the page itself (`askTutor`), in the same queue.
+- **A send that didn't leave is sent again:** watched for 3 seconds, retried for 10.
+- **"Don't interrupt" keeps a confidence or "submit" said in the voice's tail** (400 ms without a transcript word, nothing queued, spoken within the last second).
+- **What the service offers, for the record:** no turn-detection, manual-response, listen-only or cancel-speech control; `session.update` changes only delegation and triggers; `session.input_audio.mute` sends the model silence, so the transcript stops too. This is why decision 23 starts with an instruction to the voice.
+
+### Rulings made while building (for the owner to review)
+
+1. Spoken words go into the box after one space (none when the field is empty or ends in whitespace).
+2. An answer tapped by hand can be sent by a spoken confidence (a fixed rule) or by "submit"; the interpreter stays in `answer` mode for it.
+3. Changing the answer while a confidence is awaited does not ask how sure a second time.
+4. When the model fails and a safety net (`looseChoice`, `looseConfidence`) finds something, the words stay in the box.
+5. An `answer` reading with nothing in it counts as unclear; a reading with only a confidence and nothing marked gets the ask-back.
+6. For a question answered in words only a whole "submit" ends the utterance at 1 second; "…, submit" waits the full 2 seconds. On a multi-select question with a confidence awaited, the 1-second look checks only a confidence or "submit".
+7. The voice's tail: no transcript word for 400 ms, nothing queued, and spoken within the last second.
+8. After the 10-second retry window the answer stays marked and the ear keeps listening; "submit" or a confidence starts a new window.
+9. Words spoken while a send is being confirmed (up to 10 seconds) are ignored and don't go into the box.
+10. A delegation that claims words takes them out of the box; the page's own Tutor answer goes out ahead of held pieces.
+11. The interpreter's retry lives in the route; a retry that comes back unclear is logged as a first reply would be, after the "asked again" line; `empty_reply` comes only after two empty replies.
+
+### Known limits
+
+- Transcript deltas don't match the audio exactly, so the tail is approximate.
+- A second send is possible if a slow delivery still shows the question after 3 seconds; the lesson's own runner and its current-question check guard most cases.
+- Each utterance with a question open that the rules don't take is one model call on the learner's tokens, and adds a row to the meter's list of turns.
+- On an API key a reasoning model's 4,000-token cap could leave no text (not changed).
+- The teacher's turn and the Tutor still refresh the ChatGPT model list on every request, and a refresh that changes it cancels ChatGPT requests in flight, the interpreter's included. This is upstream's behaviour and is not changed.
+- Refusals in the lesson's own submission path (the lesson busy, compaction, the runner in use, the question changed, a plugin interceptor, the voice and model menu open) can leave a "sent" answer unsent; that is why a sent answer is watched for 3 seconds.
+- Whether the voice obeys "stay silent" is untried on the real service. The harder fix the owner was told about (the voice's input closed while a question is open, the learner transcribed by Deepgram) is not built.
+
+### Checked, and not
+
+- **Checked by the builders:** `tests/voice-ear.test.ts` 65 pass, `voice-view-ui` 27, `voice-lesson-call` 22, `voice-side` 3, `voice-hear` 180, `voice-interpret-route` 26, `voice-interpret-providers` 11; the other voice test files and `sign-out-storage` passing; typecheck clean; lint 0 errors.
+- **Open:** an independent browser verification is under way.
+- **Not checked:** the real voice service (the voice staying silent, the learner's words landing in the box, "submit" and a spoken confidence sending), a real model behind the interpreter's new kinds and retry, the settle times with real speech, a real iPhone.
+
 ## The two texts, approved by the owner
 
 Approved as written, with the plan. Change a word only with the owner's approval.
