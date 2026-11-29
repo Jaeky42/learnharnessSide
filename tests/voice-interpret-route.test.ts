@@ -1,0 +1,165 @@
+/**
+ * The interpreter (src/server/voice-interpret.ts; voice plan, Phase 2,
+ * decision 13): server mode only, teaching sessions only, the app's header,
+ * the bounds on what the browser sends, the open question read from the
+ * stored record (never from the client), the correct answer and the
+ * explanation never in the prompt or the answer, the model's reply read
+ * strictly, the timeout, a newer utterance superseding an older one, nothing
+ * written to the record, and proxy.ts's held-session rule refusing it. The
+ * model is scripted; the chats are real records in a throwaway data folder.
+ */
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { after, afterEach, beforeEach, describe, it } from "node:test";
+
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "lh-voice-interpret-"));
+process.env.LH_AUTH_FILE = path.join(TMP, "secrets", "auth.json");
+process.env.LH_DATA_DIR = path.join(TMP, "data");
+
+const { stores } = await import("../src/server/stores.ts");
+const { voiceLessonInterpretResponse, VOICE_INTERPRET_TIMEOUT_MS } = await import("../src/server/voice-interpret.ts");
+const { writeCloudPairing } = await import("../src/store/sync/pairing.ts");
+const { proxy } = await import("../proxy.ts");
+const { NextRequest } = await import("next/server");
+type Model = import("../src/server/voice-interpret.ts").InterpretModel;
+
+after(() => fs.rmSync(TMP, { recursive: true, force: true }));
+
+const APP = { "x-learnharness-voice": "1", "content-type": "application/json" };
+const QUIZ_INPUT = {
+	type: "check", nodeId: "n1",
+	question: "Why does a longer wire have more resistance?",
+	options: [{ label: "More collisions", value: "collide" }, { label: "Voltage drops", value: "volt" }],
+	explanation: "Electrons SECRET-EXPLANATION collide with more atoms.",
+	correctAnswer: "collide",
+};
+const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+const withQuestion = [
+	{ id: "m_user", role: "user", content: "Teach me resistance", timestamp: 1 },
+	{ id: "m_teacher", role: "assistant", stopReason: "toolUse", timestamp: 2, api: "x", provider: "x", model: "x", usage, content: [{ type: "text", text: "Resistance grows with length." }, { type: "toolCall", id: "call_q1", name: "quiz", arguments: QUIZ_INPUT }] },
+];
+const idleLesson = [withQuestion[0], { ...withQuestion[1], stopReason: "stop", content: [{ type: "text", text: "Resistance grows with length." }] }];
+
+const teach = stores.chatStore.createChat("Circuits");
+stores.chatStore.saveMessages(teach.id, withQuestion as never);
+const idle = stores.chatStore.createChat("Idle");
+stores.chatStore.saveMessages(idle.id, idleLesson as never);
+const practice = stores.chatStore.createChat("Drill", "practice");
+
+let before: string | undefined;
+beforeEach(() => { before = process.env.LH_SERVER_MODE; process.env.LH_SERVER_MODE = "1"; });
+afterEach(() => { if (before === undefined) delete process.env.LH_SERVER_MODE; else process.env.LH_SERVER_MODE = before; });
+
+const req = (chatId: string, body: unknown, headers: Record<string, string> = APP) =>
+	new Request(`http://localhost/api/chats/${chatId}/voice/interpret`, { method: "POST", headers, body: typeof body === "string" ? body : JSON.stringify(body) });
+
+function scriptedModel(reply: (call: Parameters<Model>[0]) => string | Promise<string>) {
+	const calls: Array<Parameters<Model>[0]> = [];
+	const model: Model = async (call) => { calls.push(call); return reply(call); };
+	return { calls, model };
+}
+
+const read = async (response: Response) => ({ status: response.status, body: (await response.json()) as Record<string, unknown> });
+
+describe("the interpreter route", () => {
+	it("answers with the model's reading, from the question in the stored record", async () => {
+		const { calls, model } = scriptedModel(() => '{"kind":"answer","options":[1],"dontKnow":false,"text":null,"confidence":90,"thinking":"more atoms in the way"}');
+		const fileBefore = fs.readFileSync(path.join(TMP, "data", "chats", `${teach.id}.json`), "utf-8");
+		const { status, body } = await read(await voiceLessonInterpretResponse(req(teach.id, { text: "the second one, ninety percent, because more atoms are in the way", mode: "answer" }), teach.id, { model }));
+		assert.equal(status, 200);
+		assert.deepEqual(body, { interpretation: { kind: "answer", options: [1], confidence: 90, thinking: "more atoms in the way" } });
+		assert.equal(calls.length, 1, "one model call");
+		const prompt = calls[0]!.system + "\n" + calls[0]!.user;
+		assert.match(prompt, /Why does a longer wire have more resistance\?/);
+		assert.match(prompt, /More collisions/);
+		assert.match(prompt, /Voltage drops/);
+		for (const secret of ["collide", "volt", "SECRET-EXPLANATION", "correct"]) assert.ok(!prompt.includes(secret), `never ${secret} in the prompt`);
+		assert.equal(fs.readFileSync(path.join(TMP, "data", "chats", `${teach.id}.json`), "utf-8"), fileBefore, "nothing written to the record");
+	});
+
+	it("never takes the question from the client, and never sends back the answer", async () => {
+		const { calls, model } = scriptedModel(() => '{"kind":"answer","options":[0],"confidence":null,"correctAnswer":"collide","explanation":"x"}');
+		const { body } = await read(await voiceLessonInterpretResponse(req(teach.id, { text: "A", mode: "answer", question: { prompt: "INJECTED", options: ["INJECTED"] } }), teach.id, { model }));
+		assert.ok(!(calls[0]!.user + calls[0]!.system).includes("INJECTED"));
+		assert.ok(!JSON.stringify(body).includes("collide"), "fields beyond the shape never leave");
+		assert.deepEqual(body, { interpretation: { kind: "answer", options: [0], confidence: null, thinking: null } });
+	});
+
+	it("reads the model's reply strictly: anything off is unclear", async () => {
+		for (const reply of ["not json", '{"kind":"answer","options":[7]}', '{"kind":"answer","options":[1],"confidence":80}', '{"kind":"message","text":"hi"}', ""]) {
+			const { model } = scriptedModel(() => reply);
+			assert.deepEqual((await read(await voiceLessonInterpretResponse(req(teach.id, { text: "hm", mode: "answer" }), teach.id, { model }))).body, { interpretation: { kind: "unclear" } }, reply);
+		}
+	});
+
+	it("an idle lesson takes a message; the modes must fit what is open", async () => {
+		const { model } = scriptedModel(() => '{"kind":"message","text":"Can we do an example?"}');
+		assert.deepEqual((await read(await voiceLessonInterpretResponse(req(idle.id, { text: "um can we do an example", mode: "idle" }), idle.id, { model }))).body, { interpretation: { kind: "message", text: "Can we do an example?" } });
+		assert.equal((await voiceLessonInterpretResponse(req(idle.id, { text: "A", mode: "answer" }), idle.id, { model })).status, 409, "no question open");
+		assert.equal((await voiceLessonInterpretResponse(req(teach.id, { text: "go on", mode: "idle" }), teach.id, { model })).status, 409, "a question is open");
+	});
+
+	it("is server mode only, teaching only, the app's own header, bounded", async () => {
+		const { calls, model } = scriptedModel(() => '{"kind":"unclear"}');
+		delete process.env.LH_SERVER_MODE;
+		assert.equal((await voiceLessonInterpretResponse(req(teach.id, { text: "A", mode: "answer" }), teach.id, { model })).status, 404, "not outside server mode");
+		process.env.LH_SERVER_MODE = "1";
+		const notTeaching = await voiceLessonInterpretResponse(req(practice.id, { text: "A", mode: "answer" }), practice.id, { model });
+		assert.equal(notTeaching.status, 409, "not a practice session");
+		assert.equal(((await notTeaching.json()) as { code: string }).code, "not_teaching");
+		assert.equal((await voiceLessonInterpretResponse(req(teach.id, { text: "A", mode: "answer" }, { "content-type": "application/json" }), teach.id, { model })).status, 403, "the app's header");
+		assert.equal((await voiceLessonInterpretResponse(req(teach.id, { text: "x".repeat(2001), mode: "answer" }), teach.id, { model })).status, 400, "at most 2,000 characters");
+		assert.equal((await voiceLessonInterpretResponse(req(teach.id, { text: "  ", mode: "answer" }), teach.id, { model })).status, 400);
+		assert.equal((await voiceLessonInterpretResponse(req(teach.id, { text: "A", mode: "grade" }), teach.id, { model })).status, 400, "a known mode");
+		assert.equal((await voiceLessonInterpretResponse(req(teach.id, "{ not json"), teach.id, { model })).status, 400);
+		assert.equal((await voiceLessonInterpretResponse(req(teach.id, { text: "A", mode: "answer", pad: "y".repeat(300_000) }), teach.id, { model })).status, 413, "the body is bounded");
+		assert.equal(calls.length, 0, "no model call for a refused request");
+	});
+
+	it("times out, and a failed call is no answer", async () => {
+		// The route's own timer doesn't keep the process up (unref); this one does.
+		const keep = setTimeout(() => undefined, 1000);
+		const hang: Model = ({ signal }) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("aborted"))));
+		const timedOut = await voiceLessonInterpretResponse(req(teach.id, { text: "A", mode: "answer" }), teach.id, { model: hang, timeoutMs: 20 });
+		assert.equal(timedOut.status, 504);
+		assert.equal(((await timedOut.json()) as { code: string }).code, "timeout");
+		assert.equal(VOICE_INTERPRET_TIMEOUT_MS, 20_000);
+		const failed = await voiceLessonInterpretResponse(req(teach.id, { text: "A", mode: "answer" }), teach.id, { model: async () => { throw new Error("provider down"); } });
+		assert.equal(failed.status, 502);
+		clearTimeout(keep);
+	});
+
+	it("one call at a time per chat: a newer utterance supersedes the older", async () => {
+		let release: (value: string) => void = () => {};
+		const first = voiceLessonInterpretResponse(req(teach.id, { text: "A", mode: "answer" }), teach.id, {
+			model: ({ signal }) => new Promise((resolve, reject) => { release = resolve; signal.addEventListener("abort", () => reject(new Error("aborted"))); }),
+		});
+		await new Promise((r) => setTimeout(r, 5));
+		const second = await voiceLessonInterpretResponse(req(teach.id, { text: "B", mode: "answer" }), teach.id, { model: async () => '{"kind":"answer","options":[1],"confidence":null}' });
+		release('{"kind":"answer","options":[0],"confidence":null}');
+		const older = await first;
+		assert.equal(older.status, 409);
+		assert.equal(((await older.json()) as { code: string }).code, "superseded");
+		assert.equal(second.status, 200);
+	});
+});
+
+describe("a session another device holds (proxy.ts)", () => {
+	it("refuses the interpreter before the route", async () => {
+		delete process.env.LH_SERVER_MODE;
+		const DEVICE = "dev_aaaaaaaaaaaaaaaa";
+		const SERVER = "https://learn.example.com";
+		writeCloudPairing({ version: 1, deviceId: DEVICE, name: "Office PC", server: SERVER, key: "k".repeat(43), pairedAt: 1 });
+		fs.mkdirSync(path.join(TMP, "data", "sync"), { recursive: true });
+		fs.writeFileSync(path.join(TMP, "data", "sync", "desktop.json"), JSON.stringify({
+			version: 1, server: SERVER, deviceId: DEVICE, startedAt: 1, backup: null, cursor: 5,
+			sessions: { [teach.id]: { mine: false, holder: "cloud", holderName: null, serverVersion: 3, stamp: null, digest: null } },
+		}));
+		const response = proxy(new NextRequest(`http://localhost/api/chats/${teach.id}/voice/interpret`, { method: "POST" }));
+		assert.equal(response.status, 409);
+		assert.equal(((await response.json()) as { code: string }).code, "session_held_elsewhere");
+		assert.notEqual(proxy(new NextRequest(`http://localhost/api/chats/${idle.id}/voice/interpret`, { method: "POST" })).status, 409, "a session held here passes");
+	});
+});

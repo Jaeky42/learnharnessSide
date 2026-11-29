@@ -255,4 +255,17 @@ describe("the pacer", () => {
 		assert.equal(pacer.next(1000 + VOICE_PREPARING_AFTER_MS, { busy: true })?.content, PREPARING_NOTE);
 		assert.equal(pacer.next(100_000, { busy: true }), null, "once");
 	});
+	it("Phase 2: says it too after a spoken answer or message, until the teacher's next step goes", () => {
+		const pacer = new HandoverPacer();
+		pacer.noteTutorWords(1000);
+		assert.equal(pacer.next(1000 + VOICE_PREPARING_AFTER_MS, { busy: true }), null, "not without anything owed");
+		pacer.expectTeacher();
+		assert.equal(pacer.next(1000 + VOICE_PREPARING_AFTER_MS, { busy: true })?.content, PREPARING_NOTE);
+		pacer.noteTutorWords(50_000);
+		pacer.expectTeacher();
+		pacer.push([say("The next step.")]);
+		assert.equal(pacer.next(60_000, { busy: true })?.content, "The next step.");
+		pacer.noteTutorWords(70_000);
+		assert.equal(pacer.next(70_000 + VOICE_PREPARING_AFTER_MS, { busy: true }), null, "the step went: nothing is owed any more");
+	});
 });
