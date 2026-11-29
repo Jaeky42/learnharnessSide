@@ -72,3 +72,11 @@ export const VOICE_CHOICE_GROUP = {
 	voice: "Voice",
 	model: "Model",
 } as const;
+
+/**
+ * Approved by the owner with Phase 3 (decision 21: "Approve, build it");
+ * change a word only with the owner's approval. The "Don't interrupt"
+ * toggle in the voice view's bottom row: its words, tooltip and name for
+ * screen readers.
+ */
+export const VOICE_NO_INTERRUPT_LABEL = "Don't interrupt";
