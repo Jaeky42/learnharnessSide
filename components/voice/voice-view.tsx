@@ -48,6 +48,8 @@ import { VoiceEar, type EarContext, type InterpretRequest } from "./voice-ear";
 import { askSideQuestion, sideAnswerProse, type SideQuestion } from "./voice-side";
 import type { QuestionVoiceHandle } from "@/components/question-dock";
 import { LessonCall, type LessonCallDeps, type LessonCallState } from "./lesson-call";
+import { VoiceChoiceControl } from "./voice-choice";
+import { readVoiceChoice, writeVoiceChoice, type VoiceChoice } from "./voice-choice-store";
 import type { PeerConnectionLike, StreamLike } from "./live-call";
 
 const buttonClass = "rounded-full border border-border px-4 py-2 font-ui text-sm text-foreground transition-colors hover:bg-accent disabled:opacity-40";
@@ -89,6 +91,12 @@ export interface VoiceViewProps {
 	/** The call engine (tests); the browser's own by default. */
 	createCall?: (chatId: string, output: { setMuted: (muted: boolean) => void; play: (stream: unknown) => void }) => LessonCall;
 }
+
+/**
+ * A change of voice or model restarts a live call this long after the last
+ * change (Phase 3): quick changes in a row make one restart, with the last choice.
+ */
+export const VOICE_CHOICE_RESTART_MS = 250;
 
 /** The page waits this long for the interpreter route (the route's own model limit is 20 seconds). */
 export const VOICE_INTERPRET_CLIENT_TIMEOUT_MS = 25_000;
@@ -199,6 +207,15 @@ export function VoiceView(props: VoiceViewProps) {
 		},
 	}), []);
 	const [call] = useState(() => (props.createCall ?? browserCall)(chatId, output));
+	// Phase 3: the voice and GPT-Live version, per device. Read here, when the
+	// view opens, and never by a lesson that doesn't open it.
+	const [choice, setChoice] = useState<VoiceChoice>(readVoiceChoice);
+	const choiceRef = useRef(choice);
+	/** What the running call was started with. */
+	const callChoiceRef = useRef(choice);
+	const restartTimer = useRef<number | null>(null);
+	/** Counts the calls this view has started; work begun for an earlier one must not reach a later one. */
+	const epoch = useRef(0);
 	const state = useSyncExternalStore(call.subscribe, call.getState, call.getState);
 	const visible = usePageVisible(() => call.pageGone());
 	const rootRef = useRef<HTMLDivElement | null>(null);
@@ -241,17 +258,18 @@ export function VoiceView(props: VoiceViewProps) {
 	const delegations = useRef<Promise<void>>(Promise.resolve());
 	useEffect(() => {
 		const closed = new AbortController();
-		const over = () => closed.signal.aborted || call.getState().phase !== "live";
+		const over = (mine: number) => closed.signal.aborted || epoch.current !== mine || call.getState().phase !== "live";
 		ear.resume();
 		call.onLearnerDelta = (delta, now) => ear.hear(delta, now);
 		call.onDelegation = (id) => {
+			const mine = epoch.current;
 			const words = ear.claimForDelegation();
 			delegations.current = delegations.current.then(async () => {
 				const text = await words;
-				if (over()) return;
+				if (over(mine)) return;
 				const segment = live.current.sideSegment?.() ?? null;
 				const answer = text && segment ? await (live.current.askSide ?? askSideQuestion)({ chatId, ...segment, text }, closed.signal) : null;
-				if (over()) return;
+				if (over(mine)) return;
 				const prose = answer ? sideAnswerProse(answer) : "";
 				call.answerDelegation(id, prose ? fitCommentary(delegationAnswer, prose) : [DELEGATION_FAILED_NOTE]);
 			}).catch(() => undefined);
@@ -295,21 +313,59 @@ export function VoiceView(props: VoiceViewProps) {
 		return () => surface.removeAttribute("inert");
 	}, []);
 
-	// Open: everything the lesson already shows counts as handed over; the
-	// call starts. Closing ends it (StrictMode's second run starts afresh).
-	useEffect(() => {
+	// A call starts the way it opens mid-lesson: everything the lesson already
+	// shows counts as handed over, the voice gets the latest step as silent
+	// context, and the call starts with the learner's choice.
+	const begin = useCallback((muted: boolean) => {
 		const driver = new SpeakDriver();
 		driverRef.current = driver;
+		callChoiceRef.current = choiceRef.current;
 		const opening = driver.open(snapshotRef.current);
 		call.setBusy(snapshotRef.current.streaming);
 		call.handOver(opening.outgoing, opening.boardStep);
 		showBoard(opening.boardStep);
-		void call.start();
+		void call.start({ choice: choiceRef.current, muted });
+	}, [call, showBoard]);
+
+	// Open: the call starts. Closing ends it (StrictMode's second run starts afresh).
+	useEffect(() => {
+		begin(false);
 		return () => {
+			if (restartTimer.current !== null) window.clearTimeout(restartTimer.current);
+			restartTimer.current = null;
 			driverRef.current = null;
 			void call.end();
 		};
-	}, [call, showBoard]);
+	}, [call, begin]);
+
+	// Phase 3: GPT-Live can't change voice or model during a call, so a choice
+	// made during one ends it and starts a new one in the same view (the lesson
+	// and the open question stay; the microphone stays off if it was). With no
+	// call live the choice just waits for the next start.
+	const restart = useCallback(() => {
+		restartTimer.current = null;
+		if (!call.active) return;
+		const now = choiceRef.current;
+		const was = callChoiceRef.current;
+		if (now.voice === was.voice && now.model === was.model) return;
+		const muted = call.getState().muted;
+		epoch.current++;
+		ear.dispose();
+		ear.resume();
+		void call.end();
+		begin(muted);
+	}, [call, ear, begin]);
+	const pick = useCallback((patch: Partial<VoiceChoice>) => {
+		const before = choiceRef.current;
+		const next = { ...before, ...patch };
+		if (next.voice === before.voice && next.model === before.model) return;
+		choiceRef.current = next;
+		setChoice(next);
+		writeVoiceChoice(next);
+		if (!call.active) return;
+		if (restartTimer.current !== null) window.clearTimeout(restartTimer.current);
+		restartTimer.current = window.setTimeout(restart, VOICE_CHOICE_RESTART_MS);
+	}, [call, restart]);
 
 	// Each change of the lesson: hand over what is new, then follow the page's visibility.
 	useEffect(() => {
@@ -351,11 +407,12 @@ export function VoiceView(props: VoiceViewProps) {
 				paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 0.5rem)",
 			}}
 		>
-			<div className="flex items-center gap-3 px-4 pb-1.5">
+			<div className="flex items-center gap-2 px-4 pb-1.5">
 				<p role="status" data-testid="voice-status" className={`min-w-0 flex-1 font-ui ${failed || state.phase === "ended" ? "text-sm text-error [overflow-wrap:anywhere]" : "truncate text-xs uppercase tracking-wide text-muted-foreground"}`}>
 					{voiceStatusLine(state)}
 				</p>
-				<button type="button" className={buttonClass} onClick={close} data-testid="voice-back-to-text">{VOICE_BUTTON.backToText}</button>
+				<VoiceChoiceControl choice={choice} onPick={pick} />
+				<button type="button" className={`${buttonClass} shrink-0`} onClick={close} data-testid="voice-back-to-text">{VOICE_BUTTON.backToText}</button>
 			</div>
 			{failed && state.detail && <p className="px-4 pb-2 text-xs text-error [overflow-wrap:anywhere]" data-testid="voice-detail">{state.detail}</p>}
 

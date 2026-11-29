@@ -109,6 +109,7 @@ afterEach(async () => {
 	sideReply = null;
 	cookie = "lh_server=1";
 	peers.length = 0;
+	globalThis.localStorage.clear();
 });
 const settle = (ms = 30) => act(async () => new Promise<void>((r) => setTimeout(r, ms)));
 const byTest = (root: ParentNode, id: string) => root.querySelector(`[data-testid='${id}']`) as HTMLElement | null;
@@ -194,6 +195,23 @@ describe("the talk control", () => {
 		assert.equal(byTest(document.body, "voice-view"), null, "the view isn't there until opened");
 		assert.ok(!server.urls.some((u) => u.includes("/voice/")), "nothing about voice is asked");
 		assert.equal(peers.length, 0);
+	});
+	it("reads nothing about the voice and model choice until the view is opened", async () => {
+		scriptServer();
+		const reads: string[] = [];
+		const storage = globalThis.localStorage as unknown as { getItem: (k: string) => string | null };
+		const real = storage.getItem.bind(storage);
+		storage.getItem = (k: string) => { reads.push(k); return real(k); };
+		try {
+			const host = await mountChat("teach", lesson(false));
+			assert.ok(byTest(host, "voice-talk"));
+			assert.deepEqual(reads.filter((k) => k.startsWith("lh:voice")), [], "the lesson never read the voice choice");
+			await click(byTest(host, "voice-talk"));
+			assert.ok(byTest(document.body, "voice-view"));
+			assert.ok(reads.includes("lh:voice:voice") && reads.includes("lh:voice:model"), "opening the view reads it");
+		} finally {
+			storage.getItem = real;
+		}
 	});
 	it("is not in a practice session", async () => {
 		scriptServer();
