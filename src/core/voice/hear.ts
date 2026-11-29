@@ -114,9 +114,8 @@ const NOUNS = new Set(["option", "answer", "letter", "choice"]);
 const AFTER_ORDINAL = new Set(["one", "option", "answer", "choice"]);
 const ORDINALS: Record<string, number> = { first: 0, second: 1, third: 2, fourth: 3, fifth: 4, sixth: 5, seventh: 6, eighth: 7, "1st": 0, "2nd": 1, "3rd": 2, "4th": 3, "5th": 4, "6th": 5 };
 const COUNTED: Record<string, number> = { one: 0, two: 1, three: 2, four: 3, five: 4, six: 5, seven: 6, eight: 7, "1": 0, "2": 1, "3": 2, "4": 3, "5": 4, "6": 5, "7": 6, "8": 7 };
-const JOINERS = new Set(["and", "or", "plus"]);
 const HEDGES = new Set(["about", "around", "maybe", "like", "roughly", "probably", "at", "least", "im", "i", "am", "say", "id", "would", "be"]);
-const SURE = new Set(["sure", "confident", "certain"]);
+const SURE = new Set(["sure", "confident", "certain", "confidence"]);
 
 const UNITS: Record<string, number> = {
 	zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12,
@@ -191,13 +190,45 @@ const DONT_KNOW = [
 ];
 
 /**
- * One option at `at`: by letter, by position or by its own words. [index,
- * tokens used] or null. A letter is a letter only as a word of its own, and
- * "a" and "i", which are also English words, only with a carrier before them
- * ("option A", "it's A", `carried`) or as a capital "A" that ends the
- * utterance or is followed by a separator ("A", "A.", "A, 90 percent").
+ * The only words an answer may carry beside its choice and its confidence
+ * (anything else sends the utterance to the model): these fillers anywhere,
+ * "so" as the first word only, and a hedge right before or after the choice.
  */
-function choiceAt(lexed: Lexed, at: number, question: VoiceQuestion, carried: boolean): [number, number] | null {
+export const VOICE_ANSWER_FILLERS: readonly string[] = ["um", "umm", "uh", "uhh", "er", "erm", "hmm", "ok", "okay", "please"];
+export const VOICE_ANSWER_LEADING_ONLY: readonly string[] = ["so"];
+export const VOICE_ANSWER_HEDGES: readonly string[] = ["i think", "i guess", "probably", "maybe"];
+const ANSWER_FILLERS = new Set(VOICE_ANSWER_FILLERS);
+const LEADING_ONLY = new Set(VOICE_ANSWER_LEADING_ONLY);
+const ATTACHED = VOICE_ANSWER_HEDGES.map((h) => h.split(" "));
+/** The only words that carry the letters "a" and "i", which are also English words. */
+const STRICT_CARRIERS = new Set(["option", "answer", "letter"]);
+/** Characters an answer by rule may hold; anything else (an emoji, a symbol) goes to the model. */
+const PLAIN = /^[A-Za-z0-9\s.,;:!?%$€£¥'’\-–—]*$/u;
+
+function skipAnswerFillers(tokens: readonly string[], at: number, leading: boolean): number {
+	let i = at;
+	while (i < tokens.length && (ANSWER_FILLERS.has(tokens[i]!) || SEPARATORS.has(tokens[i]!) || (leading && i === 0 && LEADING_ONLY.has(tokens[i]!)))) i++;
+	return i;
+}
+
+function hedgeAt(tokens: readonly string[], at: number): number {
+	for (const hedge of ATTACHED) if (hedge.every((w, k) => tokens[at + k] === w)) return hedge.length;
+	return 0;
+}
+
+type ChoiceKind = "plain" | "strict" | "counted";
+
+/**
+ * One option at `at`: by letter, by position or by its own words. [index,
+ * tokens used, kind] or null. A letter is a letter only as a word of its own.
+ * "a" and "i", which are also English words, only right after "option",
+ * "answer" or "letter", or as the first word of the utterance with nothing
+ * after it but a separator ("strict": no other choice, and a confidence only
+ * after a separator). A number for a position ("2", "number two",
+ * "option 2") only when the question has that many options ("counted": the
+ * utterance must be nothing else).
+ */
+function choiceAt(lexed: Lexed, at: number, question: VoiceQuestion, bare: boolean): [number, number, ChoiceKind] | null {
 	const tokens = lexed.t;
 	const count = question.options.length;
 	// An option's own words, whole.
@@ -205,36 +236,41 @@ function choiceAt(lexed: Lexed, at: number, question: VoiceQuestion, carried: bo
 		const label = words(question.options[index]!.label);
 		// A label of one letter ("a") is matched as a letter, below, never as words.
 		if (label.length === 1 && label[0]!.length === 1) continue;
-		if (label.length && label.every((w, k) => tokens[at + k] === w)) return [index, label.length];
+		if (label.length && label.every((w, k) => tokens[at + k] === w)) return [index, label.length, "plain"];
 	}
 	let i = at;
 	if (tokens[i] === "the") i++;
-	const noun = NOUNS.has(tokens[i] ?? "") || tokens[i] === "number";
+	const nounWord = tokens[i] ?? "";
+	const noun = NOUNS.has(nounWord) || nounWord === "number";
 	if (noun) i++;
 	const t = tokens[i];
 	if (t === undefined) return null;
-	// A letter, as the screen and the voice give it ("option B", or "number" with a count).
+	// A letter, as the screen and the voice give it ("option B").
 	const byLetter = question.options.findIndex((o) => o.letter.toLowerCase() === t);
 	if (byLetter >= 0) {
 		if (t === "a" || t === "i") {
 			const next = tokens[i + 1];
-			const alone = t === "a" && lexed.cap[i] === true && (next === undefined || SEPARATORS.has(next) || JOINERS.has(next) || next === "with");
-			if (!(carried || noun || alone)) return null;
+			const carried = noun && STRICT_CARRIERS.has(nounWord) && tokens[at] !== "the";
+			const alone = bare && i === at && (next === undefined || SEPARATORS.has(next) || next === "and" || next === "with");
+			if (!(carried || alone)) return null;
+			return [byLetter, i + 1 - at, "strict"];
 		}
-		return [byLetter, i + 1 - at];
+		return [byLetter, i + 1 - at, "plain"];
 	}
-	// A position: "the second one", "option two", "the last one".
+	// A position: "the second one", "the last one".
 	if (t in ORDINALS && ORDINALS[t]! < count) {
 		let used = i + 1;
 		if (AFTER_ORDINAL.has(tokens[used] ?? "")) used++;
-		return [ORDINALS[t]!, used - at];
+		return [ORDINALS[t]!, used - at, "plain"];
 	}
 	if (t === "last" && (tokens[i - 1] === "the" || noun)) {
 		let used = i + 1;
 		if (AFTER_ORDINAL.has(tokens[used] ?? "")) used++;
-		return [count - 1, used - at];
+		return [count - 1, used - at, "plain"];
 	}
-	if (noun && t in COUNTED && COUNTED[t]! < count) return [COUNTED[t]!, i + 1 - at];
+	// A count: "number two", "option 2", or a bare digit.
+	const counted = t in COUNTED && (noun || (bare && i === at && /^\d$/.test(t)));
+	if (counted && COUNTED[t]! < count) return [COUNTED[t]!, i + 1 - at, "counted"];
 	return null;
 }
 
@@ -248,64 +284,81 @@ export interface SpokenAnswer {
 
 /**
  * The fixed rules for an answer to the open question: the whole utterance
- * must be a clear case (fillers aside), or the answer is null. Recognised:
- * "B", "option B", "it's B", "the second one", "the last one", an option's
- * own words, "B and D" (multi-select), "I don't know"; each optionally
- * followed by a confidence with "percent" ("B, 90 percent"). A confidence is
- * kept only for a quiz (the only kind with a bar).
+ * must be a clear case, or the answer is null and the model reads it.
+ * Recognised: "B", "option B", "it's B", "the second one", "the last one",
+ * an option's own words, "2" / "number two" alone, "B and D" (multi-select),
+ * "I don't know"; each but the count optionally followed by a confidence with
+ * "percent" ("B, 90 percent", "B 90 percent", "B with 90 percent
+ * confidence"). Only the fillers and hedges listed above may go with it. "or"
+ * anywhere, a question mark, a sign before a number or a character that is
+ * neither a letter, a digit nor punctuation sends it to the model. A
+ * confidence is kept only for a quiz (the only kind with a bar).
  */
 export function recogniseAnswer(text: string, question: VoiceQuestion): SpokenAnswer | null {
 	if (question.options.length === 0) return null;
+	if (!PLAIN.test(text)) return null;
+	// "-90 percent", "+90": not a confidence by rule.
+	if (/[-−+±]\s*\d/u.test(text)) return null;
 	const lexed = lex(text);
 	const tokens = lexed.t;
-	// A question ("d'you mean B?") is never an answer by rule.
-	if (tokens.includes("?")) return null;
-	let i = skipFillers(tokens, 0);
+	// A question ("d'you mean B?") or an alternative ("B or C") is never an answer by rule.
+	if (tokens.includes("?") || tokens.includes("or")) return null;
+	let i = skipAnswerFillers(tokens, 0, true);
 	if (i >= tokens.length) return null;
 	// "I don't know", whole.
 	if (question.kind === "quiz") {
 		for (const phrase of DONT_KNOW) {
-			if (phrase.every((w, k) => tokens[i + k] === w) && skipFillers(tokens, i + phrase.length) >= tokens.length) {
+			if (phrase.every((w, k) => tokens[i + k] === w) && skipAnswerFillers(tokens, i + phrase.length, false) >= tokens.length) {
 				return { options: [], dontKnow: true, confidence: null };
 			}
 		}
 	}
-	const lead = leadAt(tokens, i);
-	i += lead;
-	const carried = lead > 0;
+	const first = i;
+	i += hedgeAt(tokens, i);
+	i += leadAt(tokens, i);
 	const chosen: number[] = [];
+	const kinds: ChoiceKind[] = [];
 	for (;;) {
-		const choice = choiceAt(lexed, i, question, carried);
+		const choice = choiceAt(lexed, i, question, i === 0 && first === 0);
 		if (!choice) break;
 		if (!chosen.includes(choice[0])) chosen.push(choice[0]);
+		kinds.push(choice[2]);
 		i += choice[1];
-		if (JOINERS.has(tokens[i] ?? "") && choiceAt(lexed, i + 1, question, false)) { i++; continue; }
-		if (question.multi && tokens[i] === "," && choiceAt(lexed, i + 1, question, false)) { i++; continue; }
-		if (question.multi && choiceAt(lexed, i, question, false)) continue;
+		if (!question.multi || choice[2] !== "plain") break;
+		if ((tokens[i] === "and" || tokens[i] === "plus" || tokens[i] === ",") && choiceAt(lexed, i + 1, question, false)?.[2] === "plain") { i++; continue; }
+		if (choiceAt(lexed, i, question, false)?.[2] === "plain") continue;
 		break;
 	}
 	if (chosen.length === 0) return null;
 	if (!question.multi && chosen.length > 1) return null;
-	let confidence: number | null = null;
-	// Whatever follows the choice is a confidence, after a separator the
-	// transcript gives (a comma, a full stop, "and", "with"), or nothing.
-	while (i < tokens.length && FILLERS.has(tokens[i]!)) i++;
-	if (i < tokens.length) {
-		if (question.kind !== "quiz") return null;
-		if (!(SEPARATORS.has(tokens[i]!) || tokens[i] === "and" || tokens[i] === "with")) return null;
-		const at = skipFillers(tokens, i + 1);
-		if (at >= tokens.length) return skipFillers(tokens, i) >= tokens.length ? { options: chosen.sort((a, b) => a - b), dontKnow: false, confidence: null } : null;
-		const said = confidenceAt(tokens, at, false);
-		if (!said) return null;
-		confidence = said[0];
-		i = at + said[1];
-	}
-	if (skipFillers(tokens, i) < tokens.length) return null;
-	return { options: chosen.sort((a, b) => a - b), dontKnow: false, confidence };
+	const strict = kinds.includes("strict");
+	const counted = kinds.includes("counted");
+	if ((strict || counted) && kinds.length > 1) return null;
+	const done = (at: number) => skipAnswerFillers(tokens, at, false) >= tokens.length;
+	const answer = (confidence: number | null): SpokenAnswer => ({ options: chosen.sort((a, b) => a - b), dontKnow: false, confidence });
+	// A hedge right after the choice ("B, I think").
+	let j = i;
+	let k = i;
+	while (k < tokens.length && (ANSWER_FILLERS.has(tokens[k]!) || tokens[k] === ",")) k++;
+	if (hedgeAt(tokens, k) > 0) j = k + hedgeAt(tokens, k);
+	if (done(j)) return answer(null);
+	// A position given as a number is the whole utterance.
+	if (counted || question.kind !== "quiz") return null;
+	// What follows is a confidence with "percent": after a separator the
+	// transcript gives (a comma, a full stop, "and", "with"), or straight after
+	// a choice that isn't "a" or "i".
+	let at = j;
+	const separated = SEPARATORS.has(tokens[at] ?? "") || tokens[at] === "and" || tokens[at] === "with";
+	if (separated) at = skipAnswerFillers(tokens, at + 1, false);
+	else if (strict || at !== i) return null;
+	const said = confidenceAt(tokens, at, false);
+	if (!said) return null;
+	return done(at + said[1]) ? answer(said[0]) : null;
 }
 
 /** The fixed rule for a reply to "how sure are you": the whole utterance is a number, "percent" optional from VOICE_BARE_CONFIDENCE_FLOOR up. */
 export function recogniseConfidence(text: string): number | null {
+	if (/[-−+±]\s*\d/u.test(text)) return null;
 	const tokens = lex(text).t;
 	if (tokens.includes("?")) return null;
 	const i = skipFillers(tokens, 0);
