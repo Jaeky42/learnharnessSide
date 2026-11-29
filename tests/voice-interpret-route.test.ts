@@ -12,14 +12,15 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { after, afterEach, beforeEach, describe, it } from "node:test";
+import { after, afterEach, beforeEach, describe, it, type TestContext } from "node:test";
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "lh-voice-interpret-"));
 process.env.LH_AUTH_FILE = path.join(TMP, "secrets", "auth.json");
 process.env.LH_DATA_DIR = path.join(TMP, "data");
 
 const { stores } = await import("../src/server/stores.ts");
-const { interpretBudget, recordInterpretUsage, failureClass, interpretLogLine, InterpretFailure, voiceLessonInterpretResponse, VOICE_INTERPRET_MAX_TOKENS, VOICE_INTERPRET_REASONING_MAX_TOKENS, VOICE_INTERPRET_RETRY_MIN_MS, VOICE_INTERPRET_TIMEOUT_MS } = await import("../src/server/voice-interpret.ts");
+const { interpretBudget, recordInterpretUsage, failureClass, interpretLogLine, InterpretFailure, productionListener, voiceLessonInterpretResponse, VOICE_INTERPRET_MAX_TOKENS, VOICE_INTERPRET_REASONING_MAX_TOKENS, VOICE_INTERPRET_RETRY_MIN_MS, VOICE_INTERPRET_TIMEOUT_MS } = await import("../src/server/voice-interpret.ts");
+const { VOICE_LISTENER_MODEL, VOICE_LISTENER_TIMEOUT_MS } = await import("../src/core/voice/lesson.ts");
 const { INTERPRET_RETRY_NOTE, interpreterPrompt, parseInterpretation, readInterpretation } = await import("../src/core/voice/interpret.ts");
 type VoiceQuestion = import("../src/core/voice/handover.ts").VoiceQuestion;
 const { writeCloudPairing } = await import("../src/store/sync/pairing.ts");
@@ -450,5 +451,215 @@ describe("thinking aloud, asking to submit, and the retry after an empty reply",
 		assert.equal(body.code, "timeout");
 		assert.ok(Date.now() - started < 2900, "the retry used what was left of the one limit");
 		assert.deepEqual(lines, [ASKED_AGAIN, "[LearnHarness] Voice interpret: chatgpt:gpt-6.2-astra; mode answer; timeout after 2.1 s"]);
+	});
+});
+
+describe("the fast listener first, the session's model as the backup (scripted)", () => {
+	const LISTENER = "openai:gpt-6-luna";
+	const ANSWER = '{"kind":"answer","options":[1],"confidence":null}';
+	const BACKUP_ANSWER = '{"kind":"answer","options":[0],"confidence":null}';
+	const FAST = "[LearnHarness] Voice interpret: openai:gpt-6-luna; mode answer; ";
+	const hang = (onStart?: () => void): Model => ({ signal }) => new Promise((_, reject) => { onStart?.(); signal.addEventListener("abort", () => reject(new Error("aborted"))); });
+	const run = async (listener: Model, backup: Model, extra: Record<string, unknown> = {}) => {
+		const lines: string[] = [];
+		const response = await voiceLessonInterpretResponse(req(teach.id, { text: "SECRET-SAID the second", mode: "answer" }), teach.id, { listener: { label: LISTENER, model: listener }, model: backup, liveCall, log: (line) => lines.push(line), modelLabel: () => "chatgpt:gpt-6.2-astra", ...extra });
+		const body = (await response.json()) as Record<string, unknown>;
+		for (const line of lines) assert.ok(!/SECRET|second/.test(line), line);
+		return { response, body, lines };
+	};
+
+	it("the constants are the owner's", () => {
+		assert.equal(VOICE_LISTENER_MODEL, "gpt-6-luna");
+		assert.equal(VOICE_LISTENER_TIMEOUT_MS, 6000);
+	});
+
+	it("answers: one call on the listener, the same prompt, no backup, no log line", async () => {
+		const fast = scriptedModel(() => ANSWER);
+		const backup = scriptedModel(() => BACKUP_ANSWER);
+		const { response, body, lines } = await run(fast.model, backup.model);
+		assert.equal(response.status, 200);
+		assert.deepEqual(body, { interpretation: { kind: "answer", options: [1], confidence: null, thinking: null } });
+		assert.equal(fast.calls.length, 1);
+		assert.equal(backup.calls.length, 0);
+		assert.equal(fast.calls[0]!.retryNote, undefined);
+		const quiz = interpreterPrompt("answer", { kind: "quiz", prompt: "x", multi: false, options: [] }, "x");
+		assert.equal(fast.calls[0]!.system, quiz.system, "the approved system text");
+		assert.match(fast.calls[0]!.user, /^A question is open on the learner's screen\.\nQuestion: Why does a longer wire have more resistance\?/);
+		assert.deepEqual(lines, []);
+	});
+
+	it("an error, a thrown error or a refusal: one line, then the backup's reading, on the backup's own signal", async () => {
+		for (const [error, what] of [
+			[new InterpretFailure("model_failed", '500 {"type":"server_error"}'), "model failed: 500 server_error"],
+			[new InterpretFailure("model_failed", '404 {"error":{"type":"invalid_request_error","code":"model_not_found"}}'), "model failed: 404 invalid_request_error model_not_found"],
+			[Object.assign(new TypeError("fetch failed SECRET-SAID"), { code: "ECONNRESET" }), "model failed: ECONNRESET TypeError"],
+		] as const) {
+			const backup = scriptedModel(() => BACKUP_ANSWER);
+			const { response, body, lines } = await run(async () => { throw error; }, backup.model);
+			assert.equal(response.status, 200, what);
+			assert.deepEqual(body, { interpretation: { kind: "answer", options: [0], confidence: null, thinking: null } });
+			assert.equal(backup.calls.length, 1);
+			assert.equal(backup.calls[0]!.signal.aborted, false);
+			assert.deepEqual(lines, [`${FAST}${what}; asking chatgpt:gpt-6.2-astra`]);
+		}
+	});
+
+	it("its 6 seconds pass (a fake clock): the fast call is aborted, the backup answers", async (t: TestContext) => {
+		t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+		let started: () => void = () => {};
+		const inFast = new Promise<void>((resolve) => { started = resolve; });
+		let fastSignal: AbortSignal | undefined;
+		const fast: Model = (call) => { fastSignal = call.signal; return hang(started)(call); };
+		const backup = scriptedModel(() => BACKUP_ANSWER);
+		const pending = run(fast, backup.model);
+		await inFast;
+		t.mock.timers.tick(5999);
+		await new Promise((r) => setImmediate(r));
+		assert.equal(backup.calls.length, 0, "not before 6 seconds");
+		t.mock.timers.tick(1);
+		const { response, lines } = await pending;
+		assert.equal(response.status, 200);
+		assert.equal(fastSignal!.aborted, true, "the fast call is aborted");
+		assert.equal(backup.calls.length, 1);
+		assert.deepEqual(lines, [`${FAST}timeout after 6 s; asking chatgpt:gpt-6.2-astra`]);
+	});
+
+	it("a listener that ignores its signal can't hold the route past its time", async () => {
+		const keep = setTimeout(() => undefined, 1000);
+		const backup = scriptedModel(() => BACKUP_ANSWER);
+		const { response, lines } = await run(() => new Promise(() => {}), backup.model, { listenerTimeoutMs: 20 });
+		clearTimeout(keep);
+		assert.equal(response.status, 200);
+		assert.deepEqual(lines, [`${FAST}timeout after 0 s; asking chatgpt:gpt-6.2-astra`]);
+	});
+
+	it("empty text: the backup, no retry on the listener; the backup's own retry after an empty reply still works", async () => {
+		const fast = scriptedModel(() => "  ");
+		const replies = ["", BACKUP_ANSWER];
+		const backup = scriptedModel(() => replies.shift()!);
+		const { response, lines } = await run(fast.model, backup.model);
+		assert.equal(response.status, 200);
+		assert.equal(fast.calls.length, 1);
+		assert.equal(backup.calls.length, 2);
+		assert.equal(backup.calls[1]!.retryNote, INTERPRET_RETRY_NOTE);
+		assert.deepEqual(lines, [`${FAST}empty reply; asking chatgpt:gpt-6.2-astra`, "[LearnHarness] Voice interpret: chatgpt:gpt-6.2-astra; mode answer; empty reply, asked again"]);
+	});
+
+	it("text that doesn't fit: the backup; a parsed unclear is the answer, with no backup", async () => {
+		const backup = scriptedModel(() => BACKUP_ANSWER);
+		const garbled = await run(async () => "SECRET-REPLY {B", backup.model);
+		assert.equal(garbled.response.status, 200);
+		assert.equal(backup.calls.length, 1);
+		assert.deepEqual(garbled.lines, [`${FAST}reply not understood (length 15, has "{"); asking chatgpt:gpt-6.2-astra`]);
+		const wrongShape = await run(async () => '{"kind":"message","text":"hi"}', backup.model);
+		assert.equal(backup.calls.length, 2, "a reading of the wrong kind for the mode doesn't fit");
+		assert.match(wrongShape.lines[0]!, /reply not understood .*; asking chatgpt:gpt-6\.2-astra$/);
+		const unclear = await run(async () => '{"kind":"unclear"}', backup.model);
+		assert.deepEqual(unclear.body, { interpretation: { kind: "unclear" }, outcome: "unclear" });
+		assert.equal(backup.calls.length, 2, "no backup");
+		assert.deepEqual(unclear.lines, [`${FAST}unclear`], "logged as an unclear reading is, under the model that gave it");
+	});
+
+	it("no listener: today's behaviour, today's lines", async () => {
+		const backup = scriptedModel(() => '{"kind":"unclear"}');
+		const lines: string[] = [];
+		await voiceLessonInterpretResponse(req(teach.id, { text: "hm", mode: "answer" }), teach.id, { listener: null, model: backup.model, liveCall, log: (line) => lines.push(line), modelLabel: () => "m" });
+		assert.equal(backup.calls.length, 1);
+		assert.deepEqual(lines, ["[LearnHarness] Voice interpret: m; mode answer; unclear"]);
+	});
+
+	it("the listener fails and the backup has no model, or no key: the backup's codes", async () => {
+		for (const [kind, code, what] of [["no_model", "no_model", "no model"], ["no_key", "no_key", "no key"]] as const) {
+			const { response, body, lines } = await run(async () => { throw new InterpretFailure("model_failed", "503"); }, async () => { throw new InterpretFailure(kind); });
+			assert.equal(response.status, 503);
+			assert.equal(body.code, code);
+			assert.deepEqual(lines, [`${FAST}model failed: 503; asking chatgpt:gpt-6.2-astra`, `[LearnHarness] Voice interpret: chatgpt:gpt-6.2-astra; mode answer; ${what}`]);
+		}
+	});
+
+	it("a newer utterance during the fast call, or during the backup, supersedes it: no further call", async () => {
+		for (const phase of ["fast", "backup"] as const) {
+			let started: () => void = () => {};
+			const inPhase = new Promise<void>((resolve) => { started = resolve; });
+			const backupCalls: unknown[] = [];
+			const fast: Model = phase === "fast" ? hang(started) : async () => { throw new Error("down"); };
+			const backup: Model = (call) => { backupCalls.push(call); return phase === "backup" ? hang(started)(call) : Promise.resolve(BACKUP_ANSWER); };
+			const first = run(fast, backup);
+			await inPhase;
+			const second = await voiceLessonInterpretResponse(req(teach.id, { text: "B", mode: "answer" }), teach.id, { listener: null, model: async () => '{"kind":"submit"}', liveCall });
+			const older = await first;
+			assert.equal(older.response.status, 409, phase);
+			assert.equal(older.body.code, "superseded");
+			assert.equal(backupCalls.length, phase === "fast" ? 0 : 1, "no backup call after a supersede");
+			assert.equal(second.status, 200);
+		}
+	});
+
+	it("the page going away during the fast call: gone, no backup", async () => {
+		const page = new AbortController();
+		let started: () => void = () => {};
+		const inFast = new Promise<void>((resolve) => { started = resolve; });
+		const backup = scriptedModel(() => BACKUP_ANSWER);
+		const request = new Request(`http://localhost/api/chats/${teach.id}/voice/interpret`, { method: "POST", headers: APP, body: JSON.stringify({ text: "A", mode: "answer" }), signal: page.signal });
+		const pending = voiceLessonInterpretResponse(request, teach.id, { listener: { label: LISTENER, model: hang(started) }, model: backup.model, liveCall, log: () => {} });
+		await inFast;
+		page.abort();
+		const response = await pending;
+		assert.equal(response.status, 409);
+		assert.equal(((await response.json()) as { code: string }).code, "gone");
+		assert.equal(backup.calls.length, 0);
+	});
+
+	it("the whole of it never passes 20 seconds (a fake clock): the backup gets what is left", async (t: TestContext) => {
+		t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+		let fastStarted: () => void = () => {};
+		const inFast = new Promise<void>((resolve) => { fastStarted = resolve; });
+		let backupStarted: () => void = () => {};
+		const inBackup = new Promise<void>((resolve) => { backupStarted = resolve; });
+		let backupAt = 0;
+		const start = Date.now();
+		const pending = run(hang(fastStarted), (call) => { backupAt = Date.now() - start; return hang(backupStarted)(call); });
+		await inFast;
+		t.mock.timers.tick(6000);
+		await inBackup;
+		assert.equal(backupAt, 6000);
+		t.mock.timers.tick(13_999);
+		await new Promise((r) => setImmediate(r));
+		let settled = false;
+		void pending.then(() => { settled = true; });
+		await new Promise((r) => setImmediate(r));
+		assert.equal(settled, false, "still within the 20 seconds");
+		t.mock.timers.tick(1);
+		const { response, body, lines } = await pending;
+		assert.equal(response.status, 504);
+		assert.equal(body.code, "timeout");
+		assert.equal(Date.now() - start, VOICE_INTERPRET_TIMEOUT_MS);
+		assert.deepEqual(lines, [`${FAST}timeout after 6 s; asking chatgpt:gpt-6.2-astra`, "[LearnHarness] Voice interpret: chatgpt:gpt-6.2-astra; mode answer; timeout after 20 s"]);
+	});
+
+	it("the server's listener: none without a key (or with an empty one), none for a session on that very model; the key never in a line or an answer", async () => {
+		const saved = process.env.OPENAI_API_KEY;
+		const KEY = "sk-MARKER-route-key-abcdef";
+		try {
+			delete process.env.OPENAI_API_KEY;
+			assert.equal(productionListener(teach.id), null);
+			process.env.OPENAI_API_KEY = "";
+			assert.equal(productionListener(teach.id), null);
+			process.env.OPENAI_API_KEY = KEY;
+			const listener = productionListener(teach.id);
+			assert.equal(listener?.label, LISTENER);
+			const own = stores.chatStore.createChat("Luna");
+			stores.chatStore.saveSettings(own.id, { model: { provider: "openai", id: VOICE_LISTENER_MODEL } });
+			assert.equal(productionListener(own.id), null, "one call, not two");
+			// A failing call through the route: no line, no answer, carries the key.
+			const lines: string[] = [];
+			const response = await voiceLessonInterpretResponse(req(teach.id, { text: "A", mode: "answer" }), teach.id, { listener: { label: LISTENER, model: async () => { throw new InterpretFailure("model_failed", `401 Incorrect API key provided: ${KEY}`); } }, model: async () => { throw new Error(`no ${KEY}`); }, liveCall, log: (line) => lines.push(line), modelLabel: () => "m" });
+			const text = await response.text();
+			assert.ok(!text.includes(KEY));
+			for (const line of lines) assert.ok(!line.includes(KEY) && !line.includes("MARKER"), line);
+			assert.equal(lines.length, 2);
+		} finally {
+			if (saved === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = saved;
+		}
 	});
 });

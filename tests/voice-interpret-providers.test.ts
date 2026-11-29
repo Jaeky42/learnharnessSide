@@ -30,7 +30,11 @@ const { refreshChatGPTModels } = await import("../src/agent/chatgpt-bridge.ts");
 const { CLAUDE_CODE_MODELS } = await import("../src/agent/claude-code/provider.ts");
 const { createClaudeCodeStreamFunction } = await import("../src/agent/claude-code/stream.ts");
 type RunClaude = import("../src/agent/claude-code/stream.ts").RunClaude;
-const { interpretOnEngine, InterpretFailure, voiceLessonInterpretResponse, VOICE_INTERPRET_MAX_TOKENS, VOICE_INTERPRET_REASONING_MAX_TOKENS } = await import("../src/server/voice-interpret.ts");
+const { interpretOnEngine, InterpretFailure, productionListener, voiceLessonInterpretResponse, VOICE_INTERPRET_MAX_TOKENS, VOICE_INTERPRET_REASONING_MAX_TOKENS } = await import("../src/server/voice-interpret.ts");
+const { VOICE_LISTENER_MODEL } = await import("../src/core/voice/lesson.ts");
+const { sessionCost: serverSessionCost } = await import("../src/server/pricing.ts");
+const { pendingQuestionOf } = await import("../src/core/native-messages.ts");
+const { voiceQuestionOf } = await import("../src/core/voice/speak.ts");
 const { interpreterPrompt, INTERPRET_RETRY_NOTE } = await import("../src/core/voice/interpret.ts");
 const { chatStore } = await import("../src/store/chats.ts");
 
@@ -39,9 +43,9 @@ const prompt = interpreterPrompt("answer", { kind: "quiz", prompt: "Why?", multi
 const call = (signal = new AbortController().signal) => ({ chatId: "chat_voice_providers", system: prompt.system, user: prompt.user, signal });
 
 // ─── One scripted backend for every HTTP provider ────────────────────────────
-type Shape = "text" | "error" | "empty";
+type Shape = "text" | "error" | "empty" | "notfound" | "throw" | "garbled" | "unclear" | "hang";
 let script: Shape[] = [];
-const bodies: Array<{ url: string; body: Record<string, unknown> }> = [];
+const bodies: Array<{ url: string; body: Record<string, unknown>; auth: string | null }> = [];
 const realFetch = globalThis.fetch;
 const sse = (events: unknown[], named = false) => new Response(events.map((e) => `${named ? `event: ${(e as { type: string }).type}\n` : ""}data: ${JSON.stringify(e)}\n\n`).join("") + (named ? "" : "data: [DONE]\n\n"), { headers: { "content-type": "text/event-stream" } });
 
@@ -98,10 +102,13 @@ before(() => {
 		const request = new Request(input, init);
 		const url = request.url;
 		const body = JSON.parse(await request.text()) as Record<string, unknown>;
-		bodies.push({ url, body });
+		bodies.push({ url, body, auth: request.headers.get("authorization") });
 		const shape = script.shift() ?? "text";
 		if (shape === "error") return Response.json({ error: { message: "Unsupported parameter: something for this model.", type: "invalid_request_error" } }, { status: 400 });
-		if (url.includes("/responses")) return responsesStream(shape === "empty" ? null : REPLY);
+		if (shape === "notfound") return Response.json({ error: { message: "The model `gpt-6-luna` does not exist or you do not have access to it.", type: "invalid_request_error", code: "model_not_found" } }, { status: 404 });
+		if (shape === "throw") throw Object.assign(new TypeError("fetch failed"), { code: "ECONNRESET" });
+		if (shape === "hang") return new Promise<Response>((_, reject) => request.signal.addEventListener("abort", () => reject(new DOMException("The operation was aborted.", "AbortError"))));
+		if (url.includes("/responses")) return responsesStream(shape === "empty" ? null : shape === "garbled" ? "not json" : shape === "unclear" ? '{"kind":"unclear"}' : REPLY);
 		if (url.includes("/chat/completions")) return completionsStream(REPLY);
 		if (url.includes("/messages")) return messagesStream(REPLY);
 		return new Response("no such route", { status: 404 });
@@ -180,7 +187,15 @@ describe("the interpreter's call on each provider kind", () => {
 	});
 });
 
+/** The fast listener needs the server's OpenAI API key; these cases are the session's model alone, as before it. */
+function withoutOpenAIKey() {
+	let kept: string | undefined;
+	before(() => { kept = process.env.OPENAI_API_KEY; delete process.env.OPENAI_API_KEY; });
+	after(() => { process.env.OPENAI_API_KEY = kept; });
+}
+
 describe("through the route, on the session's own model", () => {
+	withoutOpenAIKey();
 	it("a ChatGPT session's reading comes back, with no log line; a provider with no key says so, in one line with no words of the learner's", async () => {
 		process.env.LH_SERVER_MODE = "1";
 		epoch++; revision++;
@@ -228,6 +243,7 @@ describe("through the route, on the session's own model", () => {
 });
 
 describe("the retry after an empty reply, and the catalog, on the real ChatGPT path", () => {
+	withoutOpenAIKey();
 	const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 	const question = { id: "m_q", role: "assistant", stopReason: "toolUse", timestamp: 2, api: "x", provider: "x", model: "x", usage, content: [{ type: "toolCall", id: "call_q1", name: "quiz", arguments: { type: "check", nodeId: "n", question: "SECRET-Q Why?", options: [{ label: "SECRET-A", value: "a" }, { label: "SECRET-B", value: "b" }], correctAnswer: "b", explanation: "e" } }] };
 	const make = () => {
@@ -322,3 +338,152 @@ function fakeClaude(t: TestContext, reply: string): { runClaude: RunClaude; call
 	};
 	return { runClaude, calls };
 }
+
+
+describe("the fast listener, on the real openai stream (the server's API key) before the session's model", () => {
+	const KEY = "sk-MARKER-fast-listener-key-0123456789";
+	let kept: string | undefined;
+	before(() => { kept = process.env.OPENAI_API_KEY; process.env.OPENAI_API_KEY = KEY; process.env.LH_SERVER_MODE = "1"; });
+	after(() => { process.env.OPENAI_API_KEY = kept; });
+	const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+	const question = { id: "m_q", role: "assistant", stopReason: "toolUse", timestamp: 2, api: "x", provider: "x", model: "x", usage, content: [{ type: "toolCall", id: "call_q1", name: "quiz", arguments: { type: "check", nodeId: "n", question: "SECRET-Q Why?", options: [{ label: "SECRET-A", value: "a" }, { label: "SECRET-B", value: "b" }], correctAnswer: "b", explanation: "e" } }] };
+	const make = (model: { provider: string; id: string } = { provider: "chatgpt", id: chatgptModel.id }) => {
+		const chat = chatStore.createChat("Voice listener");
+		chatStore.saveSettings(chat.id, { model });
+		chatStore.saveMessages(chat.id, [{ id: "m_u", role: "user", content: "Teach me", timestamp: 1 }, question] as never);
+		return chat.id;
+	};
+	const ask = async (chatId: string, extra: Record<string, unknown> = {}) => {
+		const lines: string[] = [];
+		const from = bodies.length;
+		ops.length = 0;
+		const response = await voiceLessonInterpretResponse(new Request(`http://localhost/api/chats/${chatId}/voice/interpret`, { method: "POST", headers: { "x-learnharness-voice": "1", "content-type": "application/json" }, body: JSON.stringify({ text: "SECRET-SAID bee", mode: "answer" }) }), chatId, { liveCall: () => true, log: (line) => lines.push(line), ...extra });
+		const text = await response.text();
+		for (const line of lines) assert.ok(!line.includes(KEY) && !/SECRET|bee/.test(line), line);
+		assert.ok(!text.includes(KEY) && !text.includes("MARKER"), "the key never in an answer");
+		return { status: response.status, body: JSON.parse(text) as Record<string, unknown>, lines, sent: bodies.slice(from), ops: [...ops] };
+	};
+	const isFast = (sent: { url: string; body: Record<string, unknown>; auth: string | null }) => sent.url === "https://api.openai.com/v1/responses" && sent.body.model === VOICE_LISTENER_MODEL && sent.auth === `Bearer ${KEY}`;
+	/** The faked ChatGPT bridge's request: the session's model on the sign-in's token. */
+	const isChatGPT = (sent: { body: Record<string, unknown>; auth: string | null }) => sent.body.model === chatgptModel.id && sent.auth === "Bearer dummy-oauth-native";
+	const FAST = "[LearnHarness] Voice interpret: openai:gpt-6-luna; mode answer; ";
+	const steps = (chatId: string) => (chatStore.getChat(chatId)!.turns ?? []).map((turn) => turn.model);
+	before(async () => { epoch++; revision++; await refreshChatGPTModels([chatgptModel]); });
+
+	it("answers first: one call on openai:gpt-6-luna, thinking off, the small cap, the server's key, the prompt word for word; no ChatGPT, no log line, its own priced entry", async () => {
+		const chatId = make();
+		script = ["text"];
+		const { status, body, lines, sent, ops: asked } = await ask(chatId);
+		assert.equal(status, 200);
+		assert.equal((body.interpretation as { kind: string }).kind, "answer");
+		assert.equal(sent.length, 1, "one call, no backup");
+		const [request] = sent;
+		const record = chatStore.getChat(chatId)!;
+		assert.ok(isFast(request!));
+		assert.equal(request!.auth, `Bearer ${KEY}`, "the server's OpenAI API key");
+		assert.deepEqual(request!.body.reasoning, { effort: "none" }, "thinking off, as pi-ai sends it for this model");
+		assert.equal(request!.body.max_output_tokens, VOICE_INTERPRET_MAX_TOKENS);
+		assert.equal(request!.body.tools, undefined);
+		const pending = pendingQuestionOf(record.messages as never)!;
+		const expected = interpreterPrompt("answer", voiceQuestionOf(pending.tool, pending.toolCallId, pending.input), "SECRET-SAID bee");
+		assert.deepEqual(request!.body.input, [
+			{ role: "developer", content: expected.system },
+			{ role: "user", content: [{ type: "input_text", text: expected.user }] },
+		], "the approved system text and user message, word for word");
+		assert.deepEqual(asked, [], "the ChatGPT bridge is never asked: no lease, no dispatch, no catalog refresh");
+		assert.deepEqual(lines, []);
+		assert.deepEqual(steps(chatId), ["openai:gpt-6-luna"]);
+		const priced = serverSessionCost(record);
+		assert.ok(Math.abs(priced.cost - (4 * 0.1 + 2 * 0.5) / 1e6) < 1e-15, `priced as gpt-6-luna: ${priced.cost}`);
+		assert.equal(priced.unpriced, 0);
+	});
+
+	it("an error (400, 404 model_not_found, a thrown network error) falls to the session's model at once, with one line", async () => {
+		for (const [shape, what] of [["error", "model failed: 400 invalid_request_error"], ["notfound", "model failed: 404 invalid_request_error model_not_found"], ["throw", "model failed"]] as const) {
+			const chatId = make();
+			script = [shape, "text"];
+			const { status, body, lines, sent, ops: asked } = await ask(chatId);
+			assert.equal(status, 200, shape);
+			assert.equal((body.interpretation as { kind: string }).kind, "answer");
+			assert.equal(sent.length, 2);
+			assert.ok(isFast(sent[0]!));
+			assert.ok(isChatGPT(sent[1]!), "then the session's ChatGPT model");
+			assert.deepEqual(asked, ["lease"]);
+			assert.deepEqual(lines, [`${FAST}${what}; asking chatgpt:gpt-5`]);
+			assert.deepEqual(steps(chatId), ["chatgpt:gpt-5"], "the failed call reported no tokens; the backup's entry under its own model");
+		}
+	});
+
+	it("its 6 seconds pass: the fast call is aborted and the session's model answers", async () => {
+		const chatId = make();
+		script = ["hang", "text"];
+		const { status, lines, sent } = await ask(chatId, { listenerTimeoutMs: 40 });
+		assert.equal(status, 200);
+		assert.equal(sent.length, 2);
+		assert.deepEqual(lines, [`${FAST}timeout after 0 s; asking chatgpt:gpt-5`]);
+	});
+
+	it("empty text: the session's model, no retry on the fast listener; the session's own retry still works after it", async () => {
+		const chatId = make();
+		script = ["empty", "empty", "text"];
+		const { status, lines, sent } = await ask(chatId);
+		assert.equal(status, 200);
+		assert.equal(sent.filter(isFast).length, 1, "the fast listener asked once");
+		assert.equal(sent.length, 3);
+		assert.deepEqual(lines, [`${FAST}empty reply; asking chatgpt:gpt-5`, "[LearnHarness] Voice interpret: chatgpt:gpt-5; mode answer; empty reply, asked again"]);
+		assert.deepEqual(steps(chatId), ["openai:gpt-6-luna", "chatgpt:gpt-5", "chatgpt:gpt-5"], "every call that reached a model, under its own name");
+	});
+
+	it("unreadable text: the session's model; a parsed unclear: the answer, no backup", async () => {
+		const garbled = make();
+		script = ["garbled", "text"];
+		const first = await ask(garbled);
+		assert.equal(first.sent.length, 2);
+		assert.deepEqual(first.lines, [`${FAST}reply not understood (length 8, no "{"); asking chatgpt:gpt-5`]);
+		const unclear = make();
+		script = ["unclear"];
+		const second = await ask(unclear);
+		assert.deepEqual(second.body, { interpretation: { kind: "unclear" }, outcome: "unclear" });
+		assert.equal(second.sent.length, 1, "no backup for a reading that fits");
+		assert.deepEqual(second.lines, [`${FAST}unclear`]);
+	});
+
+	it("a session whose model is openai:gpt-6-luna: one call, not two", async () => {
+		const chatId = make({ provider: "openai", id: VOICE_LISTENER_MODEL });
+		assert.equal(productionListener(chatId), null);
+		script = ["error"];
+		const { status, sent, lines } = await ask(chatId);
+		assert.equal(status, 502);
+		assert.equal(sent.length, 1);
+		assert.deepEqual(lines, ["[LearnHarness] Voice interpret: openai:gpt-6-luna; mode answer; model failed: 400 invalid_request_error"], "today's line, no asking");
+	});
+
+	it("the fast listener fails and the session's model has no key: no_key, as today", async () => {
+		delete process.env.ANTHROPIC_API_KEY;
+		const chatId = make({ provider: "anthropic", id: "claude-sonnet-4-5" });
+		script = ["error"];
+		const { status, body, lines, sent } = await ask(chatId);
+		process.env.ANTHROPIC_API_KEY = "test-anthropic-key-presence";
+		assert.equal(status, 503);
+		assert.equal(body.code, "no_key");
+		assert.equal(sent.length, 1);
+		assert.deepEqual(lines, [`${FAST}model failed: 400 invalid_request_error; asking anthropic:claude-sonnet-4-5`, "[LearnHarness] Voice interpret: anthropic:claude-sonnet-4-5; mode answer; no key"]);
+	});
+
+	it("no key, or an empty one: no fast listener, the session's model alone", async () => {
+		for (const value of [undefined, "", "   "]) {
+			if (value === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = value;
+			const chatId = make();
+			assert.equal(productionListener(chatId), null);
+			script = ["text"];
+			const { status, sent, lines, ops: asked } = await ask(chatId);
+			assert.equal(status, 200);
+			assert.equal(sent.length, 1);
+			assert.ok(isChatGPT(sent[0]!));
+			assert.deepEqual(asked, ["lease"]);
+			assert.deepEqual(lines, []);
+		}
+		process.env.OPENAI_API_KEY = KEY;
+		assert.equal(productionListener(make())?.label, "openai:gpt-6-luna");
+	});
+});
