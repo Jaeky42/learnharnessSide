@@ -2,7 +2,7 @@
 
 A teaching lesson can be taken as a spoken conversation. A talk control switches the lesson to a full-screen voice view: a board, live captions, the question box, mute and end. The learner's chosen model still writes the lesson; OpenAI's GPT-Live speaks it and listens. "Back to text" returns to the written lesson, which holds everything that happened.
 
-**State:** the first plan (a session kind of its own) was approved and its Phase 0, an iPhone trial page, was built, shipped to the server's branch and tried by the owner ("the voice works"). The owner then moved voice inside the lesson (decision 3b). **This file is the plan for that, written again, and the owner approved it whole** ("Approve all, start Phase 1": the phases, the eleven smaller rules and both texts as written). Phase 1 is on the server's branch (`ab839b9`; not on `side-tutor`), where its first real call failed at once on the pause setting; the fix and Phase 2 are built on the working branch and wait for the owner's word to push. Phase 3 is not built. Change a decision only with the owner's approval.
+**State:** the first plan (a session kind of its own) was approved and its Phase 0, an iPhone trial page, was built, shipped to the server's branch and tried by the owner ("the voice works"). The owner then moved voice inside the lesson (decision 3b). **This file is the plan for that, written again, and the owner approved it whole** ("Approve all, start Phase 1": the phases, the eleven smaller rules and both texts as written). Phase 1 is on the server's branch (`ab839b9`; not on `side-tutor`), where its first real call failed at once on the pause setting; the fix and Phase 2 followed to the server's branch (`0d4d10b`). Neither phase has run against the real service yet. Phase 3 is not built. Change a decision only with the owner's approval.
 
 ## The owner's decisions
 
@@ -152,7 +152,7 @@ Commits `220d630` to `ab839b9`, on the server's branch only (`docs/fork/history/
 
 ## Phase 2, as built
 
-On the working branch `claude/brave-knuth-kt24vk` (from `153802c`, the pause fix, to the commit that records the approval); not yet on the server's branch. **Its wording is approved by the owner** ("Approve both": six new notes to the voice in `src/core/voice/handover.ts`, and the interpreter's prompt in `src/core/voice/interpret.ts`), as are decisions 15 and 16.
+Commits `153802c` (the pause fix) to `0d4d10b`, on the server's branch only (`docs/fork/history/ship-log.md`). **Its wording is approved by the owner** ("Approve both": six new notes to the voice in `src/core/voice/handover.ts`, and the interpreter's prompt in `src/core/voice/interpret.ts`), as are decisions 15 and 16.
 
 - **Hearing** (`src/core/voice/hear.ts`, pure): the learner's words arrive as transcript fragments; an utterance ends after 1 second with no new fragment for a single-choice answer, 2 seconds for a multi-select, a written answer or a message (rule 7).
 - **Not the voice's own echo:** the call keeps what the voice said in the last 15 seconds; an utterance of three words or more whose neighbouring word pairs mostly appear there is dropped, in every mode. With no question open, a message waits until the voice has been quiet for a second and is dropped after 10 seconds.
