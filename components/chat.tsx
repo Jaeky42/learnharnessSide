@@ -2358,6 +2358,7 @@ export function Chat({
 				preparing={submissionRunner.occupied}
 				compactionRunning={compacting}
 				onClose={() => setVoiceOpen(false)}
+				// FORK (voice): Phase 2, a spoken message is sent as typing it would be; a delegation asks about the current step
 				onSendMessage={(text) => { void prepareText(text); }}
 				sideSegment={() => {
 					const segmentId = sideSegmentId(nativeMessages);
