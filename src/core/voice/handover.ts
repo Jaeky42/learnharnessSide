@@ -63,7 +63,7 @@ export interface VoiceQuestion {
 
 /** Ask the open question. */
 export function askQuestion(question: VoiceQuestion): string {
-	const parts = ["Ask the learner this question, then wait. Don't hint at the answer. The learner answers on the screen."];
+	const parts = ["Ask the learner this question, then wait. Don't hint at the answer. The learner answers aloud or on the screen. Don't react to their answer; you will be told the result."];
 	parts.push(`Question: ${question.prompt}`);
 	if (question.details) parts.push(question.details);
 	if (question.options.length > 0) {

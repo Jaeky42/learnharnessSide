@@ -89,7 +89,7 @@ describe("the interpreter route", () => {
 	});
 
 	it("reads the model's reply strictly: anything off is unclear", async () => {
-		for (const reply of ["not json", '{"kind":"answer","options":[7]}', '{"kind":"answer","options":[1],"confidence":80}', '{"kind":"message","text":"hi"}', ""]) {
+		for (const reply of ["not json", '{"kind":"answer","options":[7]}', '{"kind":"answer","options":[1],"dontKnow":true}', '{"kind":"message","text":"hi"}', ""]) {
 			const { model } = scriptedModel(() => reply);
 			assert.deepEqual((await read(await voiceLessonInterpretResponse(req(teach.id, { text: "hm", mode: "answer" }), teach.id, { model, liveCall }))).body, { interpretation: { kind: "unclear" } }, reply);
 		}
