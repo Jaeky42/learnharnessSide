@@ -8,6 +8,8 @@ import { describe, it } from "node:test";
 import {
 	DELEGATION_NOT_YET,
 	VOICE_ALIVE_EVERY_MS,
+	VOICE_ECHO_WINDOW_MS,
+	VOICE_QUIET_MS,
 	VOICE_FAILURE,
 	VOICE_HANDOVER_QUIET_MS,
 	VOICE_PAUSED_END_MS,
@@ -83,6 +85,24 @@ describe("a lesson call", () => {
 		h.tutorSays("How sure are you?");
 		h.advance(VOICE_HANDOVER_QUIET_MS + 300);
 		assert.equal(h.sentOf("session.commentary.append").at(-1)!.content, "next step");
+	});
+
+	it("fix round: keeps the voice's own words of the last 15 seconds, and says when it is speaking or has pieces to say", async () => {
+		const h = voiceCallHarness();
+		await h.goLive();
+		assert.equal(h.call.voiceBusy(), false);
+		h.tutorSays("A: The current speeds up.");
+		h.tutorSays(" B: More collisions.");
+		assert.equal(h.call.recentVoice(), "A: The current speeds up. B: More collisions.");
+		assert.equal(h.call.voiceBusy(), true, "speaking");
+		h.advance(VOICE_QUIET_MS);
+		assert.equal(h.call.voiceBusy(), false, "quiet for a second");
+		h.call.setHeld(true);
+		h.call.handOver([say("queued")]);
+		assert.equal(h.call.voiceBusy(), true, "a piece still to say");
+		h.call.setHeld(false);
+		h.advance(VOICE_ECHO_WINDOW_MS + 1);
+		assert.equal(h.call.recentVoice().includes("More collisions"), false, "older words are forgotten");
 	});
 
 	it("leaving the page silences the voice and holds commentary; coming back restores it", async () => {

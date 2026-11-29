@@ -6,7 +6,7 @@
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { VoiceEar, type EarContext } from "../components/voice/voice-ear.ts";
+import { DELEGATION_WAIT_MS, VOICE_SUBMIT_RETRY_MS, VoiceEar, type EarContext } from "../components/voice/voice-ear.ts";
 import type { QuestionVoiceDraft } from "../components/question-dock.tsx";
 import {
 	ASK_BACK_NOTE,
@@ -26,7 +26,8 @@ const quiz: VoiceQuestion = {
 	options: [{ letter: "A", label: "The current speeds up" }, { letter: "B", label: "More collisions" }, { letter: "C", label: "The voltage drops" }],
 };
 
-function harness(start: EarContext, replies: Array<VoiceInterpretation | (() => Promise<VoiceInterpretation>)> = []) {
+type Reply = VoiceInterpretation | null | ((signal: AbortSignal) => Promise<VoiceInterpretation | null>);
+function harness(start: EarContext, replies: Reply[] = []) {
 	let clock = 0;
 	let timers: Array<{ at: number; run: () => void; id: number }> = [];
 	let next = 1;
@@ -35,7 +36,11 @@ function harness(start: EarContext, replies: Array<VoiceInterpretation | (() => 
 	const applied: Array<{ draft: QuestionVoiceDraft; submit: boolean }> = [];
 	const said: string[] = [];
 	const messages: string[] = [];
-	const asked: Array<{ text: string; mode: InterpretMode }> = [];
+	const asked: Array<{ text: string; mode: InterpretMode; toolCallId?: string; signal: AbortSignal }> = [];
+	let voice = "";
+	let voiceBusy = false;
+	let dockAble = true;
+	const refused: QuestionVoiceDraft[] = [];
 	const held: boolean[] = [];
 	let teacher = 0;
 	const ear = new VoiceEar({
@@ -43,19 +48,26 @@ function harness(start: EarContext, replies: Array<VoiceInterpretation | (() => 
 		setTimeout: (run, ms) => { const id = next++; timers.push({ at: clock + ms, run, id }); return id; },
 		clearTimeout: (id) => { timers = timers.filter((t) => t.id !== id); },
 		context: () => context,
-		interpret: async (text, mode) => {
-			asked.push({ text, mode });
-			const reply = replies.shift() ?? UNCLEAR;
-			return typeof reply === "function" ? reply() : reply;
+		interpret: async (text, mode, request) => {
+			asked.push({ text, mode, signal: request.signal, ...(request.toolCallId ? { toolCallId: request.toolCallId } : {}) });
+			const reply = replies.length ? replies.shift()! : UNCLEAR;
+			return typeof reply === "function" ? reply(request.signal) : reply;
 		},
 		dock: () => (context.kind === "question" ? {
-			apply: (draft, submit) => { applied.push({ draft, submit }); if (draft.confidence !== undefined) bar = draft.confidence; },
+			apply: async (draft, submit) => {
+				if (draft.confidence !== undefined) bar = draft.confidence;
+				if (submit && !dockAble) { refused.push(draft); return false; }
+				applied.push({ draft, submit });
+				return true;
+			},
 			confidence: () => bar,
 		} : null),
 		sendMessage: (text) => messages.push(text),
 		say: (content) => said.push(content),
 		setHeld: (h) => held.push(h),
 		expectTeacher: () => { teacher++; },
+		recentVoice: () => voice,
+		voiceBusy: () => voiceBusy,
 	});
 	const advance = async (ms: number) => {
 		const until = clock + ms;
@@ -65,14 +77,17 @@ function harness(start: EarContext, replies: Array<VoiceInterpretation | (() => 
 			timers = timers.filter((t) => t !== due);
 			clock = due.at;
 			due.run();
-			await new Promise((r) => setImmediate(r));
+			for (let k = 0; k < 4; k++) await new Promise((r) => setImmediate(r));
 		}
 		clock = until;
-		await new Promise((r) => setImmediate(r));
+		for (let k = 0; k < 4; k++) await new Promise((r) => setImmediate(r));
 	};
 	const speak = async (text: string, settle: number) => { ear.hear(text, clock); await advance(settle); };
 	return {
-		ear, applied, said, messages, asked, held, advance, speak,
+		ear, applied, said, messages, asked, held, advance, speak, refused,
+		setVoice: (text: string) => { voice = text; },
+		setVoiceBusy: (busy: boolean) => { voiceBusy = busy; },
+		setDockAble: (able: boolean) => { dockAble = able; },
 		get teacher() { return teacher; },
 		tapBar: (stop: number) => { bar = stop; },
 		setContext: (c: EarContext) => { context = c; },
@@ -147,7 +162,7 @@ describe("an answer by voice", () => {
 		const explain: VoiceQuestion = { kind: "explain", prompt: "Explain resistance.", multi: false, options: [] };
 		const h = harness(open(explain), [{ kind: "answer", options: [], text: "Electrons bump into atoms", confidence: null, thinking: null }]);
 		await h.speak("um so electrons bump into atoms", VOICE_LONG_SETTLE_MS);
-		assert.deepEqual(h.asked, [{ text: "um so electrons bump into atoms", mode: "answer" }]);
+		assert.deepEqual(h.asked.map(({ text, mode }) => ({ text, mode })), [{ text: "um so electrons bump into atoms", mode: "answer" }]);
 		assert.deepEqual(h.applied, [{ draft: { text: "Electrons bump into atoms" }, submit: true }]);
 		assert.deepEqual(h.held, [true, false], "hand-overs held while it was worked out");
 	});
@@ -181,28 +196,174 @@ describe("no question open", () => {
 	it("the learner's words become their message to the teacher", async () => {
 		const h = harness({ kind: "idle" }, [{ kind: "message", text: "Can we do an example?" }]);
 		await h.speak("um can we do an example", VOICE_LONG_SETTLE_MS);
-		assert.deepEqual(h.asked, [{ text: "um can we do an example", mode: "idle" }]);
+		assert.deepEqual(h.asked.map(({ text, mode }) => ({ text, mode })), [{ text: "um can we do an example", mode: "idle" }]);
 		assert.deepEqual(h.messages, ["Can we do an example?"]);
 		assert.equal(h.teacher, 1);
 	});
 	it("nothing while the teacher writes, and nothing the delegation took", async () => {
 		const h = harness({ kind: "none" }, [{ kind: "message", text: "x" }]);
 		await h.speak("hello", VOICE_LONG_SETTLE_MS);
-		assert.deepEqual(h.asked, []);
+		assert.deepEqual(h.asked.map(({ text, mode }) => ({ text, mode })), []);
 		h.setContext({ kind: "idle" });
 		h.ear.hear("why is that", 0);
-		assert.equal(h.ear.claimForDelegation(), "why is that", "a delegation takes the words at once");
+		assert.equal(await h.ear.claimForDelegation(), "why is that", "a delegation takes the words at once");
 		await h.advance(VOICE_LONG_SETTLE_MS);
 		assert.deepEqual(h.messages, []);
-		assert.equal(h.ear.claimForDelegation(), null, "taken once");
+		const again = h.ear.claimForDelegation();
+		await h.advance(DELEGATION_WAIT_MS);
+		assert.equal(await again, null, "taken once; nothing came after it");
 	});
 	it("a delegation that comes after the words were read takes the last utterance, once", async () => {
 		let release: (v: VoiceInterpretation) => void = () => {};
 		const h = harness({ kind: "idle" }, [() => new Promise<VoiceInterpretation>((r) => { release = r; })]);
 		await h.speak("what is a volt", VOICE_LONG_SETTLE_MS);
-		assert.equal(h.ear.claimForDelegation(), "what is a volt");
+		assert.equal(await h.ear.claimForDelegation(), "what is a volt");
 		release({ kind: "message", text: "What is a volt?" });
 		await h.advance(0);
 		assert.deepEqual(h.messages, [], "not sent as a message too");
+	});
+});
+
+describe("the fix round", () => {
+	const OPTIONS_READ = "Why does a longer wire have more resistance? A: The current speeds up. B: More collisions. C: The voltage drops.";
+
+	it("the voice reading the options, heard back, is not an answer (nothing reaches the rules or the model)", async () => {
+		const h = harness(open());
+		h.setVoice(OPTIONS_READ);
+		await h.speak("B more collisions C the voltage drops", VOICE_LONG_SETTLE_MS);
+		await h.speak("A: the current speeds up.", VOICE_LONG_SETTLE_MS);
+		assert.deepEqual(h.applied, []);
+		assert.deepEqual(h.asked, []);
+		assert.deepEqual(h.said, []);
+	});
+
+	it("a lone letter said right after the voice read the options is still taken", async () => {
+		const h = harness(open());
+		h.setVoice(OPTIONS_READ);
+		await h.speak("B.", VOICE_ANSWER_SETTLE_MS);
+		assert.deepEqual(h.applied, [{ draft: { options: [1] }, submit: false }], "marked; the voice asks how sure");
+	});
+
+	it("a learner using words of the question in a sentence of their own is still taken", async () => {
+		const h = harness(open(), [{ kind: "answer", options: [1], confidence: null, thinking: "the wire is longer" }]);
+		h.setVoice(OPTIONS_READ);
+		await h.speak("B because the wire is longer and so has more resistance", VOICE_ANSWER_SETTLE_MS);
+		assert.equal(h.asked.length, 1, "read by the model, not dropped as an echo");
+		assert.deepEqual(h.applied.at(-1), { draft: { options: [1], thinking: "the wire is longer" }, submit: false });
+	});
+
+	it("an echoed step is not a message; a message waits while the voice speaks, and goes when it is quiet", async () => {
+		const step = "Exactly: more length means more collisions. The same holds for the area.";
+		const h = harness({ kind: "idle" }, [{ kind: "message", text: "Can we do an example?" }]);
+		h.setVoice(step);
+		await h.speak("more length means more collisions the same holds", VOICE_LONG_SETTLE_MS);
+		assert.deepEqual(h.asked, [], "an echo never reaches the model");
+		h.setVoiceBusy(true);
+		await h.speak("can we do an example", VOICE_LONG_SETTLE_MS);
+		await h.advance(2000);
+		assert.deepEqual(h.messages, [], "held while the voice speaks");
+		h.setVoiceBusy(false);
+		await h.advance(300);
+		assert.deepEqual(h.messages, ["Can we do an example?"]);
+	});
+
+	it("a message held past the limit is dropped", async () => {
+		const h = harness({ kind: "idle" }, [{ kind: "message", text: "Go on" }]);
+		h.setVoiceBusy(true);
+		await h.speak("go on", VOICE_LONG_SETTLE_MS);
+		await h.advance(10_500);
+		h.setVoiceBusy(false);
+		await h.advance(1000);
+		assert.deepEqual(h.messages, []);
+	});
+
+	it("an utterance sent as a message or an answer can't become a delegation's question", async () => {
+		const h = harness({ kind: "idle" }, [{ kind: "message", text: "Why is the sky blue?" }]);
+		await h.speak("why is the sky blue", VOICE_LONG_SETTLE_MS);
+		assert.deepEqual(h.messages, ["Why is the sky blue?"]);
+		const claim = h.ear.claimForDelegation();
+		await h.advance(DELEGATION_WAIT_MS);
+		assert.equal(await claim, null);
+		const q = harness(open());
+		await q.speak("B, 90 percent", VOICE_ANSWER_SETTLE_MS);
+		const claim2 = q.ear.claimForDelegation();
+		await q.advance(DELEGATION_WAIT_MS);
+		assert.equal(await claim2, null, "the answer's words aren't asked again (the verifier's defect 3)");
+	});
+
+	it("a delegation before its words waits for the next utterance, and that one isn't sent to the teacher", async () => {
+		const h = harness({ kind: "idle" }, [{ kind: "message", text: "What is resistivity?" }]);
+		const claim = h.ear.claimForDelegation();
+		await h.advance(500);
+		h.ear.hear("what is resistivity", 0);
+		await h.advance(VOICE_LONG_SETTLE_MS);
+		assert.equal(await claim, "what is resistivity");
+		await h.advance(3000);
+		assert.deepEqual(h.asked, [], "not read as a message");
+		assert.deepEqual(h.messages, []);
+	});
+
+	it("a newer utterance joins the words still being read for a message, and aborts that request; a choice supersedes", async () => {
+		let first: AbortSignal | null = null;
+		const h = harness({ kind: "idle" }, [(signal) => { first = signal; return new Promise(() => {}); }, { kind: "message", text: "Can we do an example with numbers?" }]);
+		await h.speak("can we do an example", VOICE_LONG_SETTLE_MS);
+		await h.speak("with numbers", VOICE_LONG_SETTLE_MS);
+		assert.equal(first!.aborted, true, "the older request is aborted");
+		assert.deepEqual(h.asked.map((a) => a.text), ["can we do an example", "can we do an example with numbers"]);
+		assert.deepEqual(h.messages, ["Can we do an example with numbers?"]);
+		let older: AbortSignal | null = null;
+		const q = harness(open(), [(signal) => { older = signal; return new Promise(() => {}); }, { kind: "answer", options: [2], confidence: 50, thinking: null }]);
+		await q.speak("the one about it getting warmer", VOICE_ANSWER_SETTLE_MS);
+		await q.speak("no wait, the voltage one, half sure", VOICE_ANSWER_SETTLE_MS);
+		assert.equal(older!.aborted, true);
+		assert.equal(q.asked[1]!.text, "no wait, the voltage one, half sure", "a choice is not joined");
+		assert.equal(q.asked[1]!.toolCallId, "call_q1", "the request names its question");
+	});
+
+	it("after the call ended nothing in flight or scheduled acts", async () => {
+		let release: (v: VoiceInterpretation) => void = () => {};
+		const h = harness(open(), [() => new Promise((r) => { release = r; })]);
+		await h.speak("the one about collisions", VOICE_ANSWER_SETTLE_MS);
+		h.ear.hear("B, 90 percent", 0);
+		const signal = h.asked[0]!.signal;
+		h.ear.dispose();
+		assert.equal(signal.aborted, true, "the request is aborted");
+		release({ kind: "answer", options: [1], confidence: 90, thinking: null });
+		await h.advance(VOICE_LONG_SETTLE_MS);
+		assert.deepEqual(h.applied, []);
+		assert.deepEqual(h.said, []);
+	});
+
+	it("a reading for a question that changed (the route's 409) is dropped silently", async () => {
+		const h = harness(open(), [null]);
+		await h.speak("the one about collisions", VOICE_ANSWER_SETTLE_MS);
+		assert.equal(h.asked.length, 1);
+		assert.deepEqual(h.said, []);
+		assert.deepEqual(h.applied, []);
+	});
+
+	it("an answer the box can't send now is tried again, and sent once it can", async () => {
+		const h = harness(open());
+		h.setDockAble(false);
+		await h.speak("B, 90 percent", VOICE_ANSWER_SETTLE_MS);
+		assert.equal(h.refused.length, 1);
+		assert.equal(h.teacher, 0, "not counted as sent");
+		await h.advance(1200);
+		h.setDockAble(true);
+		await h.advance(600);
+		assert.deepEqual(h.applied.at(-1), { draft: {}, submit: true });
+		assert.equal(h.teacher, 1);
+		await h.speak("C, 50 percent", VOICE_ANSWER_SETTLE_MS);
+		assert.equal(h.applied.filter((a) => a.submit).length, 1, "still one answer");
+	});
+
+	it("an answer the box never can send is left marked for a tap, and the voice says so", async () => {
+		const h = harness(open());
+		h.setDockAble(false);
+		await h.speak("B, 90 percent", VOICE_ANSWER_SETTLE_MS);
+		await h.advance(VOICE_SUBMIT_RETRY_MS + 1000);
+		assert.deepEqual(h.said, [CONFIDENCE_ON_SCREEN_NOTE]);
+		assert.equal(h.applied.filter((a) => a.submit).length, 0);
+		assert.equal(h.teacher, 0);
 	});
 });

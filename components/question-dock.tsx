@@ -240,8 +240,10 @@ export interface QuestionVoiceDraft {
 	thinking?: string;
 }
 export interface QuestionVoiceHandle {
-	/** Mark the draft in the form; with submit, submit it after the form has rendered it. */
-	apply(draft: QuestionVoiceDraft, submit: boolean): void;
+	/** Mark the draft in the form; with submit, submit it after the form has rendered it.
+	 *  Resolves false when the form couldn't send it then (compaction, a
+	 *  submission under way, nothing to send), true otherwise. */
+	apply(draft: QuestionVoiceDraft, submit: boolean): Promise<boolean>;
 	/** The confidence on the bar now (a stop). */
 	confidence(): number;
 }
@@ -618,19 +620,23 @@ function QuestionDockForm({
 	// FORK (voice): an answer heard by voice is marked here, where the learner
 	// sees it, and sent through this form's own submit (the builder and the
 	// grading a tap uses). The submit waits for the render that shows it.
-	const voiceSubmitRef = useRef(false);
+	const voiceSubmitRef = useRef<((sent: boolean) => void) | null>(null);
 	const submitLatest = useRef(submit);
 	submitLatest.current = submit;
 	const [voiceRevision, setVoiceRevision] = useState(0);
 	useEffect(() => {
-		if (!voiceSubmitRef.current) return;
-		voiceSubmitRef.current = false;
-		submitLatest.current();
-	}, [voiceRevision]);
+		const settle = voiceSubmitRef.current;
+		if (!settle) return;
+		voiceSubmitRef.current = null;
+		// The same checks the form's own submit makes; refused, the voice is told.
+		const able = canSubmit && !compactionRunning && !preparing;
+		if (able) submitLatest.current();
+		settle(able);
+	}, [voiceRevision]); // this render's values, on the render the draft made
 	useLayoutEffect(() => {
 		if (!voice) return;
 		const handle: QuestionVoiceHandle = {
-			apply(draft, submitAfter) {
+			apply(draft, submitAfter): Promise<boolean> {
 				if (draft.dontKnow) setSel({ selected: new Set(), otherSelected: false, dontKnow: true });
 				else if (draft.other !== undefined) {
 					setOther(draft.other);
@@ -639,13 +645,20 @@ function QuestionDockForm({
 				if (draft.text !== undefined) { answerTextRef.current = draft.text; setText(draft.text); }
 				if (draft.thinking !== undefined) { thinkingTextRef.current = draft.thinking; setThinking(draft.thinking); }
 				if (draft.confidence !== undefined && CONFIDENCE_STOPS.includes(draft.confidence)) setConfIdx(CONFIDENCE_STOPS.indexOf(draft.confidence));
-				if (submitAfter) voiceSubmitRef.current = true;
 				setVoiceRevision((n) => n + 1);
+				if (!submitAfter) return Promise.resolve(true);
+				voiceSubmitRef.current?.(false);
+				return new Promise<boolean>((resolve) => { voiceSubmitRef.current = resolve; });
 			},
 			confidence: () => CONFIDENCE_STOPS[formValues.current.confIdx] ?? CONFIDENCE_STOPS[DEFAULT_CONFIDENCE_INDEX]!,
 		};
 		voice.current = handle;
-		return () => { if (voice.current === handle) voice.current = null; };
+		return () => {
+			if (voice.current === handle) voice.current = null;
+			// The form went (the question was answered or replaced): a send still waiting didn't happen.
+			voiceSubmitRef.current?.(false);
+			voiceSubmitRef.current = null;
+		};
 	}, [voice, selectMode]);
 
 	// Selecting Other never clears the thinking field — two channels, the

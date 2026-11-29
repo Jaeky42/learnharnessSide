@@ -44,7 +44,7 @@ import { fetchHere } from "@/components/cloud/session-move";
 import { useSessionHeld } from "@/components/cloud/cloud-state";
 import { useInteractionLayer } from "@/components/interaction-layers";
 import { VoiceBoard } from "./voice-board";
-import { VoiceEar, type EarContext } from "./voice-ear";
+import { VoiceEar, type EarContext, type InterpretRequest } from "./voice-ear";
 import { askSideQuestion, sideAnswerProse, type SideQuestion } from "./voice-side";
 import type { QuestionVoiceHandle } from "@/components/question-dock";
 import { LessonCall, type LessonCallDeps, type LessonCallState } from "./lesson-call";
@@ -84,21 +84,33 @@ export interface VoiceViewProps {
 	/** Phase 2: the lesson step a side question is about, and its side conversation if it has one. */
 	sideSegment?: () => { segmentId: string; threadId?: string } | null;
 	/** Phase 2: the interpreter route and the side-question route (tests); the browser's own by default. */
-	interpret?: (text: string, mode: InterpretMode) => Promise<VoiceInterpretation>;
-	askSide?: (question: SideQuestion) => Promise<string | null>;
+	interpret?: (text: string, mode: InterpretMode, request: InterpretRequest) => Promise<VoiceInterpretation | null>;
+	askSide?: (question: SideQuestion, signal: AbortSignal) => Promise<string | null>;
 	/** The call engine (tests); the browser's own by default. */
 	createCall?: (chatId: string, output: { setMuted: (muted: boolean) => void; play: (stream: unknown) => void }) => LessonCall;
 }
 
-/** The interpreter route; any failure reads as unclear (the voice asks back). */
+/** The page waits this long for the interpreter route (the route's own model limit is 20 seconds). */
+export const VOICE_INTERPRET_CLIENT_TIMEOUT_MS = 25_000;
+
+/**
+ * The interpreter route. A 409 (the question changed, the call isn't live, a
+ * newer utterance) is dropped silently (null); any other failure, the time
+ * limit included, reads as unclear, so the voice asks back.
+ */
 function browserInterpret(chatId: string) {
-	return async (text: string, mode: InterpretMode): Promise<VoiceInterpretation> => {
+	return async (text: string, mode: InterpretMode, request: InterpretRequest): Promise<VoiceInterpretation | null> => {
+		const controller = new AbortController();
+		const stop = () => controller.abort();
+		request.signal.addEventListener("abort", stop, { once: true });
+		const timer = window.setTimeout(stop, VOICE_INTERPRET_CLIENT_TIMEOUT_MS);
 		try {
 			const response = await fetch(`/api/chats/${encodeURIComponent(chatId)}/voice/interpret`, {
-				method: "POST", credentials: "same-origin", cache: "no-store",
+				method: "POST", credentials: "same-origin", cache: "no-store", signal: controller.signal,
 				headers: { "content-type": "application/json", "x-learnharness-voice": "1" },
-				body: JSON.stringify({ text, mode }),
+				body: JSON.stringify({ text, mode, ...(request.toolCallId ? { toolCallId: request.toolCallId } : {}) }),
 			});
+			if (response.status === 409) return null;
 			if (!response.ok) return UNCLEAR;
 			const body = (await response.json()) as { interpretation?: { kind?: unknown } };
 			// The server read the model's reply strictly; here only its kind is checked.
@@ -106,6 +118,9 @@ function browserInterpret(chatId: string) {
 			return kind === "answer" || kind === "question" || kind === "message" || kind === "to-voice" ? (body.interpretation as VoiceInterpretation) : UNCLEAR;
 		} catch {
 			return UNCLEAR;
+		} finally {
+			window.clearTimeout(timer);
+			request.signal.removeEventListener("abort", stop);
 		}
 	};
 }
@@ -201,6 +216,8 @@ export function VoiceView(props: VoiceViewProps) {
 		setTimeout: (run, ms) => window.setTimeout(run, ms),
 		clearTimeout: (handle) => window.clearTimeout(handle as number),
 		context: (): EarContext => {
+			// Nothing is read for the lesson unless the call is live.
+			if (call.getState().phase !== "live") return { kind: "none" };
 			const { pending: open, pluginQuestionOpen: plugin, busy: writing } = live.current;
 			if (plugin) return { kind: "none" };
 			if (open) {
@@ -209,29 +226,43 @@ export function VoiceView(props: VoiceViewProps) {
 			}
 			return writing ? { kind: "none" } : { kind: "idle" };
 		},
-		interpret: (text, mode) => (live.current.interpret ?? browserInterpret(chatId))(text, mode),
+		interpret: (text, mode, request) => (live.current.interpret ?? browserInterpret(chatId))(text, mode, request),
 		dock: () => dockRef.current,
 		sendMessage: (text) => live.current.onSendMessage?.(text),
 		say: (content) => call.say(content),
 		setHeld: (held) => call.setHeld(held),
 		expectTeacher: () => call.expectTeacher(),
+		recentVoice: () => call.recentVoice(),
+		voiceBusy: () => call.voiceBusy(),
 	}));
 	// Phase 2: a delegation is put to the side-question route, one at a time, in order.
+	// The chain stops when the view closes or the call ends: no side question
+	// (and no move of the session to this device) after that.
 	const delegations = useRef<Promise<void>>(Promise.resolve());
 	useEffect(() => {
+		const closed = new AbortController();
+		const over = () => closed.signal.aborted || call.getState().phase !== "live";
 		ear.resume();
 		call.onLearnerDelta = (delta, now) => ear.hear(delta, now);
 		call.onDelegation = (id) => {
-			const text = ear.claimForDelegation();
+			const words = ear.claimForDelegation();
 			delegations.current = delegations.current.then(async () => {
+				const text = await words;
+				if (over()) return;
 				const segment = live.current.sideSegment?.() ?? null;
-				const answer = text && segment ? await (live.current.askSide ?? askSideQuestion)({ chatId, ...segment, text }) : null;
+				const answer = text && segment ? await (live.current.askSide ?? askSideQuestion)({ chatId, ...segment, text }, closed.signal) : null;
+				if (over()) return;
 				const prose = answer ? sideAnswerProse(answer) : "";
 				call.answerDelegation(id, prose ? fitCommentary(delegationAnswer, prose) : [DELEGATION_FAILED_NOTE]);
 			}).catch(() => undefined);
 		};
-		return () => { call.onLearnerDelta = null; call.onDelegation = null; ear.dispose(); };
+		return () => { closed.abort(); call.onLearnerDelta = null; call.onDelegation = null; ear.dispose(); };
 	}, [call, ear, chatId]);
+	// The call ended, for any reason (End, a failure, the session moved, the
+	// pause limit, the page gone): nothing in flight or scheduled may act.
+	useEffect(() => {
+		if (state.phase === "ended" || state.phase === "failed") ear.dispose();
+	}, [state.phase, ear]);
 	// The session went to another device: the call ends now, not at the next keep-alive.
 	// Held when the view opened is the move that starting the call makes, so only
 	// a change to held, after it had been here, counts.

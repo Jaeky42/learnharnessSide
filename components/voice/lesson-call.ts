@@ -31,8 +31,10 @@ import {
 	DELEGATION_NOT_YET,
 	HandoverPacer,
 	VOICE_ALIVE_EVERY_MS,
+	VOICE_ECHO_WINDOW_MS,
 	VOICE_FAILURE,
 	VOICE_PAUSED_END_MS,
+	VOICE_QUIET_MS,
 	VOICE_SERVER_MAX_MS,
 	WAKE_NOTE,
 	type VoiceOutgoing,
@@ -111,6 +113,9 @@ export class LessonCall {
 	onLearnerDelta: ((delta: string, now: number) => void) | null = null;
 	/** Phase 2: a delegation is answered by the page (a side question); without it, Phase 1's sentence. */
 	onDelegation: ((id: string) => void) | null = null;
+	/** Phase 2: the voice's own words of the last VOICE_ECHO_WINDOW_MS, to tell its echo from the learner. */
+	private voiceWords: Array<{ text: string; at: number }> = [];
+	private voiceSpokeAt: number | null = null;
 	/** Something was handed over (or the learner spoke) since the voice's last words: its next words start a new caption line. */
 	private tutorTurnEnded = true;
 	/** Sent on the data channel, in order (tests and the browser run read it). */
@@ -176,6 +181,19 @@ export class LessonCall {
 	setHeld(held: boolean): void {
 		this.held = held;
 		if (!held) this.pump();
+	}
+
+	/** Phase 2: what the voice said in the last VOICE_ECHO_WINDOW_MS (its output transcript). */
+	recentVoice(): string {
+		const now = this.deps.now();
+		this.voiceWords = this.voiceWords.filter((w) => now - w.at <= VOICE_ECHO_WINDOW_MS);
+		return this.voiceWords.map((w) => w.text).join("");
+	}
+
+	/** Phase 2: the voice is speaking, spoke within VOICE_QUIET_MS, or has lesson pieces still to say. */
+	voiceBusy(): boolean {
+		const now = this.deps.now();
+		return (this.voiceSpokeAt !== null && now - this.voiceSpokeAt < VOICE_QUIET_MS) || this.pacer.length > 0;
 	}
 
 	/** Phase 2: the learner's answer or message went to the teacher (the "being prepared" note may cover the wait). */
@@ -396,6 +414,8 @@ export class LessonCall {
 				const fragment = this.fragment(event);
 				if (!fragment.delta) return;
 				this.pacer.noteTutorWords(now);
+				this.voiceSpokeAt = now;
+				this.voiceWords.push({ text: fragment.delta, at: now });
 				const newLine = this.tutorTurnEnded;
 				this.tutorTurnEnded = false;
 				this.set({ captions: addCaption(this.state.captions, { speaker: "tutor", ...fragment, newLine }) });
