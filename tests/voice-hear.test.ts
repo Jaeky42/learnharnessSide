@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
 	interpreterPrompt,
+	isLetterWithOptionWords,
 	isOptionWords,
 	looseChoice,
 	parseInterpretation,
@@ -292,5 +293,33 @@ describe("the live fix round: the trial's reading as the fallback, and an option
 		assert.equal(isOptionWords("Unchanged", v), true);
 		assert.equal(isOptionWords("large", v), false);
 		assert.equal(isOptionWords("half as large B twice as large", v), false);
+	});
+});
+
+describe("a letter said with the option's own words (the owner: \"it's supposed to be like a conversation\")", () => {
+	const v: VoiceQuestion = { kind: "quiz", prompt: "If the length doubles…", multi: false, options: ["Twice as large", "Half as large", "Unchanged", "Zero"].map((label, i) => ({ letter: "ABCD"[i]!, label })) };
+	const pick = (index: number, confidence: number | null = null) => ({ options: [index], dontKnow: false, confidence });
+	const rows: Array<[string, unknown]> = [
+		["B, half as large", pick(1)], ["B half as large", pick(1)], ["B: half as large", pick(1)], ["B. Half as large.", pick(1)],
+		["half as large, B", pick(1)], ["half as large B", pick(1)], ["option B, half as large", pick(1)], ["it's B, half as large", pick(1)],
+		["I'll go with B, half as large", pick(1)], ["the answer is B half as large", pick(1)], ["B, as large", pick(1)], ["B, half as", pick(1)],
+		["B, half as large, 90 percent", pick(1, 90)], ["B half as large and I'm about 70 percent sure", pick(1, 70)], ["half as large, B, 50 percent", pick(1, 50)],
+		["option B, half as large, 90 percent", pick(1, 90)], ["it's B, half as large with 100 percent confidence", pick(1, 100)],
+		["A, twice as large", pick(0)], ["A twice as large", pick(0)], ["twice as large, A", pick(0)], ["C, unchanged", pick(2)], ["Unchanged, C, 50 percent", pick(2, 50)],
+		// Disagreeing, or not an answer: not taken by rule (the model reads it).
+		["B, twice as large", null], ["twice as large, B", null], ["A, half as large", null], ["B, half", null], ["a hundred percent", null], ["go with a", null],
+		["B half as large because it halves", null], ["B, half as large or twice as large", null], ["is it B, half as large?", null],
+	];
+	for (const [text, expected] of rows) it(JSON.stringify(text), () => assert.deepEqual(recogniseAnswer(text, v), expected));
+	it("is never an echo, agreeing or not; two options read together are", () => {
+		for (const text of ["B, half as large", "half as large, B", "B, twice as large", "it's B, half as large, 90 percent", "B half as large and I'm about 70 percent sure"]) assert.equal(isLetterWithOptionWords(text, v), true, text);
+		for (const text of ["A: twice as large. B: half as large.", "B", "half as large", "B, the voltage drops", "If the length doubles"]) assert.equal(isLetterWithOptionWords(text, v), false, text);
+	});
+	it("the fallback takes the same combinations inside its answer shapes", () => {
+		for (const text of ["B, half as large", "half as large B", "it's B, half as large", "I think it's B half as large because it halves", "A unchanged"]) {
+			assert.equal(looseChoice(text, v), text === "A unchanged" ? null : 1, text);
+		}
+		assert.equal(looseChoice("C unchanged", v), 2);
+		assert.equal(looseChoice("B, twice as large", v), null);
 	});
 });

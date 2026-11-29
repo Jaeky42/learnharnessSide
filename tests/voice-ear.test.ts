@@ -231,10 +231,16 @@ describe("the fix round", () => {
 		const h = harness(open());
 		h.setVoice(OPTIONS_READ);
 		await h.speak("B more collisions C the voltage drops", VOICE_LONG_SETTLE_MS);
-		await h.speak("A: the current speeds up.", VOICE_LONG_SETTLE_MS);
+		await h.speak("A: the current speeds up. B: More collisions.", VOICE_LONG_SETTLE_MS);
+		await h.speak("Why does a longer wire have more resistance?", VOICE_LONG_SETTLE_MS);
 		assert.deepEqual(h.applied, []);
 		assert.deepEqual(h.asked, []);
 		assert.deepEqual(h.said, []);
+		// One option heard back alone, letter and words, reads like the learner choosing it: it is
+		// taken (the owner's decision: a letter with the option's words is an answer; on the trial
+		// page, with no echo guard at all, the voice reading the options never triggered one).
+		await h.speak("A: the current speeds up.", VOICE_LONG_SETTLE_MS);
+		assert.deepEqual(h.applied, [{ draft: { options: [0] }, submit: false }]);
 	});
 
 	it("a lone letter said right after the voice read the options is still taken", async () => {
@@ -398,6 +404,16 @@ describe("the live fix round: what the owner met", () => {
 		k.setVoice(READ);
 		await k.speak("twice as", VOICE_ANSWER_SETTLE_MS);
 		assert.equal(k.asked.length, 1, "part of one option's words reaches the model, not dropped as an echo");
+	});
+	it("a letter with the option's words, right after the voice read them, is the answer; a letter with another option's words goes to the model", async () => {
+		const h = harness(open(halves));
+		h.setVoice(READ);
+		await h.speak("B, half as large, 90 percent", VOICE_ANSWER_SETTLE_MS);
+		assert.deepEqual(h.applied, [{ draft: { options: [1], confidence: 90 }, submit: true }]);
+		const k = harness(open(halves), [{ kind: "answer", options: [1], confidence: null, thinking: null }]);
+		k.setVoice(READ);
+		await k.speak("B, twice as large", VOICE_ANSWER_SETTLE_MS);
+		assert.equal(k.asked.length, 1, "not dropped as an echo: the model reads it");
 	});
 	it("the voice reading the options heard back is still an echo", async () => {
 		const h = harness(open(halves));
