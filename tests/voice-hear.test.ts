@@ -135,7 +135,11 @@ describe("the interpreter's prompt and its reply", () => {
 		assert.deepEqual(read('Here you go:\n```json\n{"kind":"answer","options":["B"],"confidence":"70"}\n```\nHope that helps {ok}'), { kind: "answer", options: [1], confidence: 70, thinking: null }, "a fence, a letter, a string number");
 		assert.deepEqual(read('The learner chose {B}. {"kind":"answer","options":[1],"confidence":null} Done.'), { kind: "answer", options: [1], confidence: null, thinking: null }, "prose around it, a stray brace before it");
 		assert.deepEqual(read({ kind: "answer", options: ["option c"] }), { kind: "answer", options: [2], confidence: null, thinking: null });
-		assert.deepEqual(read({ kind: "answer", options: ["1"] }), { kind: "answer", options: [1], confidence: null, thinking: null }, "a number in a string is read as a number, from 0");
+		for (const given of ["1", "2", "0"]) assert.deepEqual(read({ kind: "answer", options: [given] }), { kind: "unclear" }, `a number in a string ("${given}") could count from 0 or 1: not read`);
+		assert.deepEqual(read({ kind: "answer", options: [2] }), { kind: "answer", options: [2], confidence: null, thinking: null }, "a real number counts from 0, as the prompt says");
+		assert.deepEqual(read('{"kind":"answer","options":[1]} {"kind":"answer","options":[2]}'), { kind: "unclear" }, "two objects: which one was meant can't be told");
+		assert.deepEqual(read('```json\n{"kind":"answer","options":[1]}\n```\nOr maybe: {"kind":"unclear"}'), { kind: "unclear" }, "two objects, one fenced");
+		assert.deepEqual(read('{"kind":"answer","options":[1],"detail":{"note":"x"}}'), { kind: "answer", options: [1], confidence: null, thinking: null }, "a nested object is one object");
 		for (const bad of [{ kind: "answer", options: ["D"] }, { kind: "answer", options: ["Bee"] }, { kind: "answer", options: ["B", 1] }, { kind: "answer", options: [3] }]) {
 			assert.deepEqual(read(bad), { kind: "unclear" }, JSON.stringify(bad));
 		}
@@ -258,18 +262,28 @@ describe("the fixed rules, as a table (the verifier's and the review's cases)", 
 
 describe("the live fix round: the trial's reading as the fallback, and an option's words never an echo", () => {
 	const v: VoiceQuestion = { kind: "quiz", prompt: "If the length doubles…", multi: false, options: ["Twice as large", "Half as large", "Unchanged", "Zero"].map((label, i) => ({ letter: "ABCD"[i]!, label })) };
-	it("takes every letter form the trial page took for B to H; A and I stay strict", () => {
-		for (const text of ["B.", "b", "B!", "It's B.", "B is the answer.", "I'll go with B.", "I would say B.", "Answer is B.", "Let's say B.", "B for sure.", "I think it's B because it doubles.", "Uh, B.", "Hmm. B."]) {
+	it("takes the answer shapes the trial took, as an allow-list; A and I stay strict", () => {
+		for (const text of ["B.", "b", "B!", "It's B.", "B is the answer.", "the answer is B", "Answer is B.", "I'll go with B.", "I will go with B", "I'd go with B", "I would go with B",
+			"I would say B.", "I'd say B", "Let's say B.", "I say B", "I think B", "I guess B", "I think it's B because it doubles.", "I guess it is B",
+			"B for sure.", "B definitely", "B, I think", "B please", "definitely B", "probably B", "maybe B", "Uh, B.", "Hmm. B.", "So B.", "option B", "answer B", "letter B",
+			"B because the wire is longer", "half as large", "It's half as large.", "I think it's half as large because it halves"]) {
 			assert.equal(looseChoice(text, v), 1, text);
 		}
-		assert.equal(looseChoice("D, a hundred percent", v), 3);
-		assert.equal(looseChoice("Number two.", v), 1, "a position, as the trial read it");
-		for (const text of ["A.", "It's A.", "I.", "a", "B or C", "not B", "C?", "B but not sure", "B and C", "Bee.", "Be.", "I don't know", "I think it's half"]) {
+		assert.equal(looseChoice("D", v), 3);
+		assert.equal(looseChoice("c", v), 2);
+		assert.equal(looseChoice("unchanged", v), 2);
+		// The verifier's list (round 4): none of these is an answer by the fallback.
+		for (const text of ["not B", "definitely not B", "B or C", "is it B?", "a hundred percent", "a", "I", "I think so", "maybe", "can you repeat option B", "what does B mean", "B? no, C",
+			"B no wait C", "between B and C", "it isn't C", "I was going to say B but actually D", "the voice said B", "is it half as large?", "half as large or twice as large",
+			"half as large and twice as large", "unchanged and four times as large", "B C", "bee or see", "um", "okay", "yes", "the second one", "second", "I don't know", "B is wrong",
+			"B is not the answer", "what is B", "tell me about B", "explain B", "hold on B", "wait", "next", "E", "half", "as large", "twice", "larger", "the current halves", "it halves",
+			"see", "B and D", "A.", "It's A.", "I.", "Bee.", "Be.", "Number two.", "D, a hundred percent"]) {
 			assert.equal(looseChoice(text, v), null, text);
 		}
 		assert.equal(looseChoice("B", { ...v, multi: true }), null, "never for a multi-select question");
 		const vitamin: VoiceQuestion = { ...v, options: [{ letter: "A", label: "Vitamin C" }, { letter: "B", label: "Iron" }, { letter: "C", label: "Zinc" }] };
-		assert.equal(looseChoice("vitamin C", vitamin), null, "a letter that is a word of an option isn't a letter");
+		assert.equal(looseChoice("C", vitamin), null, "a letter that is a word of an option isn't a letter");
+		assert.equal(looseChoice("vitamin C", vitamin), 0, "the option's own words");
 	});
 	it("an option's own words: the whole label, or two or more of its words in order, of one option only", () => {
 		assert.equal(isOptionWords("Half as large.", v), true);

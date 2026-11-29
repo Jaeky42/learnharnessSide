@@ -562,14 +562,15 @@ describe("Phase 2: answering and asking by voice, through the real question box"
 		assert.ok(!server.urls.some((u) => u.endsWith("/voice/interpret")));
 	});
 
-	it("live fix round: the interpreter failing twice the same way: asked back, then told once to answer on the screen; the last failure is on the view", async () => {
+	it("live fix round: the interpreter failing: asked back each time; the last failure is on the view", async () => {
 		interpretReplies = [{ status: 502, code: "model_failed" }, { status: 502, code: "model_failed" }];
 		const { server, say, commentaries, view } = await openVoice(true);
 		await say("the one about collisions", core.VOICE_ANSWER_SETTLE_MS + 300);
 		assert.equal(view.getAttribute("data-voice-last-interpret"), "model_failed");
 		assert.equal(commentaries().at(-1)!.content, core.ASK_BACK_NOTE);
 		await say("the collisions one", core.VOICE_ANSWER_SETTLE_MS + 300);
-		assert.equal(commentaries().at(-1)!.content, core.VOICE_ANSWERS_UNAVAILABLE_NOTE);
+		assert.equal(commentaries().at(-1)!.content, core.ASK_BACK_NOTE, "asked back again (decision 17)");
+		assert.equal(commentaries().filter((e) => e.content === core.ASK_BACK_NOTE).length, 2);
 		assert.equal(chatPosts(server).length, 0);
 		assert.equal(view.textContent?.includes("model_failed"), false, "no words on screen");
 	});

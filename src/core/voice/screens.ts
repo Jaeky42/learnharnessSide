@@ -60,13 +60,14 @@ export const VOICE_REGION = {
 } as const;
 
 /**
- * DRAFT (Phase 3): the voice and model control in the voice view's top row.
- * Not yet approved by the owner. The label is its tooltip and its label for
- * screen readers; the control itself is an icon.
+ * Approved by the owner with Phase 3 ("Yes, with those words"); change a
+ * word only with the owner's approval. The voice and model control in the
+ * voice view's top row: the label is its tooltip and its label for screen
+ * readers; the control itself is an icon.
  */
 export const VOICE_CHOICE_LABEL = "Voice and model";
 
-/** DRAFT (Phase 3): the two group headings of that control's menu. */
+/** Approved by the owner with Phase 3; change a word only with the owner's approval. The two group headings of that control's menu. */
 export const VOICE_CHOICE_GROUP = {
 	voice: "Voice",
 	model: "Model",

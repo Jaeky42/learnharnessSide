@@ -54,9 +54,71 @@ export function interpretBudget(level: string | undefined): { maxTokens: number;
 /** One model call: the prompt in, the model's text out (throws on failure or abort; an InterpretFailure says which). */
 export type InterpretModel = (call: { chatId: string; system: string; user: string; signal: AbortSignal }) => Promise<string>;
 
-/** Why the model gave no text: no model is set up, its provider has no key or sign-in, or the call failed. */
+/**
+ * Why the model gave no text: no model is set up, its provider has no key or
+ * sign-in, or the call failed. Only a classification of the failure is kept
+ * (failureClass), never the provider's own message, which can quote the
+ * request and with it the learner's words.
+ */
 export class InterpretFailure extends Error {
-	constructor(readonly kind: "no_model" | "no_key" | "model_failed", message: string) { super(message); }
+	readonly classification: string;
+	constructor(readonly kind: "no_model" | "no_key" | "model_failed", cause?: unknown) {
+		super(kind);
+		this.classification = cause === undefined ? "" : failureClass(cause);
+	}
+}
+
+const SAFE_TOKEN = /^[A-Za-z0-9_.-]{1,40}$/;
+/** The app's own fixed sentences for a failed ChatGPT plan request (chatGPTStreamError), by their opening words. */
+const CHATGPT_CLASSES: Array<[string, string]> = [
+	["ChatGPT plan usage limit", "chatgpt_usage_limit"],
+	["ChatGPT plan permission", "chatgpt_permission"],
+	["Your ChatGPT session expired", "chatgpt_session_expired"],
+	["ChatGPT background use is off", "chatgpt_background_off"],
+	["This ChatGPT account or workspace", "chatgpt_not_eligible"],
+	["ChatGPT request cancelled", "chatgpt_cancelled"],
+	["The selected model is unavailable for this ChatGPT account", "chatgpt_model_unavailable"],
+	["ChatGPT returned an incomplete response", "chatgpt_incomplete"],
+	["ChatGPT request failed", "chatgpt_failed"],
+];
+
+/**
+ * A failure's classification for the log, built only from fields that can't
+ * carry content: an HTTP status (a thrown error's status, or a stream
+ * error's leading three digits), the error's name, code and type when each
+ * is a short token, the "type"/"code" of an error object in the message,
+ * and the app's own ChatGPT sentences by name. Never free text: "" when
+ * nothing safe is known.
+ */
+export function failureClass(source: unknown): string {
+	const parts: string[] = [];
+	const add = (value: unknown) => {
+		const text = typeof value === "number" && Number.isInteger(value) && value >= 100 && value <= 599 ? String(value) : value;
+		if (typeof text === "string" && SAFE_TOKEN.test(text) && text !== "Error" && !parts.includes(text)) parts.push(text);
+	};
+	const fromMessage = (message: string) => {
+		const chatgpt = CHATGPT_CLASSES.find(([start]) => message.startsWith(start));
+		if (chatgpt) { add(chatgpt[1]); return; }
+		// "400 …", "Error: 429 …", "OpenAI API error (400): …", "status code 503".
+		const status = /^\s*(?:[A-Za-z]*Error:\s*)?(\d{3})\b/.exec(message) ?? /\((\d{3})\)/.exec(message) ?? /\bstatus(?: code)?:?\s*(\d{3})\b/i.exec(message);
+		if (status) add(Number(status[1]));
+		// The "type" and "code" of a JSON error body in the message: tokens only.
+		add(/"type"\s*:\s*"([^"]{1,40})"/.exec(message)?.[1]);
+		add(/"code"\s*:\s*"([^"]{1,40})"/.exec(message)?.[1]);
+	};
+	if (typeof source === "string") fromMessage(source);
+	else if (source && typeof source === "object") {
+		const err = source as { status?: unknown; statusCode?: unknown; name?: unknown; code?: unknown; type?: unknown; message?: unknown };
+		add(err.status ?? err.statusCode);
+		if (typeof err.message === "string") {
+			const status = /^\s*(\d{3})\b/.exec(err.message);
+			if (status && parts.length === 0) add(Number(status[1]));
+		}
+		add(err.code);
+		add(err.type);
+		add(err.name);
+	}
+	return parts.join(" ");
 }
 
 /**
@@ -81,14 +143,14 @@ export async function interpretOnEngine(engine: PiEngine, call: { chatId: string
 		} as never);
 		for await (const event of stream) {
 			if (event.type === "done") return textOf(event.message.content) || text;
-			if (event.type === "error") throw new InterpretFailure("model_failed", event.error.errorMessage ?? event.reason ?? "The model call failed.");
+			if (event.type === "error") throw new InterpretFailure("model_failed", event.error.errorMessage ?? "");
 			if ("partial" in event && event.partial) text = textOf(event.partial.content);
 		}
 	} catch (err) {
 		if (err instanceof InterpretFailure) throw err;
-		throw new InterpretFailure("model_failed", err instanceof Error ? err.message : String(err));
+		throw new InterpretFailure("model_failed", err);
 	}
-	throw new InterpretFailure("model_failed", "The model stream ended without a result.");
+	throw new InterpretFailure("model_failed", "");
 }
 
 function textOf(content: ReadonlyArray<{ type: string; text?: string }>): string {
@@ -101,19 +163,8 @@ export function interpretModelLabel(chatId: string): string {
 	return spec ? `${spec.provider}:${spec.id}` : "none";
 }
 
-/** A provider's error message for the log: no key, token or long secret-looking string, at most 200 characters. */
-export function scrubProviderMessage(message: string): string {
-	return message
-		.replace(/\b(sk|rk|pk|sess|ghp|gho|xox[a-z])[-_][A-Za-z0-9_-]{6,}/g, "[redacted]")
-		.replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, "$1 [redacted]")
-		.replace(/[A-Za-z0-9_\-.+/=]{32,}/g, "[redacted]")
-		.replace(/\s+/g, " ")
-		.trim()
-		.slice(0, 200);
-}
-
 export type InterpretOutcome =
-	| { kind: "model failed"; message: string }
+	| { kind: "model failed"; detail: string }
 	| { kind: "timeout"; seconds: number }
 	| { kind: "no model" }
 	| { kind: "no key" }
@@ -127,7 +178,7 @@ export type InterpretOutcome =
  * read: its length and whether it held a "{").
  */
 export function interpretLogLine(model: string, mode: InterpretMode, outcome: InterpretOutcome): string {
-	const what = outcome.kind === "model failed" ? `model failed: ${scrubProviderMessage(outcome.message)}`
+	const what = outcome.kind === "model failed" ? (outcome.detail ? `model failed: ${outcome.detail}` : "model failed")
 		: outcome.kind === "timeout" ? `timeout after ${outcome.seconds} s`
 		: outcome.kind === "reply not understood" ? `reply not understood (length ${outcome.length}, ${outcome.brace ? "has" : "no"} "{")`
 		: outcome.kind;
@@ -163,12 +214,12 @@ function running(): Map<string, Running> {
 const productionModel: InterpretModel = async (call) => {
 	const record = stores.chatStore.getChat(call.chatId);
 	const spec = resolveConversationSpec(record?.settings, effectiveSettings().models.strong);
-	if (!spec) throw new InterpretFailure("no_model", "no model");
+	if (!spec) throw new InterpretFailure("no_model");
 	if (isSubscriptionProvider(spec.provider)) await refreshConnectionCatalog(spec.provider);
-	if (!providerKeyPresent(spec.provider)) throw new InterpretFailure("no_key", "no key");
+	if (!providerKeyPresent(spec.provider)) throw new InterpretFailure("no_key");
 	let engine: PiEngine;
 	try { engine = piEngineForSpec({ ...spec, thinkingLevel: "off" }, false, { captured() {}, beforeDispatch() {}, noDispatch() {} }); }
-	catch (err) { throw new InterpretFailure("model_failed", err instanceof Error ? err.message : String(err)); }
+	catch (err) { throw new InterpretFailure("model_failed", err); }
 	return interpretOnEngine(engine, call);
 };
 
@@ -225,7 +276,7 @@ export async function voiceLessonInterpretResponse(request: Request, chatId: str
 		// A reply with no text at all (a reasoning model that answered only in its
 		// thinking, as GPT-6.x does at times) is the model failing, not the learner.
 		if (!raw.trim()) {
-			log({ kind: "model failed", message: "the reply had no text" });
+			log({ kind: "model failed", detail: "the reply had no text" });
 			return json({ code: "empty_reply", error: "The words couldn't be worked out." }, 502);
 		}
 		const { interpretation, understood } = readInterpretation(raw, mode as InterpretMode, question);
@@ -245,10 +296,10 @@ export async function voiceLessonInterpretResponse(request: Request, chatId: str
 			log({ kind: "timeout", seconds: Math.round(timeoutMs / 100) / 10 });
 			return json({ code: "timeout", error: "The words couldn't be worked out." }, 504);
 		}
-		const failure = err instanceof InterpretFailure ? err : new InterpretFailure("model_failed", err instanceof Error ? err.message : String(err));
+		const failure = err instanceof InterpretFailure ? err : new InterpretFailure("model_failed", err);
 		if (failure.kind === "no_model") { log({ kind: "no model" }); return json({ code: "no_model", error: "No model is set up for this session." }, 503); }
 		if (failure.kind === "no_key") { log({ kind: "no key" }); return json({ code: "no_key", error: "The session's model has no key or sign-in." }, 503); }
-		log({ kind: "model failed", message: failure.message });
+		log({ kind: "model failed", detail: failure.classification });
 		return json({ code: "model_failed", error: "The words couldn't be worked out." }, 502);
 	} finally {
 		clearTimeout(timer);

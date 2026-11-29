@@ -19,7 +19,7 @@ process.env.LH_AUTH_FILE = path.join(TMP, "secrets", "auth.json");
 process.env.LH_DATA_DIR = path.join(TMP, "data");
 
 const { stores } = await import("../src/server/stores.ts");
-const { interpretBudget, interpretLogLine, InterpretFailure, scrubProviderMessage, voiceLessonInterpretResponse, VOICE_INTERPRET_MAX_TOKENS, VOICE_INTERPRET_REASONING_MAX_TOKENS, VOICE_INTERPRET_TIMEOUT_MS } = await import("../src/server/voice-interpret.ts");
+const { interpretBudget, failureClass, interpretLogLine, InterpretFailure, voiceLessonInterpretResponse, VOICE_INTERPRET_MAX_TOKENS, VOICE_INTERPRET_REASONING_MAX_TOKENS, VOICE_INTERPRET_TIMEOUT_MS } = await import("../src/server/voice-interpret.ts");
 const { writeCloudPairing } = await import("../src/store/sync/pairing.ts");
 const { proxy } = await import("../proxy.ts");
 const { NextRequest } = await import("next/server");
@@ -194,19 +194,19 @@ describe("the live fix round: one log line for a request with no usable reading"
 		return { response, body: (await response.json()) as Record<string, unknown>, lines };
 	};
 	it("the formats, word for word", async () => {
-		const failed = await run(async () => { throw new InterpretFailure("model_failed", "Unsupported parameter: max_output_tokens (key sk-proj-ABCDEFGHIJKLMNOP1234567890abcdef)"); });
+		const failed = await run(async () => { throw new InterpretFailure("model_failed", 'OpenAI API error (400): {"message":"Unsupported parameter: max_output_tokens (key sk-proj-ABCDEF)","type":"invalid_request_error"}'); });
 		assert.equal(failed.response.status, 502);
 		assert.equal(failed.body.code, "model_failed");
-		assert.deepEqual(failed.lines, ["[LearnHarness] Voice interpret: chatgpt:gpt-6.2-astra; mode answer; model failed: Unsupported parameter: max_output_tokens (key [redacted])"]);
+		assert.deepEqual(failed.lines, ["[LearnHarness] Voice interpret: chatgpt:gpt-6.2-astra; mode answer; model failed: 400 invalid_request_error"]);
 		const keep = setTimeout(() => undefined, 1000);
 		const timedOut = await run(({ signal }) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("aborted")))), { timeoutMs: 30 });
 		clearTimeout(keep);
 		assert.deepEqual(timedOut.lines, ["[LearnHarness] Voice interpret: chatgpt:gpt-6.2-astra; mode answer; timeout after 0 s"]);
-		const noModel = await run(async () => { throw new InterpretFailure("no_model", "x"); });
+		const noModel = await run(async () => { throw new InterpretFailure("no_model"); });
 		assert.equal(noModel.response.status, 503);
 		assert.equal(noModel.body.code, "no_model");
 		assert.deepEqual(noModel.lines, ["[LearnHarness] Voice interpret: chatgpt:gpt-6.2-astra; mode answer; no model"]);
-		const noKey = await run(async () => { throw new InterpretFailure("no_key", "x"); });
+		const noKey = await run(async () => { throw new InterpretFailure("no_key"); });
 		assert.equal(noKey.body.code, "no_key");
 		assert.deepEqual(noKey.lines, ["[LearnHarness] Voice interpret: chatgpt:gpt-6.2-astra; mode answer; no key"]);
 		const empty = await run(async () => "   ");
@@ -225,10 +225,19 @@ describe("the live fix round: one log line for a request with no usable reading"
 			assert.ok(!/SECRET|collisions|Why does|More collisions|Voltage/.test(line), line);
 		}
 	});
-	it("the provider's message is scrubbed of anything like a key, and capped at 200 characters", () => {
-		assert.equal(scrubProviderMessage("Bearer abc.def-ghi failed for sk-ant-api03-xyzXYZ123456 and rk_live_123456789"), "Bearer [redacted] failed for [redacted] and [redacted]");
-		assert.equal(scrubProviderMessage("x".repeat(300)).length, "[redacted]".length);
-		assert.equal(scrubProviderMessage("word ".repeat(100)).length, 200);
+	it("never the provider's words: only a status, a name, a code or a type, and only as short tokens", async () => {
+		// A provider error that quotes the request: the utterance, the question and an option.
+		const quoting = `400 Bad request: input[1].content "${said}" for "Why does a longer wire have more resistance?" with options "More collisions", "Voltage drops"`;
+		const leaked = await run(async () => { throw new InterpretFailure("model_failed", quoting); });
+		assert.deepEqual(leaked.lines, ["[LearnHarness] Voice interpret: chatgpt:gpt-6.2-astra; mode answer; model failed: 400"]);
+		const thrown = await run(async () => { throw Object.assign(new TypeError(`fetch failed for ${said}`), { code: "ECONNRESET" }); });
+		assert.deepEqual(thrown.lines, ["[LearnHarness] Voice interpret: chatgpt:gpt-6.2-astra; mode answer; model failed: ECONNRESET TypeError"]);
+		const nothing = await run(async () => { throw new Error(`${said} More collisions`); });
+		assert.deepEqual(nothing.lines, ["[LearnHarness] Voice interpret: chatgpt:gpt-6.2-astra; mode answer; model failed"]);
+		for (const line of [...leaked.lines, ...thrown.lines, ...nothing.lines]) assert.ok(!/SECRET|collisions|Why does|Voltage|longer wire/i.test(line), line);
+		assert.equal(failureClass(Object.assign(new Error("x"), { status: 429 })), "429");
+		assert.equal(failureClass('{"error":{"type":"a learner sentence with spaces","code":"rate_limit_exceeded"}}'), "rate_limit_exceeded", "a type that isn't a token is left out");
+		assert.equal(failureClass("ChatGPT plan usage limit reached. Manage usage at https://chatgpt.com/settings/usage. No API-key fallback was used."), "chatgpt_usage_limit");
 		assert.equal(interpretLogLine("none", "idle", { kind: "timeout", seconds: 20 }), "[LearnHarness] Voice interpret: none; mode idle; timeout after 20 s");
 	});
 });

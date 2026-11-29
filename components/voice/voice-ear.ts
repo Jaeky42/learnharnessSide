@@ -51,7 +51,6 @@ import {
 	UNCLEAR,
 	UtteranceCollector,
 	VOICE_ANSWER_SETTLE_MS,
-	VOICE_ANSWERS_UNAVAILABLE_NOTE,
 	VOICE_LONG_SETTLE_MS,
 	VOICE_MESSAGE_HOLD_MAX_MS,
 	type InterpretMode,
@@ -68,9 +67,8 @@ export type EarContext =
 
 /**
  * Why the interpreter gave no reading: the model's call failed, timed out or
- * gave no text, or the session has no model or key. The same one twice in a
- * row for one question stops the asking back (the voice says once that answers
- * can't be taken by voice now; the box stays usable by tap).
+ * gave no text, the session has no model or key, or the server has no call.
+ * The voice asks back each time (the owner's decision 17: keep asking).
  */
 export type ReadingFailure = "model_failed" | "timeout" | "no_model" | "no_key" | "empty_reply" | "no_call";
 export const READING_FAILURES: readonly ReadingFailure[] = ["model_failed", "timeout", "no_model", "no_key", "empty_reply", "no_call"];
@@ -141,9 +139,6 @@ export class VoiceEar {
 	private readonly timers = new Set<unknown>();
 	private disposed = false;
 	private inflight = 0;
-	/** The service failures in a row for the open question, and the questions the voice was told to send to the screen. */
-	private failures: { toolCallId: string; kind: ReadingFailure; count: number } | null = null;
-	private readonly toScreen = new Set<string>();
 
 	constructor(deps: VoiceEarDeps) {
 		this.deps = deps;
@@ -324,12 +319,11 @@ export class VoiceEar {
 		const now = this.deps.context();
 		if (now.kind !== "question" || now.toolCallId !== toolCallId || this.sent.has(toolCallId) || this.submitting.has(toolCallId)) return;
 		if (result.kind === "answer") {
-			this.failures = null;
 			this.used.add(utterance.id);
 			if (confidenceMode && (result.options?.length ?? 0) === 0 && result.confidence != null) return this.confidence(toolCallId, result.confidence, result.thinking ?? null);
 			return this.answer(context, result);
 		}
-		if (result.kind !== "unclear") { this.failures = null; return; } // a question for the tutor, or one for the voice: nothing is sent
+		if (result.kind !== "unclear") return; // a question for the tutor, or one for the voice: nothing is sent
 		// The model couldn't read the words: the trial's reading of a letter or an option's words, if it finds one.
 		if ((result.failure || result.unread) && !confidenceMode) {
 			const loose = looseChoice(utterance.text, question);
@@ -338,33 +332,12 @@ export class VoiceEar {
 				return this.answer(context, { kind: "answer", options: [loose], confidence: null, thinking: null });
 			}
 		}
-		if (this.serviceFailed(toolCallId, result.failure)) return;
-		if (this.toScreen.has(toolCallId)) return; // the voice already said to answer on the screen
 		if (confidenceMode && this.awaiting) {
 			if (this.awaiting.asks < 2) { this.awaiting.asks++; this.deps.say(ASK_CONFIDENCE_AGAIN_NOTE); }
 			else { this.awaiting = null; this.deps.say(CONFIDENCE_ON_SCREEN_NOTE); }
 			return;
 		}
 		this.deps.say(ASK_BACK_NOTE);
-	}
-
-	/**
-	 * A service failure for this question: counted, and the second of the same
-	 * kind in a row sends the learner to the screen, once (true: nothing more
-	 * to say). Anything else ends the run of failures.
-	 */
-	private serviceFailed(toolCallId: string, failure: ReadingFailure | undefined): boolean {
-		if (!failure) { this.failures = null; return false; }
-		const run = this.failures;
-		const count = run && run.toolCallId === toolCallId && run.kind === failure ? run.count + 1 : 1;
-		this.failures = { toolCallId, kind: failure, count };
-		if (count < 2) return false;
-		if (!this.toScreen.has(toolCallId)) {
-			this.toScreen.add(toolCallId);
-			this.awaiting = null;
-			this.deps.say(VOICE_ANSWERS_UNAVAILABLE_NOTE);
-		}
-		return true;
 	}
 
 	/** A message waits while the voice speaks or has pieces queued; held too long, it is dropped. */

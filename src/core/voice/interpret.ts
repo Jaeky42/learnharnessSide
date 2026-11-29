@@ -105,39 +105,46 @@ export function interpreterPrompt(mode: InterpretMode, question: VoiceQuestion |
 	};
 }
 
-/** A JSON object in a ```json fence, else the first balanced {…} in the text that parses (prose around it is ignored). */
+/**
+ * The one JSON object in the model's text, fenced or with prose around it;
+ * null when there is none, or more than one (which of them the model meant
+ * can't be told).
+ */
 function firstObject(raw: string): unknown {
-	const fenced = /```(?:json|JSON)?\s*([\s\S]*?)```/.exec(raw);
-	if (fenced) {
-		const inside = balancedObject(fenced[1]!);
-		if (inside !== undefined) return inside;
-	}
-	const found = balancedObject(raw);
-	return found === undefined ? null : found;
+	const found = objectsIn(raw);
+	return found.length === 1 ? found[0] : null;
 }
 
-/** The first {…} that closes (strings and escapes respected) and parses as JSON; undefined when none does. */
-function balancedObject(text: string): unknown {
-	for (let start = text.indexOf("{"); start >= 0; start = text.indexOf("{", start + 1)) {
-		let depth = 0;
-		let inString = false;
-		let escaped = false;
-		for (let i = start; i < text.length; i++) {
-			const c = text[i]!;
-			if (inString) {
-				if (escaped) escaped = false;
-				else if (c === "\\") escaped = true;
-				else if (c === "\"") inString = false;
-				continue;
-			}
-			if (c === "\"") inString = true;
-			else if (c === "{") depth++;
-			else if (c === "}" && --depth === 0) {
-				try { return JSON.parse(text.slice(start, i + 1)); } catch { break; }
-			}
-		}
+/** The top-level {…} in the text that close (strings and escapes respected) and parse as JSON, in order. */
+function objectsIn(text: string): unknown[] {
+	const found: unknown[] = [];
+	let from = 0;
+	for (let start = text.indexOf("{", from); start >= 0; start = text.indexOf("{", from)) {
+		const end = closingBrace(text, start);
+		if (end < 0) break;
+		try { found.push(JSON.parse(text.slice(start, end + 1))); from = end + 1; }
+		catch { from = start + 1; }
 	}
-	return undefined;
+	return found;
+}
+
+function closingBrace(text: string, start: number): number {
+	let depth = 0;
+	let inString = false;
+	let escaped = false;
+	for (let i = start; i < text.length; i++) {
+		const c = text[i]!;
+		if (inString) {
+			if (escaped) escaped = false;
+			else if (c === "\\") escaped = true;
+			else if (c === "\"") inString = false;
+			continue;
+		}
+		if (c === "\"") inString = true;
+		else if (c === "{") depth++;
+		else if (c === "}" && --depth === 0) return i;
+	}
+	return -1;
 }
 
 function boundedText(value: unknown): string | null | undefined {
@@ -157,9 +164,10 @@ function boundedText(value: unknown): string | null | undefined {
  *
  * What a real model may write instead, and is safely read: the object in a
  * ```json fence or with prose around it; an option given as its letter
- * ("B", the letter the voice read) or as a number in a string; a confidence
- * as a number in a string ("90", "90%"). An option number is always read
- * from 0, as the prompt asks: whether a model counted from 1 can't be told.
+ * ("B", the letter the voice read); a confidence as a number in a string
+ * ("90", "90%"). An option number is always read from 0, as the prompt asks;
+ * a number in a string ("2") is not read (whether the model counted from 0 or
+ * from 1 can't be told), and a reply with more than one JSON object is unclear.
  */
 export function parseInterpretation(raw: string, mode: InterpretMode, question: VoiceQuestion | null): VoiceInterpretation {
 	return readInterpretation(raw, mode, question).interpretation;
@@ -176,7 +184,8 @@ function optionIndex(entry: unknown, question: VoiceQuestion): number | null {
 	if (typeof entry === "number") return Number.isInteger(entry) ? entry : null;
 	if (typeof entry !== "string") return null;
 	const value = entry.trim();
-	if (/^\d{1,2}$/.test(value)) return Number(value);
+	// A number in a string ("2") could be counted from 0 or from 1: it can't be told, so it isn't read.
+	if (/^\d+$/.test(value)) return null;
 	const letter = value.replace(/^(option|letter)\s+/i, "").replace(/[.)]$/, "").toUpperCase();
 	const index = question.options.findIndex((option) => option.letter.toUpperCase() === letter);
 	return index >= 0 ? index : null;
