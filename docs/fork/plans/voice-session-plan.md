@@ -249,6 +249,37 @@ What was built, in short:
 - **Found by it:** a confidence read by the phrase table stayed in the box ("... rules out A pretty sure"); fixed (ruling 4) and pinned in `tests/voice-ear.test.ts`. And a risk: with an answer route that answers without saving the answer, the same answer was posted 4 times in 10 seconds before the on-screen note; the real server was not run for it; read from the code, it refuses an answer when no question is pending (the 400 in `handleChatInput`, `src/server/chat-handler.ts`), so a second post of an answer the server did save changes nothing.
 - **Not checked:** the real voice service (the voice staying silent, the learner's words landing in the box, "submit" and a spoken confidence sending), a real model behind the interpreter's new kinds and retry, the settle times with real speech, a real iPhone.
 
+## A fast listener, as built
+
+Commit `99258b8`, on the working branch `claude/brave-knuth-kt24vk`. **Not on the server's branch and not tried on the real service.** The owner's decisions are rows 28, 28b and 28c of the table above (28 replaces the "own teaching model" half of row 13); the plan was approved ("Approve, push when verified"). The detail of how it works now is in `docs/fork/voice.md`, "Hearing the learner".
+
+What was built, in short:
+
+- **The interpreter asks a fast listener first.** It is `gpt-6-luna` (`VOICE_LISTENER_MODEL`) on the API-key provider `openai`, with the server's OpenAI API key read as the voice routes read it; never the ChatGPT sign-in. Thinking off is sent as `"reasoning": {"effort": "none"}`, with `"max_output_tokens": 400` and `"store": false`; the prompt is the approved one, unchanged. It gets 6 seconds (`VOICE_LISTENER_TIMEOUT_MS`).
+- **The session's teaching model is the backup,** asked only when the fast listener errors, times out, returns no text or returns text that can't be read as a fitting reading. A reading that parses and fits, `unclear` included, is final. One overall limit of 20 seconds covers both calls; a newer utterance, the page going away or the question changing stop everything and start no backup.
+- **No fast listener** (the old behaviour exactly) when the key is missing, empty or blank, when the model can't be resolved, or when the session's own model is `openai:gpt-6-luna` (one call).
+- **Each call that reached a model is its own entry on the meter,** priced as the model that made it.
+- **The log:** a failed fast listener writes one line naming it and the backup (`…; asking <provider:model>`); its own `unclear` logs under its name; a usable answer logs nothing.
+- **The model's role is only to interpret:** it is given the open question's words and options and the one utterance, returns one reading, and never teaches, grades or speaks.
+
+### Rulings made while building (for the owner to review)
+
+1. When the backup can't run (no model or no key for the session), its code (`no_model`, `no_key`) is the answer, after the fast listener's log line.
+2. A fast listener that ignores its abort is raced against it, so it can't hold the route past 6 seconds.
+
+### Known limits
+
+- Nothing has run against the real OpenAI service: whether the owner's key may use `gpt-6-luna`, how fast it answers, whether it follows the JSON shape.
+- The price (0.10 and 0.50 dollars per million tokens) is the model library's, not checked against OpenAI.
+- A key that doesn't start with `sk-` is read by the library as a ChatGPT sign-in token, which drops the output cap.
+- A thrown network error logs a bare `model failed`.
+
+### Checked, and not
+
+- **Checked by the builder:** `tests/voice-interpret-route.test.ts` 39 pass, `tests/voice-interpret-providers.test.ts` 19 pass, the other voice test files passing, typecheck and lint clean.
+- **An independent verification and a security review are under way.**
+- **Not checked:** the real OpenAI service, a real model behind the fast listener, a real call on the iPhone.
+
 ## The two texts, approved by the owner
 
 Approved as written, with the plan. Change a word only with the owner's approval.
