@@ -58,6 +58,10 @@ export const VOICE_MAX_CALLS = 8;
 export const VOICE_COMMENTARY_MAX_TOKENS = 500;
 /** The share of a commentary a lesson piece may take; the rest is the hand-over's own words. */
 export const VOICE_PIECE_MAX_TOKENS = 400;
+/** The interpreter's fast listener, asked first on the server's OpenAI API key with thinking off (the owner's choice). */
+export const VOICE_LISTENER_MODEL = "gpt-6-luna";
+/** How long the fast listener has before the session's own model is asked instead (the owner's choice). */
+export const VOICE_LISTENER_TIMEOUT_MS = 6000;
 
 /** The session's startup config for a lesson call. */
 export function lessonSessionConfig({ model = LIVE_DEFAULT_MODEL, voice = LIVE_DEFAULT_VOICE }: { model?: LiveModel; voice?: LiveVoice } = {}): LiveSessionConfig {
