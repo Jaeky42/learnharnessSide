@@ -29,6 +29,17 @@
  * It answers only while this server has a live lesson call for the chat
  * (409 no_call), and only for the question the page names when it names one
  * (409 question_changed). A page that goes away aborts the model call.
+ *
+ * The fast listener (the owner's decision): when the server has an OpenAI
+ * API key and the catalog has VOICE_LISTENER_MODEL, that model is asked
+ * first, on the API key (never the ChatGPT sign-in), thinking off, the same
+ * prompt and the small cap, within VOICE_LISTENER_TIMEOUT_MS. A reading of
+ * its that parses and fits (unclear included) is the answer. Only when it
+ * fails, passes its time, gives no text or a reply that doesn't fit is the
+ * session's own model asked, as above, in what is left of the one limit; one
+ * line says so. With no key, or when the session's model is that very model,
+ * the session's model alone, as before. Each call that reached a model is
+ * its own entry on the meter, under the model that made it.
  */
 
 import { randomUUID } from "node:crypto";
@@ -37,16 +48,17 @@ import { usageWasAdmitted } from "../agent/subscription-request-cycle.ts";
 import { emit } from "../core/events.ts";
 import type { ChatStore } from "../core/ports.ts";
 import { CLAUDE_CODE_PROVIDER } from "../agent/claude-code/constants.ts";
-import { piEngineForSpec, type PiEngine } from "../agent/models.ts";
+import { piEngineForSpec, piModels, type PiEngine } from "../agent/models.ts";
 import { isSubscriptionProvider } from "../agent/subscription-connections.ts";
 import { chatGPTModel } from "../agent/chatgpt-bridge.ts";
 import { nativeSubscriptionId, nativeSubscriptionModel } from "../agent/subscription-bridge.ts";
 import { pendingQuestionOf } from "../core/native-messages.ts";
 import { resolveConversationSpec } from "../core/settings-resolution.ts";
 import { INTERPRET_MODES, INTERPRET_RETRY_NOTE, interpreterPrompt, readInterpretation, VOICE_UTTERANCE_MAX_CHARS, type InterpretMode } from "../core/voice/interpret.ts";
+import { VOICE_LISTENER_MODEL, VOICE_LISTENER_TIMEOUT_MS } from "../core/voice/lesson.ts";
 import { voiceQuestionOf } from "../core/voice/speak.ts";
 import type { VoiceQuestion } from "../core/voice/handover.ts";
-import { providerKeyPresent } from "./keys.ts";
+import { keyValue, providerKeyPresent } from "./keys.ts";
 import { refreshConnectionCatalog } from "./model-catalog.ts";
 import { effectiveSettings, stores } from "./stores.ts";
 import { gate, json, readBody, voiceLessonCalls, type VoiceLessonDeps } from "./voice-lesson.ts";
@@ -148,9 +160,11 @@ export function failureClass(source: unknown): string {
  * own lease and dispatch for the one request), the Claude Code CLI's, and
  * pi-ai's for API-key and custom providers. Claude Code gets no session id
  * (it would try to resume a live process). Throws an InterpretFailure with
- * the provider's own message when the call fails.
+ * the provider's own message when the call fails. `apiKey`, when given, is
+ * the request's key (pi-ai takes it over its own lookup): the fast listener
+ * passes the server's OpenAI API key, read as the voice routes read it.
  */
-export async function interpretOnEngine(engine: PiEngine, call: InterpretCall, onUsage?: (usage: Usage) => void): Promise<string> {
+export async function interpretOnEngine(engine: PiEngine, call: InterpretCall, onUsage?: (usage: Usage) => void, apiKey?: string): Promise<string> {
 	const messages: Message[] = [{ role: "user", content: call.user, timestamp: Date.now() }];
 	if (call.retryNote) messages.push({ role: "user", content: call.retryNote, timestamp: Date.now() });
 	const sessionId = engine.model.provider !== CLAUDE_CODE_PROVIDER ? call.chatId : undefined;
@@ -160,6 +174,7 @@ export async function interpretOnEngine(engine: PiEngine, call: InterpretCall, o
 			signal: call.signal,
 			...interpretBudget(engine.level),
 			...(sessionId ? { sessionId } : {}),
+			...(apiKey ? { apiKey } : {}),
 		} as never);
 		for await (const event of stream) {
 			if (event.type === "done") {
@@ -198,21 +213,26 @@ export type InterpretOutcome =
 	| { kind: "no key" }
 	| { kind: "reply not understood"; length: number; brace: boolean }
 	| { kind: "empty reply, asked again" }
+	| { kind: "empty reply" }
 	| { kind: "unclear" };
 
 /**
  * The one log line for a request that didn't end in a usable reading. It
  * names the model, the mode and what went wrong; never the learner's words,
  * the question, its options or the model's reply (for a reply it couldn't
- * read: its length and whether it held a "{").
+ * read: its length and whether it held a "{"). `asking`, when the fast
+ * listener failed and the session's model is asked next, names that model.
  */
-export function interpretLogLine(model: string, mode: InterpretMode, outcome: InterpretOutcome): string {
+export function interpretLogLine(model: string, mode: InterpretMode, outcome: InterpretOutcome, asking?: string): string {
 	const what = outcome.kind === "model failed" ? (outcome.detail ? `model failed: ${outcome.detail}` : "model failed")
 		: outcome.kind === "timeout" ? `timeout after ${outcome.seconds} s`
 		: outcome.kind === "reply not understood" ? `reply not understood (length ${outcome.length}, ${outcome.brace ? "has" : "no"} "{")`
 		: outcome.kind;
-	return `[LearnHarness] Voice interpret: ${model}; mode ${mode}; ${what}`;
+	return `[LearnHarness] Voice interpret: ${model}; mode ${mode}; ${what}${asking === undefined ? "" : `; asking ${asking}`}`;
 }
+
+/** The fast listener: its name for the log and the meter (provider:id), and its one call. */
+export interface InterpretListener { label: string; model: InterpretModel }
 
 export interface VoiceInterpretDeps extends Pick<VoiceLessonDeps, "chatKind" | "bodyTimeoutMs"> {
 	model?: InterpretModel;
@@ -224,6 +244,14 @@ export interface VoiceInterpretDeps extends Pick<VoiceLessonDeps, "chatKind" | "
 	/** The log line's writer (console.warn) and the model's name in it (the session's conversation model). */
 	log?: (line: string) => void;
 	modelLabel?: (chatId: string) => string;
+	/**
+	 * The fast listener, asked before `model`; null for none. Left out: the
+	 * server's own (productionListener) when `model` is left out too, none when
+	 * a `model` is given (a scripted model never meets a real one).
+	 */
+	listener?: InterpretListener | null;
+	/** The fast listener's time (VOICE_LISTENER_TIMEOUT_MS by default). */
+	listenerTimeoutMs?: number;
 }
 
 interface Running { controller: AbortController }
@@ -266,6 +294,43 @@ const productionModel: InterpretModel = async (call) => {
 	const model = `${engine.model.provider}:${engine.model.id}`;
 	return interpretOnEngine(engine, call, (usage) => recordInterpretUsage(call.chatId, model, usage));
 };
+
+/**
+ * The server's fast listener, or null when there is none: no OpenAI API key
+ * (read as the voice call reads it, keyValue("OPENAI_API_KEY"); an empty one
+ * counts as none), VOICE_LISTENER_MODEL not in the catalog, or the session's
+ * own model is that very model on the API key (then one call: the session's
+ * model, as before). The API-key provider "openai" only: pi-ai's own stream,
+ * never the ChatGPT bridge (no lease, no dispatch, no catalog refresh). The
+ * key goes only into the request's options; never into a log line, an error
+ * or an answer.
+ */
+export function productionListener(chatId: string): InterpretListener | null {
+	const key = keyValue("OPENAI_API_KEY");
+	if (!key || !key.trim()) return null;
+	const spec = resolveConversationSpec(stores.chatStore.getChat(chatId)?.settings, effectiveSettings().models.strong);
+	if (spec?.provider === "openai" && spec.id === VOICE_LISTENER_MODEL) return null;
+	if (!piModels().getModel("openai", VOICE_LISTENER_MODEL)) return null;
+	let engine: PiEngine;
+	try { engine = piEngineForSpec({ provider: "openai", id: VOICE_LISTENER_MODEL, thinkingLevel: "off" }, false, { captured() {}, beforeDispatch() {}, noDispatch() {} }); }
+	catch { return null; }
+	const label = `${engine.model.provider}:${engine.model.id}`;
+	return { label, model: (call) => interpretOnEngine(engine, call, (usage) => recordInterpretUsage(call.chatId, label, usage), key) };
+}
+
+/** The promise, or a rejection the moment the signal aborts (a call that ignores its signal can't hold the route). */
+function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+	promise.catch(() => undefined);
+	if (signal.aborted) return Promise.reject(new Error("aborted"));
+	return new Promise<T>((resolve, reject) => {
+		const onAbort = () => reject(new Error("aborted"));
+		signal.addEventListener("abort", onAbort, { once: true });
+		promise.then(
+			(value) => { signal.removeEventListener("abort", onAbort); resolve(value); },
+			(err: unknown) => { signal.removeEventListener("abort", onAbort); reject(err); },
+		);
+	});
+}
 
 /**
  * One entry on the session's meter for one interpreter model call, in the
@@ -330,12 +395,52 @@ export async function voiceLessonInterpretResponse(request: Request, chatId: str
 	const { system, user } = interpreterPrompt(mode as InterpretMode, question, text.trim());
 	const timeoutMs = deps.timeoutMs ?? VOICE_INTERPRET_TIMEOUT_MS;
 	const deadline = Date.now() + timeoutMs;
-	const log = (outcome: InterpretOutcome) => {
-		let model = "unknown";
-		try { model = (deps.modelLabel ?? (deps.model ? () => "scripted" : interpretModelLabel))(chatId); } catch { /* the label is best effort */ }
-		(deps.log ?? ((line: string) => console.warn(line)))(interpretLogLine(model, mode as InterpretMode, outcome));
+	const sessionLabel = () => {
+		try { return (deps.modelLabel ?? (deps.model ? () => "scripted" : interpretModelLabel))(chatId); } catch { return "unknown"; /* the label is best effort */ }
 	};
+	const writeLine = deps.log ?? ((line: string) => console.warn(line));
+	const listener = deps.listener !== undefined ? deps.listener : deps.model ? null : productionListener(chatId);
+	// Whose call is under way: a timeout of the one limit is logged under its name.
+	let current: string | null = null;
+	const log = (outcome: InterpretOutcome) => writeLine(interpretLogLine(current ?? sessionLabel(), mode as InterpretMode, outcome));
 	try {
+		if (listener) {
+			current = listener.label;
+			const fastMs = deps.listenerTimeoutMs ?? VOICE_LISTENER_TIMEOUT_MS;
+			const fast = new AbortController();
+			const stopFast = () => fast.abort();
+			controller.signal.addEventListener("abort", stopFast, { once: true });
+			const fastTimer = setTimeout(stopFast, fastMs);
+			(fastTimer as { unref?: () => void }).unref?.();
+			let failed: InterpretOutcome;
+			try {
+				const raw = await untilAborted(listener.model({ chatId, system, user, signal: fast.signal }), fast.signal);
+				if (controller.signal.aborted) throw new Error("aborted");
+				if (!raw.trim()) failed = { kind: "empty reply" };
+				else {
+					const { interpretation, understood } = readInterpretation(raw, mode as InterpretMode, question);
+					if (understood) {
+						// The fast listener's reading that fits is the answer, unclear included.
+						if (interpretation.kind === "unclear") {
+							log({ kind: "unclear" });
+							return json({ interpretation, outcome: "unclear" });
+						}
+						return json({ interpretation });
+					}
+					failed = { kind: "reply not understood", length: raw.length, brace: raw.includes("{") };
+				}
+			} catch (err) {
+				// A newer utterance, the page going away or the one limit: no backup call.
+				if (controller.signal.aborted) throw err;
+				failed = fast.signal.aborted ? { kind: "timeout", seconds: Math.round(fastMs / 100) / 10 }
+					: { kind: "model failed", detail: err instanceof InterpretFailure ? err.classification : failureClass(err) };
+			} finally {
+				clearTimeout(fastTimer);
+				controller.signal.removeEventListener("abort", stopFast);
+			}
+			current = null;
+			writeLine(interpretLogLine(listener.label, mode as InterpretMode, failed, sessionLabel()));
+		}
 		const model = deps.model ?? productionModel;
 		let raw = await model({ chatId, system, user, signal: controller.signal });
 		if (controller.signal.aborted) throw new Error("aborted");
