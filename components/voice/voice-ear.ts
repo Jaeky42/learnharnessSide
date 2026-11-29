@@ -43,7 +43,9 @@ import {
 	ASK_CONFIDENCE_AGAIN_NOTE,
 	ASK_CONFIDENCE_NOTE,
 	CONFIDENCE_ON_SCREEN_NOTE,
+	isOptionWords,
 	isVoiceEcho,
+	looseChoice,
 	recogniseAnswer,
 	recogniseConfidence,
 	UNCLEAR,
@@ -70,10 +72,14 @@ export type EarContext =
  * row for one question stops the asking back (the voice says once that answers
  * can't be taken by voice now; the box stays usable by tap).
  */
-export type ReadingFailure = "model_failed" | "timeout" | "no_model" | "no_key" | "empty_reply";
-export const READING_FAILURES: readonly ReadingFailure[] = ["model_failed", "timeout", "no_model", "no_key", "empty_reply"];
-/** A reading, and when it is "unclear" because the service failed, why. */
-export type EarReading = VoiceInterpretation & { failure?: ReadingFailure };
+export type ReadingFailure = "model_failed" | "timeout" | "no_model" | "no_key" | "empty_reply" | "no_call";
+export const READING_FAILURES: readonly ReadingFailure[] = ["model_failed", "timeout", "no_model", "no_key", "empty_reply", "no_call"];
+/**
+ * A reading, and when it is "unclear" because the service failed, why;
+ * `unread` when the model replied but its reply didn't fit. Either way the
+ * model couldn't read the words, and the trial's reading (looseChoice) may.
+ */
+export type EarReading = VoiceInterpretation & { failure?: ReadingFailure; unread?: boolean };
 
 export interface InterpretRequest {
 	signal: AbortSignal;
@@ -281,9 +287,12 @@ export class VoiceEar {
 		if (this.disposed) return;
 		this.last = { utterance: heard, at: this.deps.now() };
 		if (this.used.has(heard.id)) return;
-		// The voice's own words, heard back: in every mode, before anything else.
-		if (isVoiceEcho(heard.text, this.deps.recentVoice())) return;
 		const context = this.deps.context();
+		// The voice's own words, heard back: in every mode, before anything else;
+		// but with a question open, never an answer the fixed rules take or an
+		// option's own words (the learner repeats what the voice just read).
+		const answerLike = context.kind === "question" && (recogniseAnswer(heard.text, context.question) !== null || isOptionWords(heard.text, context.question));
+		if (!answerLike && isVoiceEcho(heard.text, this.deps.recentVoice())) return;
 		if (context.kind === "none") return;
 		if (context.kind === "idle") {
 			const utterance = this.supersede(heard, "idle", true);
@@ -321,6 +330,14 @@ export class VoiceEar {
 			return this.answer(context, result);
 		}
 		if (result.kind !== "unclear") { this.failures = null; return; } // a question for the tutor, or one for the voice: nothing is sent
+		// The model couldn't read the words: the trial's reading of a letter or an option's words, if it finds one.
+		if ((result.failure || result.unread) && !confidenceMode) {
+			const loose = looseChoice(utterance.text, question);
+			if (loose !== null) {
+				this.used.add(utterance.id);
+				return this.answer(context, { kind: "answer", options: [loose], confidence: null, thinking: null });
+			}
+		}
 		if (this.serviceFailed(toolCallId, result.failure)) return;
 		if (this.toScreen.has(toolCallId)) return; // the voice already said to answer on the screen
 		if (confidenceMode && this.awaiting) {
