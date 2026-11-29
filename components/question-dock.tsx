@@ -56,6 +56,7 @@ import {
 } from "@/components/question-layout";
 import { useQuestionLayout, type QuestionLayoutRequest } from "@/components/use-question-layout";
 import { captureReadingPosition, holdAcrossSwitch, restoreReadingPosition, revealFocused, trackReadingPosition, visibleFocused } from "@/components/dock-switch";
+import { appendSpokenText, removeSpokenText, type SpokenMark } from "@/components/voice/voice-ear"; // FORK (voice)
 
 export type { QuestionLayoutRequest } from "@/components/use-question-layout";
 
@@ -246,6 +247,13 @@ export interface QuestionVoiceHandle {
 	apply(draft: QuestionVoiceDraft, submit: boolean): Promise<boolean>;
 	/** The confidence on the bar now (a stop). */
 	confidence(): number;
+	/** Whether the form holds an answer it could send (an option, "I don't know", Other's words, or a written answer). */
+	hasAnswer(): boolean;
+	/** The learner's spoken words appended to the visible field (Your thinking; Your answer for a question
+	 *  answered in words), as dictation lands. A mark to take them out again, or null when there was nothing. */
+	appendSpoken(words: string): SpokenMark | null;
+	/** Those words taken out again, if they are still there unchanged; false when they couldn't be found. */
+	removeSpoken(mark: SpokenMark): boolean;
 }
 
 export function QuestionDock({
@@ -651,6 +659,28 @@ function QuestionDockForm({
 				return new Promise<boolean>((resolve) => { voiceSubmitRef.current = resolve; });
 			},
 			confidence: () => CONFIDENCE_STOPS[formValues.current.confIdx] ?? CONFIDENCE_STOPS[DEFAULT_CONFIDENCE_INDEX]!,
+			hasAnswer: () => {
+				const { sel, other } = formValues.current;
+				return currentQuestion.current.mode === "text" ? answerTextRef.current.trim().length > 0
+					: sel.dontKnow || (sel.otherSelected && other.trim().length > 0) || sel.selected.size > 0;
+			},
+			// Ref-first, as dictation lands: a submit right after reads the words.
+			appendSpoken(words) {
+				const textMode = currentQuestion.current.mode === "text";
+				const added = appendSpokenText(textMode ? answerTextRef.current : thinkingTextRef.current, words);
+				if (!added) return null;
+				if (textMode) { answerTextRef.current = added.value; setText(added.value); }
+				else { thinkingTextRef.current = added.value; setThinking(added.value); }
+				return added.mark;
+			},
+			removeSpoken(mark) {
+				const textMode = currentQuestion.current.mode === "text";
+				const next = removeSpokenText(textMode ? answerTextRef.current : thinkingTextRef.current, mark);
+				if (next === null) return false;
+				if (textMode) { answerTextRef.current = next; setText(next); }
+				else { thinkingTextRef.current = next; setThinking(next); }
+				return true;
+			},
 		};
 		voice.current = handle;
 		return () => {
