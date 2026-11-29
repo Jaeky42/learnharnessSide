@@ -194,13 +194,23 @@ describe("through the route, on the session's own model", () => {
 		const chatgpt = make({ provider: "chatgpt", id: chatgptModel.id });
 		const ok = await ask(chatgpt, "SECRET-SAID bee");
 		assert.equal(ok.status, 200);
+		// The call's tokens are on the session's meter, as a Tutor answer's are: one entry, one step.
+		const turns = chatStore.getChat(chatgpt)!.turns ?? [];
+		assert.equal(turns.length, 1);
+		assert.equal(turns[0]!.model, "chatgpt:gpt-5");
+		assert.equal(turns[0]!.messageId, turns[0]!.id);
+		assert.match(turns[0]!.id, /^voice_interpret_/);
+		assert.deepEqual(turns[0]!.steps, [{ inputTokens: 4, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0, cacheWrite1hTokens: 0, reasoningTokens: 0 }]);
+		assert.equal(chatStore.getChat(chatgpt)!.messages.length, 2, "nothing else in the record changed");
 		const reading = ((await ok.json()) as { interpretation: { kind: string; options?: number[] } }).interpretation;
 		assert.equal(reading.kind, "answer");
 		assert.deepEqual(lines, [], "no line for a reading");
 		delete process.env.ANTHROPIC_API_KEY;
-		const noKey = await ask(make({ provider: "anthropic", id: "claude-sonnet-4-5" }), "SECRET-SAID bee");
+		const noKeyChat = make({ provider: "anthropic", id: "claude-sonnet-4-5" });
+		const noKey = await ask(noKeyChat, "SECRET-SAID bee");
 		process.env.ANTHROPIC_API_KEY = "test-anthropic-key-presence";
 		assert.equal(noKey.status, 503);
+		assert.equal(chatStore.getChat(noKeyChat)!.turns, undefined, "a request refused before the model adds nothing to the meter");
 		assert.equal(((await noKey.json()) as { code: string }).code, "no_key");
 		assert.deepEqual(lines, ["[LearnHarness] Voice interpret: anthropic:claude-sonnet-4-5; mode answer; no key"]);
 		script = ["error"];

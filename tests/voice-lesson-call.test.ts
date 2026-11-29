@@ -7,6 +7,10 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
 	DELEGATION_NOT_YET,
+	callFigure,
+	EMPTY_CALL_METER,
+	formatCallFigure,
+	LIVE_PRICE_PER_MINUTE,
 	VOICE_ALIVE_EVERY_MS,
 	VOICE_ECHO_WINDOW_MS,
 	VOICE_QUIET_MS,
@@ -262,5 +266,50 @@ describe("a lesson call", () => {
 		h.advance(VOICE_HANDOVER_QUIET_MS + 300);
 		h.tutorSays("Second.");
 		assert.deepEqual(h.call.getState().captions.map((c) => c.text), ["First part goes on.", "Second."]);
+	});
+});
+
+describe("Phase 3: the current call's time and cost", () => {
+	it("the figure's format", () => {
+		assert.equal(formatCallFigure({ seconds: 0, cost: 0 }), "0:00 · $0.00");
+		assert.equal(formatCallFigure({ seconds: 59, cost: 0.049 }), "0:59 · $0.05");
+		assert.equal(formatCallFigure({ seconds: 192, cost: 0.16 }), "3:12 · $0.16");
+		assert.equal(formatCallFigure({ seconds: 3600, cost: 3 }), "1:00:00 · $3.00");
+		assert.equal(formatCallFigure({ seconds: 3723, cost: 3.1 }), "1:02:03 · $3.10");
+		assert.equal(formatCallFigure({ seconds: 5, cost: 0.004 }), "0:05 · <$0.01");
+	});
+	it("the page's clock before the service reports: active time at the active price, paused time left out", () => {
+		assert.equal(callFigure(EMPTY_CALL_METER, 1000), null, "nothing before the call went live");
+		const meter = { ...EMPTY_CALL_METER, liveAt: 0, pausedMs: 60_000 };
+		assert.deepEqual(callFigure(meter, 180_000), { seconds: 180, cost: 2 * LIVE_PRICE_PER_MINUTE.active });
+		assert.deepEqual(callFigure({ ...meter, pausedAt: 120_000 }, 180_000), { seconds: 180, cost: 1 * LIVE_PRICE_PER_MINUTE.active }, "a pause under way counts too");
+		assert.deepEqual(callFigure({ ...meter, endedAt: 120_000 }, 999_999), { seconds: 120, cost: 1 * LIVE_PRICE_PER_MINUTE.active }, "the clock stops when the call ends");
+	});
+	it("the service's usage once it reports, with its active and paused breakdown", () => {
+		const meter = { ...EMPTY_CALL_METER, liveAt: 0, usage: { seconds: 180, active_seconds: 120, paused_seconds: 60 } };
+		assert.deepEqual(callFigure(meter, 999_999), { seconds: 180, cost: 2 * LIVE_PRICE_PER_MINUTE.active + 1 * LIVE_PRICE_PER_MINUTE.paused });
+	});
+	it("the call keeps it from session.started, takes the service's usage, counts pauses, and starts again at zero", async () => {
+		const h = voiceCallHarness();
+		assert.equal(h.call.getState().meter.liveAt, null);
+		await h.goLive();
+		const liveAt = h.call.getState().meter.liveAt!;
+		h.advance(30_000);
+		assert.equal(callFigure(h.call.getState().meter, liveAt + 30_000)!.seconds, 30);
+		h.channel.deliver({ type: "session.paused" });
+		h.advance(60_000);
+		h.channel.deliver({ type: "session.resumed" });
+		assert.equal(h.call.getState().meter.pausedMs, 60_000);
+		h.channel.deliver({ type: "session.usage.updated", usage: { seconds: 95, active_seconds: 35, paused_seconds: 60 } });
+		assert.deepEqual(h.call.getState().meter.usage, { seconds: 95, active_seconds: 35, paused_seconds: 60 });
+		assert.equal(formatCallFigure(callFigure(h.call.getState().meter, 0)!), "1:35 · $0.05");
+		await h.call.end();
+		await h.flush();
+		assert.notEqual(callFigure(h.call.getState().meter, 0), null, "the last figure stays after the call");
+		const again = h.call.start();
+		assert.equal(h.call.getState().meter.liveAt, null, "a call started again starts at zero");
+		assert.equal(h.call.getState().meter.usage, null);
+		await h.flush();
+		await again;
 	});
 });

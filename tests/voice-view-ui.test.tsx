@@ -446,6 +446,29 @@ describe("Phase 2 fix round: the question box refusing a send", () => {
 	});
 });
 
+describe("Phase 3: the call's time and cost in the view", () => {
+	it("nothing before the call went live; the figure once it has; the service's usage preferred; nothing stored", async () => {
+		const h = voiceCallHarness({ chatId: "c6" });
+		const host = document.createElement("div");
+		document.body.appendChild(host);
+		const root = createRoot(host);
+		roots.push({ root, host });
+		(globalThis.localStorage as Storage).clear();
+		await act(async () => root.render(
+			<InteractionLayersProvider><VoiceView chatId="c6" messages={[]} busy={false} pending={null} pluginQuestionOpen={false} onSubmitAnswer={() => undefined} onClose={() => undefined} createCall={() => h.call} /></InteractionLayersProvider>,
+		));
+		await h.flush();
+		assert.equal(host.querySelector("[data-voice='cost']"), null, "no figure before a call went live");
+		await act(async () => { h.channel.open(); h.channel.deliver({ type: "session.started" }); });
+		const cost = () => host.querySelector("[data-voice='cost']")?.textContent ?? null;
+		assert.match(cost() ?? "", /^0:0\d · (\$0\.00|<\$0\.01)$/);
+		await act(async () => { h.channel.deliver({ type: "session.usage.updated", usage: { seconds: 192, active_seconds: 192 } }); });
+		assert.equal(cost(), "3:12 · $0.16");
+		assert.equal(host.querySelector("[data-voice='cost']")?.getAttribute("aria-label"), null, "plain text, no label");
+		assert.equal((globalThis.localStorage as Storage).length, 0, "nothing stored");
+	});
+});
+
 describe("the lesson screen and server mode", () => {
 	it("the server-mode read lives in the talk control, not in the lesson screen's render", async () => {
 		const { readFileSync } = await import("node:fs");
