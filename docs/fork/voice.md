@@ -1,0 +1,301 @@
+# Voice in a lesson
+
+A teaching lesson on the server's site can be taken as a spoken conversation. The talk control opens a full-screen voice view: a board, live captions, the lesson's own question box, Mute and End. The learner's chosen model still writes the lesson; OpenAI's GPT-Live speaks it and listens. "Back to text" returns to the written lesson, which holds everything that happened.
+
+**State.**
+- Built: Phase 0 (the trial page), Phase 1 (the lesson speaks; answers by tap) and Phase 2 (answers, confidence, reasons, messages and questions by voice; the teacher's note). The plan, with the phases as built, is `docs/fork/plans/voice-session-plan.md`.
+- **Phases 1 and 2 are on the server's branch `claude/pensive-goldberg-7dty2m` only**, not on `side-tutor`: no Windows release, no `:latest` image. A push to that branch updates the owner's server ("Updating from GitHub after a push" in `docs/fork/server.md`).
+- **Neither phase has run against the real voice service.** Phase 1's first real call failed at once on the pause setting (180 seconds; the service takes at most 60); the fix went with Phase 2 and has not been tried either.
+- Phase 3 (the voice and the GPT-Live version as per-device settings, the minutes used and their cost, removing the trial page, an independent review of the session route, the ship to both branches) is being built. **Nothing of it is described here as existing.** Until it lands the model and the voice are fixed by the server, and no minutes or cost are counted or shown.
+
+## What it is and where it shows
+
+- **The talk control** (`components/voice/voice-talk.tsx`): an icon (no word) in the lesson's top bar beside Notes. It renders only where `useServerMode()` is true and the session is a teaching one; the desktop app, a practice session and a browser on a desktop copy never show it. The server-mode read lives in that leaf, so the lesson screen reads nothing new.
+- **The voice view** (`components/voice/voice-view.tsx`, `VoiceView`; mounted by `components/chat.tsx` only while open): a layer over the lesson at every width, phone first. From the top: a status line and Back to text; the board (`voice-board.tsx`); the real question box (`QuestionDock`) while a question is open; the captions; Mute (Unmute), End, and Carry on while the call is paused.
+  - **One lesson, two views.** What is taught, asked and answered is the lesson's own record: an answer by tap takes the text view's answer path, a spoken message is sent as typing it would be, and Back to text shows all of it. Back to text and End both end the call.
+  - **The lesson under it is `inert`** (`[data-session-surface]`) and the view is a modal interaction layer: the lesson's shortcuts (F2, find, dictation, the Drawing Pad) do nothing, the notes shortcut is ignored while it is open, and Esc is claimed and does nothing. No Tutor bubble and no notes drawer in it.
+  - **With a question open** the board is as tall as its visuals (at most a third of the view, scrolling inside) and the question box takes the rest; the captions shrink to two lines. The captions show the last six lines of both sides, "You" and "Tutor" (`LIVE_SPEAKER_LABEL`).
+  - **What only the text view shows:** a plugin's question (Coding questions), interactive demos and generated figures. The view says "This one needs the text view." under the board for a plugin's question, and the voice is told in a sentence for each of the three ("Words handed to the voice" below).
+- **Nothing is stored or synced.** No browser storage, no new field in the chat record, no sync change: the sync protocol stays 3 and the chat format 2. The voice's own words are not stored; the captions live in memory. The one new field anywhere is the per-turn `voice` flag on a turn's input, which is dropped before the record ("The teacher's note").
+- **Server's site only** (phone, tablet and a computer's browser); the Windows app has no talk control. One OpenAI key, on the server.
+- **Paying:** an OpenAI API key (Settings → Providers on the server), billed by the minute: 0.05 dollars a minute active, 0.02 paused, by the second, with 15 seconds charged at each session's start. The app's ChatGPT sign-in can't be used: it hands out a token only for a model in the account's own catalog, and that catalog on the owner's server lists no voice model.
+
+### The owner's decisions and approved words
+
+Decision numbers are the plan's; its table has the replaced rows.
+
+- **The direction:** "i'd want it to be like option c, where it's like a natural conversation. this would primarily be a phone feature".
+- **1, who teaches: "My model prepares, voice delivers."** The learner's chosen model decides what is taught (the plan, each step, the questions and their correct answers); the voice model speaks it and handles the back-and-forth; what goes beyond the step is put to the learner's model. Over the voice model teaching alone ("wouldn't that mean i'd have no underlying control of which model is being used to teach me?") and over a pipeline with no speech-to-speech model.
+- **2 and 2b, the voice model:** OpenAI, and of its two voice products **GPT-Live** (over Realtime, and over a trial of both).
+- **3b, where it lives** (it replaced "a session kind of its own"): "i think i want to have the voice mode to be within the lession", then "can this be done to have that separate board, but it maintains continuity by being within the lesson itself?". A voice view of the lesson with its own board, switched at any point. The owner was told: the lesson's running text isn't visible in the voice view; a step with no formula or diagram gives the board nothing new; a first version shows all of a step's visuals together.
+- **4, what it is for:** any teaching lesson, from its first turn or from any later point. **6:** a board plus live captions. **8:** the server's site; the Windows app has no talk control.
+- **Rules approved with the plan:** 1, the control is an icon in the top bar beside Notes; 2, teaching lessons only; 4, captions are live only; 5, what only the text view shows is said to need it; 10, no Tutor bubble and no notes drawer in the view; 11, research, demos and figures the teacher starts carry on while the view is open, and their results show in the text view.
+- **The words on screen** (`src/core/voice/screens.ts`; approved with Phase 1, "i approve them"; change one only with the owner's approval). Where the same thing is said, the trial's words are reused (`VOICE_TRIAL_TEXT` in `src/core/voice/live.ts`).
+  - The talk control's tooltip and label: "Talk through the lesson".
+  - Buttons: "Back to text", "End", "Mute", "Unmute", "Carry on" (shown while the call is paused after silence; a tap wakes it).
+  - The status line: "Asking for the microphone…", "Connecting…", "Listening", "Microphone off", "Paused. Speak or tap Carry on.", "Call ended."
+  - How a call ended or failed: "This server has no OpenAI API key. Add one in Settings → Providers, then try again.", "The microphone was refused. Allow it for this site, then try again.", "The call failed.", "The call dropped.", "The call ended after 2 hours.", "The call ended after 10 minutes paused.", "The voice ended the call.", "Too many voice calls are open on this server. End one, or wait a few minutes."
+  - Under the board for a plugin's question: "This one needs the text view."
+  - Labels for screen readers: "Voice", "Board", "Captions".
+
+### Rulings, limits and open items
+
+- **Rulings made while building (for the owner to review):** the multi-select question shows no letters on screen, and the voice still reads A, B, C by position; a check that waits behind Open in the text view is shown open in the voice view (the text view's own fold state is unchanged); **Esc does nothing in the voice view** (its meaning is the owner's to decide); with a question open the board is as tall as its visuals, at most a third.
+- **Risks the owner has been told:** a lesson written for the eye, spoken (how well a formula-heavy step works by ear is untried); the board shows a step's visuals together, not each at the moment the voice reaches it; the sound goes from the phone to OpenAI; on the iPhone's home-screen app a call runs only while the app is on screen.
+- **Not checked / only the owner's iPhone can show:** the real voice service with a real lesson, a real microphone, the loudspeaker, the iPhone's home-screen app; the real server's voice routes from a browser. What was run is under "Checked, and not" in each phase of the plan.
+
+## The call
+
+- **The browser makes a WebRTC offer** (`components/voice/lesson-call.ts`, `LessonCall`, on the trial's browser types in `live-call.ts`): the microphone track (echo cancellation, noise suppression and automatic gain on), and a data channel named `oai-events`. It posts the offer to this server, which posts it to OpenAI and hands back the answer. There is no client secret: **the key never reaches the browser**, is never in an answer, an error or a log line, and nothing that identifies the learner or the lesson is sent to OpenAI.
+- **Routes** (`app/api/chats/[id]/voice/{session,alive,hangup}`, all in `src/server/voice-lesson.ts`): `POST …/session {sdp}` returns `{sessionId, sdp}`; `…/alive {sessionId}`; `…/hangup {sessionId}`. Each needs server mode (404 otherwise), the app's own header `x-learnharness-voice: 1`, a session that exists and is a teaching one (409 `not_teaching`), and a body read within 5 seconds and 256,000 characters. They sit behind the login and the same-site `Origin` rule like any write. Starting a call and the keep-alive are writes under `/api/chats/<id>`, so the held-session rule refuses them on a session another device holds, and the page's `fetchHere` moves the session here before the start. **Hang-up is left out of that rule** (`sessionWritePath` in `src/server/sync/engine.ts`, `FORK (voice)`), so a call can be ended after its lesson moved.
+- **The session's settings are the server's alone** (`lessonSessionConfig`, `src/core/voice/lesson.ts`); the browser chooses nothing:
+
+  | Setting | Value | From |
+  |---|---|---|
+  | model | `gpt-live-1.1` | `LIVE_DEFAULT_MODEL` (`live.ts`) |
+  | voice | `marin` | `LIVE_DEFAULT_VOICE` |
+  | instructions | the approved text below | `VOICE_LESSON_INSTRUCTIONS` |
+  | delegation | `{type: "client"}`: the voice has no tools; it hands a question over and the page answers | |
+  | `idle_timeout_s` | 60 | `VOICE_IDLE_TIMEOUT_S` |
+  | `wake_policy` | speech | |
+  | `store` | false | |
+
+- **Silence.** After 60 seconds with nobody speaking the service pauses the call (`session.paused`; speech or a tap on Carry on wakes it: `session.resumed`). The page ends a call that has stayed paused 10 minutes (`VOICE_PAUSED_END_MS`). Paused time is billed at the lower rate. The service refuses any pause above 60 seconds, which is why the plan's 3 minutes is 60.
+- **The timers.** The page sends a keep-alive every 60 seconds (`VOICE_ALIVE_EVERY_MS`); the server ends a call whose page has said nothing for 10 minutes (`VOICE_SERVER_LEASE_MS`) and any call 2 hours old (`VOICE_SERVER_MAX_MS`); the page has its own 2-hour limit. A keep-alive answered 404 or 409 (the server restarted, or the session moved) ends the call with "The call dropped.". A session that moves to another device ends the call at once, not at the next keep-alive (`call.end("moved")` in `VoiceView`).
+- **One call per lesson:** a new call for a lesson hangs up the old one (a reload, a second tab); a second start while one is starting is refused (409 `starting`); at most 8 lesson calls at once on a copy (429 `too_many`, `VOICE_MAX_CALLS`). A second holder check runs after OpenAI answers; a session that moved meanwhile has its new call hung up.
+- **Ending.** End and Back to text send `session.close` on the channel, close the channels, the connection and the microphone, and post the hang-up; the server hangs up at OpenAI (`hangupAtOpenAI`, reused from the trial). The tab closing (`pagehide` not kept for back/forward) does the same with a `keepalive` request (`pageGone`). A call that fails closes its session too.
+- **Leaving the app without closing it:** the page hides. The voice's sound is muted, the model is told silently that the learner is away, and nothing but silent context is handed over; on return it is told to recap in a sentence and carry on ("Words handed to the voice" below). The trial showed the voice playing on while the microphone was cut.
+- **What the server remembers** is in memory only (a restart forgets it): each call it opened with its chat, so a keep-alive or hang-up is refused unless this server opened it for that chat. The timers never keep the process alive.
+
+### The owner's decisions and approved words
+
+- **7, the microphone:** always listening and the learner can interrupt; a mute button. The trial was on the loudspeaker and interrupting worked.
+- **Rule 3, the language is the lesson's** (it replaces "the voice follows the language the learner speaks", which the trial showed not to hold; with some voices the tutor spoke another language, so the instructions say which).
+- **Rule 8, silence:** a pause after silence, ending after a long pause, the server ending any call 2 hours old, a tap or speech waking a paused one. Whether to keep the pause at all is to be put to the owner once a call has been tried.
+- **Decision 14:** Phase 2 was built with the pause fix as one change ("can you just build phase 2 into this change") after the first real call failed and the owner held the fix's push back ("Not yet"). So voice in a lesson is broken on the server until both go.
+- **The voice's instructions** (`VOICE_LESSON_INSTRUCTIONS`, `src/core/voice/lesson.ts`; fixed for a call; approved with the plan; `tests/voice-lesson-route.test.ts` checks that it is what the session is opened with; change a word only with the owner's approval):
+
+> You are the voice of a tutor in a learning app. The learner sees a screen with a board and a question box. You do not decide what is taught: the app hands you the lesson piece by piece, and you say it.
+>
+> - Always speak the language the lesson material is written in, whatever your voice's own accent.
+> - Say each piece in your own words, naturally and briefly, the way a person explains something across a table. Do not add facts, examples or steps you were not given.
+> - Formulas, diagrams and tables are on the board. Point to them ("on the board you can see…"). Do not read symbols out one by one.
+> - When the learner speaks, stop and listen.
+> - If the learner asks you to repeat or rephrase something you were given, do it.
+> - If the learner asks anything that goes beyond what you were given, do not answer from your own knowledge. Say that you will check, and hand the question over.
+> - When you are given a question to ask, ask it and read its options with their letters. Never hint at the answer. You do not know the answer until you are told the result.
+> - When the learner answers, do not judge the answer yourself. Wait for the result, then tell them.
+> - While the next part is being prepared you may say so in a few words. Do not fill the wait with new material.
+
+### Rulings, limits and open items
+
+- **Rulings made while building (for the owner to review):** a keep-alive route, with the server ending a call whose page has gone quiet; one call per lesson and at most 8 at once; hang-up is not a session write (above); a moved lesson's call ends with "The call dropped." (the trial's sentence).
+- **The plan's 3-minute pause was refused by the service** ("Expected a value ≤ 60, but got 180"); it met only the stand-in before. Nothing else in the session's settings differs from the trial page's, which the service took. `src/server/voice-lesson.ts` and the opening of `src/core/voice/lesson.ts` still say "3-minute" in a comment; the constant is 60.
+- **Known limits:** a call created at OpenAI whose answer can't be read is one this server can't hang up; nothing hangs calls up when the server stops; the trial page's calls are capped apart from lesson calls; a multi-commentary queue, a commentary waking a paused call and silent context not cutting speech are assumptions about GPT-Live, read from OpenAI's Node library and one trial, not from its documentation; a maximum session length was not found.
+- **Not checked:** the two server timers in real time; the real pause setting with a real call.
+- Checked: `tests/voice-lesson-route.test.ts`, `voice-lesson-call.test.ts`, `voice-live-call.test.ts`; the record is "Checked, and not" in the plan's Phase 1 section.
+
+## What is spoken, and the board
+
+- **The teacher's step is spoken as it is written** (`src/core/voice/speak.ts`, pure, no timers: the clock is passed in). `SpeakDriver` reads snapshots of the lesson as the page shows it (its view messages, whether a turn is being written, the open question, whether the page is visible) and answers what to hand over next, each piece once and in lesson order. A piece is known by its place (the n-th prose block, the n-th visual, a question's tool call id), because a streamed message's id is not stable.
+- **The splitter** (`src/core/voice/blocks.ts`, `splitForVoice`) cuts the teacher's Markdown into prose and visual blocks. Display math (`$$…$$`, `\[…\]`), tables, code fences, mermaid, smiles, abc and tikz drawings and image-only lines are visual. It is safe on a message still streaming: for any prefix of a text its pieces are a prefix of the whole text's, and the last block is held back until it is certainly complete. A block counts only once it has been let go.
+- **Prose goes to the voice, at most 500 tokens at a time.** A prose block is cut at sentence ends into units of at most 400 estimated tokens (`VOICE_PIECE_MAX_TOKENS`), then each is wrapped in the hand-over's own words and fitted into one commentary of at most 500 (`VOICE_COMMENTARY_MAX_TOKENS`, GPT-Live's limit); a longer one goes in parts, each after the first as a continuation. The estimate never reads low (`estimateVoiceTokens`: three ASCII characters or one other character a token).
+- **Visual blocks go to the board, never to the voice.** The voice is told what the board now shows ("a formula", "2 diagrams") and to point to it; a note of that kind rides with the prose that follows it in the same step. The board (`voice-board.tsx`) draws the source with the lesson's own Markdown renderer, one scrolling column, and brings the newest into view.
+- **A step** is the teacher's writing from one learner input to the next: a learner message starts one, and so does every question. The board shows the visuals of the step of the last thing handed over; a new step with none clears it.
+- **The pacer** (`HandoverPacer`) lets the hand-overs out one commentary at a time. GPT-Live has no event that says an appended commentary has been spoken, so the next goes once the voice has spoken since the last one and both sides have been quiet for 1.2 seconds (`VOICE_HANDOVER_QUIET_MS`), or after 15 seconds with no word at all (`VOICE_HANDOVER_SILENT_MS`). Silent context (`session.thinking.append`) goes at once. Leaving and coming back go ahead of what is queued.
+- **While the teacher writes the next step:** when the voice has said a result, or the learner's spoken answer or message went to the teacher, and the teacher is still writing after 6 seconds of quiet (`VOICE_PREPARING_AFTER_MS`), the voice is told once to say that the next part is being prepared.
+- **Opening mid-lesson:** everything the lesson already shows counts as said; the voice gets the latest step as silent context (at most three commentaries' worth) and says in a sentence where the lesson stands; an open question is read. It does not go back over earlier steps. A paragraph still being written is spoken once it completes.
+
+### The owner's decisions and approved words
+
+- **Rule 9:** opening the voice view mid-lesson, the voice says in a sentence where the lesson stands, and reads the open question if there is one; it does not go back over earlier steps unless asked.
+- **Words handed to the voice** (`src/core/voice/handover.ts`; approved with Phase 1, "i approve them"; change a word only with the owner's approval). Each is commentary (the voice says it in its own words) unless marked silent (thinking: context the voice keeps and doesn't say). `{…}` is what the page fills in. The notes on questions, results and the learner's answers are under the next two sections.
+  - A piece of the teacher's prose: "Say this next, in your own words: {text}"; every part after the first: "Carry on with this, in your own words: {text}".
+  - Something is on the board: "The board now shows {a formula, 2 diagrams and a table}. Point the learner to it; don't read it out." (the names are "a formula" or "formulas", "a diagram" or "diagrams", "a table" or "tables", "some code" or "pieces of code").
+  - Only the text view shows it, one for each: "The next question can only be answered in the text view. Tell the learner so in a sentence, and wait.", "The lesson now has an interactive demo, which only the text view shows. Mention it in a sentence.", "The lesson now has a figure, which only the text view shows. Mention it in a sentence."
+  - Silent, the lesson's latest part when the view opens: "Context only, don't say it: the lesson's latest part reads: {text}".
+  - The first thing to say: at the start of the lesson, "The learner has just switched to voice, at the start of the lesson. Greet them in a sentence and say the first part is being prepared."; mid-lesson, "The learner has just switched to voice in the middle of the lesson. In one sentence, say where the lesson stands, using only the context you were given. Don't go back over earlier steps."
+  - Silent, the page is hidden: "The learner has left the screen and can't hear you. Stop talking and wait until you are told they are back."
+  - The page is shown again: "The learner is back. Recap in one short sentence where you were, then carry on."
+  - The next part is still being written: "The next part is still being prepared. Say so in a few words, then wait."
+  - A tap on Carry on: "The learner tapped to carry on. Say in a few words that you are listening."
+  - A delegation when the page has no answer for it (a fallback that the voice view does not use): "You can't look that up by voice yet. Tell the learner so in a sentence, and that they can ask the Tutor in the text view."
+
+### Rulings, limits and open items
+
+- **Rulings made while building (for the owner to review):** everything already complete counts as said when the view opens; a step runs from one learner input to the next, and a new step with no visuals clears the board; the pacer's numbers (1.2 seconds, 15 seconds); "the next part is being prepared" is said once and only after 6 seconds of quiet.
+- **Known limits:** a lesson step written at length is spoken in several commentaries, one after another, with the pacer's pauses; whether GPT-Live queues several commentaries, whether a commentary wakes a paused call and whether silent context cuts speech are assumptions about GPT-Live; a few seconds of waiting between steps will sometimes be heard.
+- **Only the owner's iPhone can show:** how a formula-heavy step sounds, whether the pacer's 1.2 seconds feels natural, and how the voice treats the board notes in a long lesson (the trial kept to a short script).
+- Checked: `tests/voice-blocks.test.ts` (the splitter, with the prefix property), `voice-speak.test.ts`, `voice-board.test.tsx`.
+
+## Questions and answers by tap
+
+- **A question opens in the real question box** inside the voice view (`QuestionDock`, expanded), and the voice is handed its text and options with their letters, in the order and with the letters the box shows (the same seeded shuffle: `voiceQuestionOf`). **The voice is never handed the answer while the question is open:** the function reads the question's words and options only, and `tests/voice-speak.test.ts` checks that the note for an open question, with the question's answer and explanation set to marker text, carries neither.
+- **An answer by tap goes through the lesson's own path** (`submitAnswer` in `components/chat.tsx`, the one the text view uses), with the reading-thinking text the text view keeps. A tap always works and wins over anything spoken; one answer is sent per question.
+- **The result is handed to the voice to say, once the learner answered** (`voiceResultOf`, from the graded answer the lesson saved): for multiple choice, whether the learner said they don't know, whether it was right, what they chose, what was right, and the teacher's explanation, as the page grades it; for an ask question with only options chosen, the choice; for a written answer or an ask question with words, only that it was sent (it is not judged); for a skipped question, that it was skipped. A result for a question answered before the view opened stays unsaid.
+- **The teacher's next step is spoken as it arrives;** the wait is covered by the result being spoken, then by the one "being prepared" note.
+
+### The owner's decisions and approved words
+
+- **5, answering a question:** "Sent at once; the voice asks back when unsure." A tap on the question box always works. The owner was told a misheard answer can be submitted and graded. Chosen over "marked, then I confirm" and over tap only. Decision 11b narrows "sent at once" to answers that carry a confidence ("Hearing the learner").
+- **15, the question note** (`askQuestion`; the sentence "The learner answers aloud or on the screen. Don't react to their answer; you will be told the result." replaces the approved "The learner answers on the screen."; the rest of the approved note is unchanged). Parts joined with spaces, `{…}` filled in:
+  - "Ask the learner this question, then wait. Don't hint at the answer. The learner answers aloud or on the screen. Don't react to their answer; you will be told the result."
+  - "Question: {prompt}", then the details if the question has any, then "Options: A: {label}. B: {label}." (letters as the box shows them);
+  - for a multi-select question: "More than one option can be chosen."; for a quiz: `They can also choose "I don't know".`; for a question with no options: "They answer in their own words."
+- **The result note** (`resultNote`; `{chosen}` and `{right}` are `"A: label"` in quotation marks, joined with " and "; the explanation part is added only when the teacher wrote one):
+  - right: "The learner answered {chosen}. That is correct. Tell them so. Explain in a sentence or two: {explanation}"
+  - wrong: "The learner answered {chosen}. That is not right; the answer is {right}. Tell them kindly. Explain in a sentence or two: {explanation}"
+  - I don't know: "The learner said they don't know. Tell them that's fine: the answer is {right}. Explain in a sentence or two: {explanation}"
+  - an ask question with options chosen: "The learner chose {chosen}. Acknowledge it in a few words."
+  - a written answer: "The learner sent their answer. Say in a few words that it is being looked at. Don't judge it."
+  - skipped: "The learner skipped the question. Acknowledge it in a few words."
+
+### Rulings, limits and open items
+
+- **A question still being written** is not handed over, and nothing after it is, until it is complete. A plugin's question is never read (the text view only).
+- **Known limits:** a misheard or cut-off spoken answer is submitted and graded (decisions 5 and 10); the result note for a quiz carries the right answer, which the voice is given only after the answer.
+- **Not checked:** the voice following "Never hint at the answer" and "do not judge the answer yourself" in a real lesson.
+- Checked: `tests/voice-speak.test.ts` (no path hands over an answer or explanation), `tests/voice-view-ui.test.tsx`.
+
+## Hearing the learner
+
+- **Utterances** (`src/core/voice/hear.ts`, pure; the clock is passed in). GPT-Live has no end-of-utterance event: `UtteranceCollector` joins the learner's `session.input_transcript.delta` fragments, and an utterance ends after a stretch with no new fragment: **1 second** for a single-choice answer and for the reply to "how sure are you" (`VOICE_ANSWER_SETTLE_MS`), **2 seconds** for a multi-select answer, a spoken explanation, a free answer and a message to the teacher (`VOICE_LONG_SETTLE_MS`).
+- **Not the voice's own echo** (`isVoiceEcho`): the call keeps the voice's words of the last 15 seconds. An utterance of three words or more is dropped when at least 0.6 of its neighbouring word pairs are in them. It runs first, in every mode. Fewer than three words is never taken for an echo (a bare "B" right after the options were read must reach the rules).
+- **The fixed rules come first** (`recogniseAnswer`, `recogniseConfidence`). They answer only when the **whole utterance** is one of the clear forms below, and return nothing otherwise; they never guess. The text may hold only letters, digits, whitespace and `. , ; : ! ? % $ € £ ¥ ' ’ - – —`; a question mark, the word "or", and a sign before a number (`-90`, `+90`) send it to the model. They apply to a question with options.
+  - **A choice:** a letter ("B", "b."), "option", "answer", "letter" or "choice" and a letter, optionally after "the" ("the answer is option B"); a position: "the second one", "the second", "first" to "eighth", "1st" to "6th", "the last one" ("last" needs "the" or a noun); a count only when the question has that many options and it is the whole utterance: "2", "number two", "option 2", "option two" (the bare words "two" or "5" alone go to the model); the option's own words, whole ("half as large"; an option whose label is one letter is read as a letter).
+  - **The letters "a" and "i"** are also English words: they count only right after "option", "answer" or "letter" (not after "the"), or as the first word of the utterance with nothing after it but a separator, "and" or "with". So "it's a", "I'd say a" and "a hundred percent" go to the model.
+  - **Lead-ins and hedges:** the lead-ins "it's", "it is", "I say", "I'd say", "I choose", "I pick", "I go with", "go with", "my answer is", "the answer is"; the hedges "I think", "I guess", "probably", "maybe" right before or right after the choice. Only these fillers may go with it: "um", "umm", "uh", "uhh", "er", "erm", "hmm", "ok", "okay", "please" anywhere, "so" as the very first word, and the separators the transcript gives. Anything else ("yes B", "B so", "B because …", an emoji) goes to the model.
+  - **Several options** for a multi-select question: plain choices joined by "and", "plus", a comma or nothing ("B and D", "B, C"). A single-select question takes one choice. A letter "a" or "i" or a count never joins another choice.
+  - **"I don't know"** for a quiz, whole: "I don't know", "I do not know", "don't know", "dunno", "no idea", "I have no idea", "I don't know the answer", "no clue", "I have no clue".
+  - **A confidence** only for a quiz, only after a choice: "percent" (or "%", "per cent") is required, after a number from 0 to 100 in digits or words ("90", "ninety", "seventy five", "a hundred"), with optional hedges before it ("about", "around", "maybe", "I'm", "roughly", "probably", "at least") and "sure", "confident", "certain" or "confidence" after it. It follows a separator (comma, full stop, "and", "with") or comes straight after a choice that isn't "a" or "i". "B, 90 percent", "B 90%", "B with ninety percent confidence" are taken; "B, 90" is not.
+  - **The reply to "how sure are you"** (`recogniseConfidence`): the whole utterance is a number, with "percent" optional from 20 up (`VOICE_BARE_CONFIDENCE_FLOOR`): "ninety", "um, I'm about 60 percent sure". "ten" or "three" alone go to the model.
+- **The interpreter** (decision 13): what the rules can't settle goes to the learner's own teaching model. `POST /api/chats/<id>/voice/interpret {text, mode, toolCallId?}` (`src/server/voice-interpret.ts`, `app/api/chats/[id]/voice/interpret`) runs one call on the session's own conversation model with no tools, at the lowest thinking level the model allows (an output cap of 400 tokens, 4,000 where the model must think) and a 20-second limit (the page waits 25). Modes: `answer`, `confidence` (after "how sure"), `idle` (no question open).
+  - **The server's checks:** server mode, a teaching chat, the app's header and the bounded body read as the other routes; the utterance at most 2,000 characters; a live voice call for this chat (409 `no_call`); the open question is read from the record, never from the client (409 `no_question` when none, `question_open` for an idle read with one open, `question_changed` when the named question is no longer the open one); one call at a time per chat: a newer utterance aborts the older (409 `superseded`). The prompt carries the question's words and options only, never its answer or explanation. Nothing is written or logged.
+  - **The reply is read strictly** (`parseInterpretation`, `src/core/voice/interpret.ts`): option numbers are integers, in range and distinct, at most one for a single-select question; "I don't know" only for a quiz; a confidence a number from 0 to 100, snapped to the bar's six stops (0, 30, 50, 70, 90, 100), only for a quiz; texts at most 2,000 characters; an idle read accepts only a message with text; anything that doesn't fit is "unclear".
+  - **On the page** (`browserInterpret`): a 409 is dropped silently; any other failure, the time limit included, reads as unclear, so the voice asks back.
+- **Confidence by voice** (decisions 11 and 11b). The level is snapped to the nearest of the six stops, **exactly between two going to the higher** (decision 16: "80 percent" is 90, "40 percent" is 50). A multiple-choice answer said with a confidence is sent at once. One said without: the option is marked in the question box, the bar stays, and the voice asks how sure; the next utterance is read for it (rules, then the interpreter); a second ask if it isn't understood; if that isn't understood either, the voice points to the bar and the answer stays marked for a tap on Submit answer. A tap on the bar while the voice is asking wins over what is said after. "I don't know" carries no confidence and is sent at once. A question with no bar (ask, explain) is sent at once.
+- **"Your thinking"** (decision 12): a reason said with the answer, as the interpreter reads it, is written into the box's field and goes with the answer. With no reason given the field stays empty; the voice never asks for it.
+- **How an answer is made** (`components/voice/voice-ear.ts`, `VoiceEar`): the option is marked in the real question box through a handle on `QuestionDock` (`QuestionVoiceHandle`, `FORK (voice)` in `components/question-dock.tsx`), the bar moves, and the answer goes through the box's own Submit path. If the box can't send it now (compaction, a submission under way) it is tried again every 500 ms for 10 seconds, then left marked for a tap and the voice says so. While words are being worked out the lesson's hand-overs are held. A newer utterance supersedes an older one still being worked out; for an answer in words or a message the older words are joined on.
+- **Messages to the teacher.** With no question open and the lesson waiting for the learner, what the learner says is read in `idle` mode (no fixed rules); a `message` is sent through the lesson's own send, as typing it would be, once the voice has been quiet for a second (`VOICE_QUIET_MS`) and has nothing queued; held more than 10 seconds it is dropped (`VOICE_MESSAGE_HOLD_MAX_MS`). While the teacher is writing, or for a plugin's question, nothing is read for the lesson.
+- **A question for the tutor** (the voice's delegation, `session.delegation.created`): the page takes the learner's words (the utterance under way, the last unused one if it ended within 15 seconds, else the next within 4 seconds), asks upstream's side-question route for the step on screen (`components/voice/voice-side.ts`, `POST /api/chats/<id>/side-chats`, the body the Tutor sends; the step's existing conversation if it has one), and hands the answer back bound to the delegation's id, as prose with formulas, diagrams and tables left out (the full answer is in the Tutor window). It limits one to 60 seconds, runs them one at a time in order, and stops when the view closes or the call ends. The exchange is an ordinary side conversation: the teacher receives it with its next turn, and its cost is added to the session's meter as for the Tutor. A failure or refusal hands back a sentence saying it couldn't be looked up. An utterance is used once: one sent as an answer or a message can't also be a delegation's question, and the reverse.
+
+### The owner's decisions and approved words
+
+- **7 and rule 7, the microphone and settle times:** always listening, interrupting allowed; a multi-select answer and a spoken explanation end after 2 seconds of silence, a number to tune on the owner's iPhone.
+- **10, a spoken explanation:** sent when the learner stops talking, like a multiple-choice answer (over "when I say I'm done", the recommendation, and over the voice asking "Is that your answer?"). The owner was told a long pause to think can be taken as the end, so a half explanation can be submitted and graded.
+- **11, confidence by voice:** "i want it to function purely by voice, so you should be able to say how confident you are and it can infer what confidence level that means". **11b:** a multiple-choice answer with no confidence said: the voice asks, then sends (over sending at once at the resting 50%, and over sending with no confidence). **12:** what the learner says with the answer fills "Your thinking"; the voice never asks for it.
+- **13, what works out what was said:** the learner's own teaching model, with the clear cases (a letter, an ordinal, a percentage) recognised at once by fixed rules (over OpenAI's Decisions on the same key, and over fixed rules only). The owner was told it is slower: 2 to 5 seconds between speaking and the answer being sent, more on a thinking model, on that model's tokens.
+- **16:** a confidence exactly between two stops goes to the higher stop (over the lower stop, the recommendation).
+- **The notes to the voice for the learner's answers** (`src/core/voice/handover.ts`; approved with Phase 2, "Approve both"; change a word only with the owner's approval). Each is a commentary:
+  - an answer said with no confidence (11b): "The learner chose an answer but didn't say how sure they are. Ask them in a few words how sure they are. Don't comment on the answer."
+  - the reply wasn't understood, asked once more: "That wasn't clear. Ask once more, briefly, how sure they are, for example as a percentage."
+  - still not understood, the answer stays marked for a tap: "Tell the learner in a sentence that they can set how sure they are on the screen and tap Submit answer."
+  - what was said couldn't be taken as an answer and nothing was sent (5): "What the learner said couldn't be taken as an answer, and nothing was sent. Ask them briefly to say their answer again."
+  - the answer to a question for the tutor, bound to the delegation's id: "Here is the answer to what the learner asked. Say it in your own words, briefly: {text}"
+  - the side question failed or was refused: "That couldn't be looked up just now. Tell the learner so in a sentence."
+- **The interpreter's prompt** (`interpreterPrompt`, `src/core/voice/interpret.ts`; approved with Phase 2, "Approve both"; short and literal, one JSON object back). It is given the open question's words and options only. `{…}` is what the server fills in.
+
+The system text, the same for all three modes:
+
+> You read what a learner said aloud in a spoken lesson and work out what they meant. You never answer the question yourself and never guess. Reply with one JSON object and nothing else.
+
+The reply's shape, `{shape}` below: `{"kind": …, "options": [numbers], "dontKnow": true or false, "text": string or null, "confidence": 0, 30, 50, 70, 90, 100 or null, "thinking": string or null}`
+
+The question, in the two modes that have one (`{question}`):
+
+> Question: {prompt}
+> Details: {details, when there are any}
+> Options, numbered from 0 in the order on screen:
+> {0 = A: label, one line for each}
+> Exactly one option may be chosen. (a multi-select question: More than one option may be chosen.)
+> An answer that is none of the options may be given in the learner's own words. (an ask question only)
+> The learner may also say they don't know. (a quiz only)
+
+With no options: "It is answered in the learner's own words."
+
+The user message, mode `answer`:
+
+> A question is open on the learner's screen.
+> {question}
+> The learner said: "{utterance}"
+> Reply with JSON of this shape: {shape}
+> - "answer": they answered. "options": the numbers of the options they chose. "dontKnow": true when they said they don't know. "text": their answer in their own words, when the question is answered in words or their answer is none of the options; otherwise null. "confidence": only when they said how sure they are, the nearest of 0, 30, 50, 70, 90, 100 (a value exactly between two goes to the higher); otherwise null. "thinking": only the reason they gave for their answer, in their words; otherwise null.
+> - "question": they asked the tutor something instead of answering. A question is never an answer.
+> - "to-voice": they asked the voice itself to repeat, slow down or wait.
+> - "unclear": you can't tell what they answered.
+
+Mode `confidence`:
+
+> The learner chose an answer to this question and was then asked how sure they are.
+> {question}
+> The learner said: "{utterance}"
+> Reply with JSON of this shape: {shape}
+> - "answer": they said how sure they are. "confidence": the nearest of 0, 30, 50, 70, 90, 100 to what they said (a value exactly between two goes to the higher). If they also changed their answer, "options" holds the new choice, otherwise [].
+> - "question": they asked the tutor something instead.
+> - "to-voice": they asked the voice itself to repeat, slow down or wait.
+> - "unclear": you can't tell how sure they are.
+
+Mode `idle`:
+
+> No question is open. The lesson is waiting for the learner.
+> The learner said: "{utterance}"
+> Reply with JSON of this shape: {shape}
+> - "message": something for the teacher (a reply, a remark, a question about the lesson, a request to go on). "text": what they said, cleaned of filler words, in their words.
+> - "to-voice": they asked the voice itself to repeat, slow down or wait.
+> - "unclear": you can't tell, or it was only a sound or a filler.
+> The other fields are null or empty.
+
+### Rulings, limits and open items
+
+- **Rulings made while building (shown on the Phase 2 review page and approved with it, not one by one):** the settle times (1 second, 2 seconds) and 15 seconds for how far back a delegation looks for its words; the fixed rules are strict on purpose, anything doubtful goes to the model, which is slower; a bare number after "how sure?" counts by rule only from 20 up or with "percent"; not understood twice when asked how sure, the answer waits for a tap; a bar the learner moves while the voice is asking is the value sent; a message waits for the voice to be quiet and is dropped after 10 seconds; a side answer is spoken as prose with its formulas left out; **the interpreter's token use is counted nowhere yet** (Phase 3's meter).
+- **Known limits:** an echo of one or two words isn't told from the learner, so with no question open it can reach the teacher as a message once the voice is quiet; a message held more than 10 seconds while the voice talks is dropped without a word; the interpreter adds 2 to 5 seconds to anything the rules don't take; a misheard or cut-off answer is submitted and graded.
+- **Not checked / only the owner's iPhone can show:** a real model behind the interpreter (whether it follows the JSON shape, and how long it takes on a thinking model), real echo on a loudspeaker, how the transcript spells a letter or a number, and the settle times with real speech. What was run, including an independent verification that first failed and the review's fixes, is "Checked, and not" under Phase 2 in the plan.
+- Checked: `tests/voice-hear.test.ts` (the rules as a table of over a hundred cases), `voice-ear.test.ts`, `voice-interpret-route.test.ts`, `voice-side.test.ts`.
+
+## The teacher's note
+
+- **When the voice view is open,** every request the page sends to the teacher carries a flag, `voice: true`, on the turn's input (`components/session-core.ts`, the optional `voiceTurn` dependency of `SessionModel`; `components/chat.tsx` passes whether the view is open). The server reads it with `voiceTurnRequested` (`src/core/input-events.ts`); `parseChatInput` drops it, so it is never stored.
+- **The server honours it only** on the server's site (`serverModeEnabled()` in `src/server/chat-handler.ts`) and for a teaching session (`record.kind !== "practice"`), and only for the teacher agent (`kind === "teacher"` in `src/agent/teacher-agent.ts`).
+- **Where the note is added:** `withVoiceNote` (`src/agent/voice-note.ts`) wraps the conversion of the conversation for the model, the way the empty-reply nudge is added: the turn's first model request gets the note as one user message at the end of the converted messages, and it is used up there. It is never in the agent's state, the record, sync or the events the page receives, and no later request of the turn or a later turn carries it. It is not a change to the system prompt, so the prompt cache and the segments in Settings are untouched.
+- **What never sees it:** the prober, practice sessions, the Tutor's side questions, the interpreter, the helpers, and a turn the learner takes in the text view.
+
+### The owner's decisions and approved words
+
+- **9, how the teacher writes while the voice view is open:** told that voice is on and writes shorter steps (over writing exactly as today, and over two versions of every step). The parts of a lesson taken by voice read terser in the text view. Its wording is the owner's: approved with the plan.
+- **The note to the teacher** (`VOICE_TEACHER_NOTE`, `src/core/voice/lesson.ts`; change a word only with the owner's approval):
+
+> The learner is taking this part of the lesson by voice. A voice will speak your message aloud, and the learner sees a board that shows only your formulas, diagrams and tables. Keep this step short: one idea, three to five sentences of prose. Put anything that has to be seen in a block of its own (a formula, a diagram, a table) and refer to it in the prose. End with a question, as usual. Do not mention this note.
+
+### Rulings, limits and open items
+
+- **Rulings made while building (for the owner to review):** the note goes to the teacher agent only (not the prober, never practice), on the first request of a turn.
+- **Known limits:** the note is a trailing user message after a tool result, which Anthropic's and OpenAI's own APIs take; other compatible endpoints were not tried. The teacher may still mention it, although the note asks it not to. Whether a model keeps a step to three to five sentences with a formula-heavy topic is untried.
+- **Not checked:** a real model given the note; the lesson's text view after a turn written under it.
+- Checked: `tests/voice-teacher-note.test.ts`.
+
+## The trial page
+
+- **Phase 0 of the plan** (`/voice-trial`, `app/voice-trial/page.tsx`, `components/voice/voice-trial.tsx`): a short scripted spoken conversation with GPT-Live to try on a device (an explanation, one multiple-choice question answered by voice or tap, captions, mute, a readout of what the phone reports), with its own routes `app/api/voice-trial/{session,hangup,chatgpt-models}` (`src/server/voice-trial.ts`) and its own rules (`src/core/voice/live.ts`, `components/voice/live-call.ts`). Server mode only; reached from a "Voice trial" link at the foot of Settings → Cloud (`components/settings/cloud-server-section.tsx`). Its calls end after 10 minutes and are capped apart from lesson calls.
+- **The lesson's call reuses its helpers** (`hangupAtOpenAI`, the key scrubbing, the timers, the types of `live-call.ts`, the trial's four failure sentences), which is why those files stay a while.
+- **It is still there, unchanged. Phase 3 removes the page, its routes and its link** when the voice view ships.
+
+### The owner's decisions and approved words
+
+- **The owner tried it** on the iPhone's loudspeaker in the home-screen app: "the voice works", "it spoke first and stuck to the script", "i was able to interrupt and it would listen", "both a and sayingthe asnwer worked", "replies were quick"; leaving the app: "i heard the voice keep playing but my mic stopped. when i reopened it, my mic worked seamlessly"; and "theyre speaking different languages" (with some voices the tutor spoke another language; the owner was told to use `marin` or `cedar`).
+- The plan approved ("i approve the plan, start with phase 0"). The trial's own words are the builder's, for the trial only.
+
+### Rulings, limits and open items
+
+- **Not reported:** which model was used, how a wrong answer and "I don't know" went, a delegation, the pause after silence, what a minute cost.
+- **The OpenAI key** is the one in Settings → Providers; the trial's `chatgpt-models` route reports whether the ChatGPT sign-in's catalog lists a voice model (it listed none).
+- Checked: `tests/voice-trial-route.test.ts`, `voice-trial-ui.test.tsx`, `voice-live-core.test.ts`, `voice-live-call.test.ts`.
+
+## Code and tests
+
+- **Fork-owned files:**
+  - the pure rules, browser-safe: `src/core/voice/{live,lesson,screens,handover,blocks,speak,hear,interpret}.ts`;
+  - the server: `src/server/voice-lesson.ts`, `src/server/voice-interpret.ts`, `src/server/voice-trial.ts`, `src/agent/voice-note.ts`, and `app/api/chats/[id]/voice/{session,alive,hangup,interpret}`, `app/api/voice-trial/*`, `app/voice-trial/page.tsx`;
+  - the page: `components/voice/{voice-talk,voice-view,voice-board,lesson-call,live-call,voice-ear,voice-side,voice-trial}.ts(x)`.
+- **Edits to upstream's files** are marked `FORK (voice` and listed under "Added by the voice trial page and by voice in a lesson" in `docs/fork/upstream.md`.
+- **Tests:** `tests/voice-*.test.ts(x)` (blocks, board, ear, hear, interpret-route, lesson-call, lesson-route, live-call, live-core, side, speak, teacher-note, trial-route, trial-ui, view-ui). Run one file at a time (`NODE_ENV=test npx tsx --test tests/<file>`).
+- **History:** the ship entries are in `docs/fork/history/ship-log.md`; what was run and reviewed is in the plan's "Checked, and not" sections.
