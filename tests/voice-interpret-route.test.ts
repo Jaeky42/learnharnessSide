@@ -19,7 +19,7 @@ process.env.LH_AUTH_FILE = path.join(TMP, "secrets", "auth.json");
 process.env.LH_DATA_DIR = path.join(TMP, "data");
 
 const { stores } = await import("../src/server/stores.ts");
-const { interpretBudget, failureClass, interpretLogLine, InterpretFailure, voiceLessonInterpretResponse, VOICE_INTERPRET_MAX_TOKENS, VOICE_INTERPRET_REASONING_MAX_TOKENS, VOICE_INTERPRET_TIMEOUT_MS } = await import("../src/server/voice-interpret.ts");
+const { interpretBudget, recordInterpretUsage, failureClass, interpretLogLine, InterpretFailure, voiceLessonInterpretResponse, VOICE_INTERPRET_MAX_TOKENS, VOICE_INTERPRET_REASONING_MAX_TOKENS, VOICE_INTERPRET_TIMEOUT_MS } = await import("../src/server/voice-interpret.ts");
 const { writeCloudPairing } = await import("../src/store/sync/pairing.ts");
 const { proxy } = await import("../proxy.ts");
 const { NextRequest } = await import("next/server");
@@ -242,6 +242,31 @@ describe("the live fix round: one log line for a request with no usable reading"
 	});
 });
 
+describe("the interpreter's tokens on the session's meter", () => {
+	it("one entry per call, priced by the existing sessionCost, nothing else in the record changed", async () => {
+		const { sessionCost } = await import("../src/core/prices.ts");
+		const chat = stores.chatStore.createChat("Meter");
+		stores.chatStore.saveMessages(chat.id, withQuestion as never);
+		const before = JSON.stringify(stores.chatStore.getChat(chat.id)!.messages);
+		const usage = { input: 1000, output: 200, cacheRead: 0, cacheWrite: 0, totalTokens: 1200, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+		recordInterpretUsage(chat.id, "openai:gpt-5", usage);
+		const record = stores.chatStore.getChat(chat.id)!;
+		assert.equal(record.turns?.length, 1);
+		assert.equal(JSON.stringify(record.messages), before);
+		const pricing = sessionCost(record, (step, model) => (model === "openai:gpt-5" ? (step.inputTokens ?? 0) * 0.000001 + (step.outputTokens ?? 0) * 0.00001 : null));
+		assert.ok(Math.abs(pricing.cost - (1000 * 0.000001 + 200 * 0.00001)) < 1e-12);
+		assert.equal(pricing.unpriced, 0);
+		recordInterpretUsage(chat.id, "openai:gpt-5", usage);
+		assert.equal(stores.chatStore.getChat(chat.id)!.turns?.length, 2, "each call its own entry");
+	});
+	it("a scripted model (no real call) adds nothing", async () => {
+		const chat = stores.chatStore.createChat("Meter none");
+		stores.chatStore.saveMessages(chat.id, withQuestion as never);
+		await voiceLessonInterpretResponse(req(chat.id, { text: "hm", mode: "answer" }), chat.id, { model: async () => '{"kind":"unclear"}', liveCall, log: () => {} });
+		assert.equal(stores.chatStore.getChat(chat.id)!.turns, undefined);
+	});
+});
+
 describe("a session another device holds (proxy.ts)", () => {
 	it("refuses the interpreter before the route", async () => {
 		delete process.env.LH_SERVER_MODE;
@@ -257,5 +282,9 @@ describe("a session another device holds (proxy.ts)", () => {
 		assert.equal(response.status, 409);
 		assert.equal(((await response.json()) as { code: string }).code, "session_held_elsewhere");
 		assert.notEqual(proxy(new NextRequest(`http://localhost/api/chats/${idle.id}/voice/interpret`, { method: "POST" })).status, 409, "a session held here passes");
+		// The meter's write is dropped for a session held elsewhere.
+		const turnsBefore = stores.chatStore.getChat(teach.id)!.turns;
+		recordInterpretUsage(teach.id, "openai:gpt-5", { input: 5, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 10, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
+		assert.deepEqual(stores.chatStore.getChat(teach.id)!.turns, turnsBefore);
 	});
 });

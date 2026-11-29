@@ -18,9 +18,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { MicIcon, MicOffIcon } from "lucide-react";
 import {
+	callFigure,
 	DELEGATION_FAILED_NOTE,
 	delegationAnswer,
 	fitCommentary,
+	formatCallFigure,
 	LIVE_SPEAKER_LABEL,
 	UNCLEAR,
 	voiceQuestionOf,
@@ -48,6 +50,7 @@ import { READING_FAILURES, VoiceEar, type EarContext, type EarReading, type Inte
 import { askSideQuestion, sideAnswerProse, type SideQuestion } from "./voice-side";
 import type { QuestionVoiceHandle } from "@/components/question-dock";
 import { LessonCall, type LessonCallDeps, type LessonCallState } from "./lesson-call";
+import type { CallMeter } from "@/src/core";
 import { VoiceChoiceControl } from "./voice-choice";
 import { readVoiceChoice, writeVoiceChoice, type VoiceChoice } from "./voice-choice-store";
 import type { PeerConnectionLike, StreamLike } from "./live-call";
@@ -143,6 +146,23 @@ function browserInterpret(chatId: string, onOutcome: (code: string) => void) {
 			request.signal.removeEventListener("abort", stop);
 		}
 	};
+}
+
+/**
+ * Phase 3: the current call's time and cost, as figures with no words
+ * ("3:12 · $0.16"): the service's usage once it has reported some, the
+ * page's clock before that. Nothing before a call went live; nothing kept.
+ */
+function CallCost({ meter, running, clock }: { meter: CallMeter; running: boolean; clock: () => number }) {
+	const [, setTick] = useState(0);
+	useEffect(() => {
+		if (!running || meter.usage) return;
+		const timer = window.setInterval(() => setTick((n) => n + 1), 1000);
+		return () => window.clearInterval(timer);
+	}, [running, meter.usage]);
+	const figure = callFigure(meter, clock());
+	if (!figure) return null;
+	return <span data-voice="cost" data-testid="voice-cost" className="shrink-0 font-ui text-xs tabular-nums text-muted-foreground">{formatCallFigure(figure)}</span>;
 }
 
 function browserCall(chatId: string, output: { setMuted: (muted: boolean) => void; play: (stream: unknown) => void }): LessonCall {
@@ -480,7 +500,8 @@ export function VoiceView(props: VoiceViewProps) {
 				))}
 			</div>
 
-			<div className="flex shrink-0 items-center justify-center gap-3 px-4 pt-1.5 [&_button]:py-1.5">
+			<div className="flex shrink-0 flex-wrap items-center justify-center gap-x-3 gap-y-1.5 px-4 pt-1.5 [&_button]:py-1.5">
+				<CallCost meter={state.meter} running={state.phase === "live"} clock={() => call.now()} />
 				{state.paused && state.phase === "live" && (
 					<button type="button" className={buttonClass} onClick={() => call.wake()} data-testid="voice-carry-on">{VOICE_BUTTON.carryOn}</button>
 				)}

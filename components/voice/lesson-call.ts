@@ -480,6 +480,11 @@ export class LessonCall {
 		}
 	}
 
+	/** The call's own clock (the meter's times are on it). */
+	now(): number {
+		return this.deps.now();
+	}
+
 	/** The meter with a pause that ended now counted. */
 	private unpaused(now: number): CallMeter {
 		const meter = this.state.meter;

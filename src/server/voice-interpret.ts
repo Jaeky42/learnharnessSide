@@ -13,8 +13,11 @@
  * ONE model call on the session's own conversation model, at the lowest
  * thinking level it allows, with a timeout; its reply is read strictly
  * (parseInterpretation) and nothing it can't vouch for leaves as anything
- * but "unclear". Nothing is written to the record; the call's token usage is
- * counted nowhere (the meter is Phase 3). A request that doesn't end in a
+ * but "unclear". Nothing of the call is written to the record but its token
+ * usage: each model call that reached the model adds one entry to the
+ * session's meter (appendTurnUsage, as a Tutor answer does: one step, a
+ * fresh id that names no message), so the session's cost counts it; a
+ * session held elsewhere drops the write. A request that doesn't end in a
  * usable reading logs one line (logInterpretOutcome): the model, the mode
  * and what went wrong, never the learner's words, the question or the reply.
  *
@@ -25,7 +28,11 @@
  * (409 question_changed). A page that goes away aborts the model call.
  */
 
-import { normalizeContext, type Message } from "@earendil-works/pi-ai";
+import { randomUUID } from "node:crypto";
+import { normalizeContext, type Message, type Usage } from "@earendil-works/pi-ai";
+import { usageWasAdmitted } from "../agent/subscription-request-cycle.ts";
+import { emit } from "../core/events.ts";
+import type { ChatStore } from "../core/ports.ts";
 import { CLAUDE_CODE_PROVIDER } from "../agent/claude-code/constants.ts";
 import { piEngineForSpec, type PiEngine } from "../agent/models.ts";
 import { isSubscriptionProvider } from "../agent/subscription-connections.ts";
@@ -131,7 +138,7 @@ export function failureClass(source: unknown): string {
  * (it would try to resume a live process). Throws an InterpretFailure with
  * the provider's own message when the call fails.
  */
-export async function interpretOnEngine(engine: PiEngine, call: { chatId: string; system: string; user: string; signal: AbortSignal }): Promise<string> {
+export async function interpretOnEngine(engine: PiEngine, call: { chatId: string; system: string; user: string; signal: AbortSignal }, onUsage?: (usage: Usage) => void): Promise<string> {
 	const messages: Message[] = [{ role: "user", content: call.user, timestamp: Date.now() }];
 	const sessionId = engine.model.provider !== CLAUDE_CODE_PROVIDER ? call.chatId : undefined;
 	let text = "";
@@ -142,8 +149,16 @@ export async function interpretOnEngine(engine: PiEngine, call: { chatId: string
 			...(sessionId ? { sessionId } : {}),
 		} as never);
 		for await (const event of stream) {
-			if (event.type === "done") return textOf(event.message.content) || text;
-			if (event.type === "error") throw new InterpretFailure("model_failed", event.error.errorMessage ?? "");
+			if (event.type === "done") {
+				if (usageWasAdmitted(event.message.usage)) onUsage?.(event.message.usage);
+				return textOf(event.message.content) || text;
+			}
+			if (event.type === "error") {
+				// A call the provider answered with an error still used what it reports.
+				const used = event.error.usage;
+				if (used && usageWasAdmitted(used) && (used.input > 0 || used.output > 0)) onUsage?.(used);
+				throw new InterpretFailure("model_failed", event.error.errorMessage ?? "");
+			}
 			if ("partial" in event && event.partial) text = textOf(event.partial.content);
 		}
 	} catch (err) {
@@ -220,8 +235,29 @@ const productionModel: InterpretModel = async (call) => {
 	let engine: PiEngine;
 	try { engine = piEngineForSpec({ ...spec, thinkingLevel: "off" }, false, { captured() {}, beforeDispatch() {}, noDispatch() {} }); }
 	catch (err) { throw new InterpretFailure("model_failed", err); }
-	return interpretOnEngine(engine, call);
+	const model = `${engine.model.provider}:${engine.model.id}`;
+	return interpretOnEngine(engine, call, (usage) => recordInterpretUsage(call.chatId, model, usage));
 };
+
+/**
+ * One entry on the session's meter for one interpreter model call, in the
+ * shape a Tutor answer's has (src/server/side-chat.ts): a fresh id, which is
+ * also its messageId (no message of its own), the provider-qualified model,
+ * one step with the call's tokens. The meter (sessionCost) prices it like any
+ * other step; the open lesson reads it on record-changed. A session another
+ * device holds drops the write (the guarded store); a deleted one has none.
+ */
+export function recordInterpretUsage(chatId: string, model: string, usage: Usage, store: Pick<ChatStore, "appendTurnUsage"> = stores.chatStore): void {
+	const id = `voice_interpret_${randomUUID()}`;
+	try {
+		store.appendTurnUsage(chatId, { id, messageId: id, at: new Date().toISOString(), model, steps: [{
+			inputTokens: usage.input, outputTokens: usage.output, cacheReadTokens: usage.cacheRead,
+			cacheWriteTokens: usage.cacheWrite, cacheWrite1hTokens: usage.cacheWrite1h ?? 0,
+			reasoningTokens: usage.reasoning ?? 0,
+		}] });
+	} catch { return; }
+	emit("record-changed", { chatId });
+}
 
 const defaultMessages = (chatId: string): unknown[] | null => stores.chatStore.getChat(chatId)?.messages ?? null;
 const defaultLiveCall = (chatId: string): boolean => voiceLessonCalls().some((call) => call.chatId === chatId);
