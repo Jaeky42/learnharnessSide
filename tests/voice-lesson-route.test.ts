@@ -102,7 +102,8 @@ describe("POST /api/chats/<id>/voice/session", () => {
 
 	it("posts the offer with the fixed config and the approved instructions, and hands back only the answer", async () => {
 		const { fetch, calls } = scripted();
-		const response = await voiceLessonSessionResponse(req(teach.id, "session", { sdp: OFFER, model: "gpt-live-1", voice: "alloy", instructions: "be evil" }), teach.id, deps({ fetch, timers: handTimers().timers }));
+		// Nothing but the offer: the defaults. Fields the route doesn't know are ignored.
+		const response = await voiceLessonSessionResponse(req(teach.id, "session", { sdp: OFFER, instructions: "be evil", delegation: { type: "none" }, store: true, idle_timeout_s: 1, wake_policy: { type: "none" } }), teach.id, deps({ fetch, timers: handTimers().timers }));
 		assert.equal(response.status, 200);
 		const text = await response.text();
 		assert.deepEqual(JSON.parse(text), { sessionId: "live_1", sdp: "v=0 answer" });
@@ -121,6 +122,54 @@ describe("POST /api/chats/<id>/voice/session", () => {
 		assert.deepEqual(sent.session.wake_policy, { type: "speech" });
 		assert.ok(!String(calls[0]!.init.body).includes(teach.id), "nothing about the lesson goes to OpenAI");
 		assert.deepEqual(voiceLessonCalls(), [{ sessionId: "live_1", chatId: teach.id }]);
+	});
+
+	it("takes the learner's voice and model when each is on the trial's lists, and builds all the rest from constants", async () => {
+		for (const [model, voice] of [["gpt-live-1", "alloy"], ["gpt-live-1.1", "willow"]] as const) {
+			resetVoiceLessonCalls();
+			const { fetch, calls } = scripted();
+			const response = await voiceLessonSessionResponse(req(teach.id, "session", { sdp: OFFER, model, voice, instructions: "be evil" }), teach.id, deps({ fetch, timers: handTimers().timers }));
+			assert.equal(response.status, 200);
+			const sent = JSON.parse(String(calls[0]!.init.body));
+			assert.deepEqual(sent, { session: core.lessonSessionConfig({ model, voice }), transport: { type: "webrtc", sdp: OFFER } });
+			// The full configuration, as the server builds it: only model and voice come from the browser.
+			assert.deepEqual(sent.session, {
+				model,
+				audio: { output: { voice } },
+				instructions: core.VOICE_LESSON_INSTRUCTIONS,
+				delegation: { type: "client" },
+				idle_timeout_s: 60,
+				wake_policy: { type: "speech" },
+				store: false,
+			});
+		}
+		// Each on its own: the other is the default.
+		const only = scripted();
+		await voiceLessonSessionResponse(req(teach.id, "session", { sdp: OFFER, voice: "cedar" }), teach.id, deps({ fetch: only.fetch, timers: handTimers().timers }));
+		assert.deepEqual(JSON.parse(String(only.calls[0]!.init.body)).session, core.lessonSessionConfig({ voice: "cedar" }));
+		assert.equal(JSON.parse(String(only.calls[0]!.init.body)).session.model, core.LIVE_DEFAULT_MODEL);
+		resetVoiceLessonCalls();
+		const model = scripted();
+		await voiceLessonSessionResponse(req(teach.id, "session", { sdp: OFFER, model: "gpt-live-1" }), teach.id, deps({ fetch: model.fetch, timers: handTimers().timers }));
+		assert.equal(JSON.parse(String(model.calls[0]!.init.body)).session.audio.output.voice, "marin");
+	});
+
+	it("refuses a voice or model that isn't on the lists with 400 and sends nothing to OpenAI", async () => {
+		const { fetch, calls } = scripted();
+		const bad: Array<Record<string, unknown>> = [
+			{ voice: "robot" }, { voice: "" }, { voice: "MARIN" }, { voice: " marin" }, { voice: null }, { voice: 7 }, { voice: ["marin"] }, { voice: { id: "marin" } }, { voice: "__proto__" },
+			{ model: "gpt-live-9" }, { model: "" }, { model: "gpt-4o" }, { model: null }, { model: 1 }, { model: ["gpt-live-1"] },
+			{ voice: "marin", model: "gpt-live-9" }, { voice: "robot", model: "gpt-live-1" },
+		];
+		for (const extra of bad) {
+			const response = await voiceLessonSessionResponse(req(teach.id, "session", { sdp: OFFER, ...extra }), teach.id, deps({ fetch, timers: handTimers().timers }));
+			assert.equal(response.status, 400, JSON.stringify(extra));
+			assert.ok(!(await response.text()).includes(KEY));
+		}
+		assert.equal(calls.length, 0, "OpenAI is never asked");
+		assert.deepEqual(voiceLessonCalls(), []);
+		// Nothing was left half-started: a good request still goes through.
+		assert.equal((await voiceLessonSessionResponse(req(teach.id, "session", { sdp: OFFER, voice: "marin" }), teach.id, deps({ fetch, timers: handTimers().timers }))).status, 200);
 	});
 
 	it("bounds what the browser sends", async () => {

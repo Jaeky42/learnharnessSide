@@ -57,6 +57,18 @@ export interface LessonCallDeps {
 	setOutputMuted?(muted: boolean): void;
 }
 
+/** The learner's choices for one call (Phase 3): sent with the offer; the server checks both against its lists. */
+export interface LessonCallChoice {
+	voice: string;
+	model: string;
+}
+
+export interface LessonCallStart {
+	choice?: LessonCallChoice;
+	/** A call started again after a change of voice or model keeps the microphone off if it was. */
+	muted?: boolean;
+}
+
 export type LessonCallPhase = "idle" | "starting" | "connecting" | "live" | "ending" | "ended" | "failed";
 
 export interface LessonCallState {
@@ -238,10 +250,16 @@ export class LessonCall {
 
 	// ─── Start ───────────────────────────────────────────────────────────────
 
-	async start(): Promise<void> {
+	async start(options: LessonCallStart = {}): Promise<void> {
 		if (this.active || this.state.phase === "ending") return;
 		const generation = ++this.generation;
-		this.set({ phase: "starting", sessionId: null, endedText: null, detail: null, muted: false, paused: false, captions: [] });
+		const muted = options.muted === true;
+		// A call started again begins with nothing of the last one's voice in it.
+		this.held = false;
+		this.voiceWords = [];
+		this.voiceSpokeAt = null;
+		this.tutorTurnEnded = true;
+		this.set({ phase: "starting", sessionId: null, endedText: null, detail: null, muted, paused: false, captions: [] });
 		this.startedWall = this.deps.now();
 		this.limitTimer = this.later(() => { void this.end("limit"); }, VOICE_SERVER_MAX_MS);
 
@@ -258,6 +276,7 @@ export class LessonCall {
 		}
 		this.stream = stream;
 		this.track = stream.getAudioTracks()[0] ?? null;
+		if (muted && this.track) this.track.enabled = false;
 
 		let pc: PeerConnectionLike;
 		let sdp: string;
@@ -284,7 +303,7 @@ export class LessonCall {
 			reply = await this.deps.fetch(this.url("session"), {
 				method: "POST",
 				headers: { "content-type": "application/json", "x-learnharness-voice": "1" },
-				body: JSON.stringify({ sdp }),
+				body: JSON.stringify(options.choice ? { sdp, voice: options.choice.voice, model: options.choice.model } : { sdp }),
 			});
 		} catch {
 			if (generation === this.generation) this.fail(VOICE_FAILURE.callFailed, "This server couldn't be reached.");
@@ -398,6 +417,8 @@ export class LessonCall {
 			case "session.started":
 				if (!this.active) return;
 				this.set({ phase: "live" });
+				// A call started muted (after a change of voice) tells the voice so.
+				if (this.state.muted) this.send({ type: "session.input_audio.mute" });
 				this.pumpTimer = this.later(() => this.pumpLoop(), LESSON_PUMP_MS);
 				this.pump();
 				return;

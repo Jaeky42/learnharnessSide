@@ -38,6 +38,44 @@ describe("a lesson call", () => {
 		assert.equal(h.channel.sent[1]!.delegation_id, null);
 	});
 
+	it("sends the learner's voice and model with the offer when it is given them, and only the offer otherwise", async () => {
+		const h = voiceCallHarness();
+		const started = h.call.start({ choice: { voice: "cedar", model: "gpt-live-1" } });
+		await h.flush();
+		await started;
+		assert.deepEqual(h.requests[0]!.body, { sdp: "v=0 offer", voice: "cedar", model: "gpt-live-1" });
+		const plain = voiceCallHarness();
+		void plain.call.start();
+		await plain.flush();
+		assert.deepEqual(plain.requests[0]!.body, { sdp: "v=0 offer" });
+	});
+
+	it("starts again after it ended, with a new choice, nothing of the old call left in it", async () => {
+		const h = voiceCallHarness();
+		await h.goLive();
+		h.call.setHeld(true);
+		h.tutorSays("Old words.");
+		const first = h.channel;
+		await h.call.end();
+		assert.equal(h.call.getState().phase, "ended");
+		const again = h.call.start({ choice: { voice: "ash", model: "gpt-live-1.1" }, muted: true });
+		await h.flush();
+		await again;
+		assert.deepEqual(h.requests.filter((r) => r.url.endsWith("/session")).map((r) => r.body), [{ sdp: "v=0 offer" }, { sdp: "v=0 offer", voice: "ash", model: "gpt-live-1.1" }]);
+		assert.notEqual(h.channel, first, "a new connection");
+		assert.equal(h.call.getState().muted, true);
+		assert.equal(h.track.enabled, false, "the microphone stays off");
+		assert.deepEqual(h.call.getState().captions, []);
+		h.channel.open();
+		h.channel.deliver({ type: "session.started" });
+		assert.equal(h.sentOf("session.input_audio.mute").length, 1, "the voice is told");
+		// Held was reset: what is handed over now goes out.
+		h.call.handOver([say("fresh")]);
+		h.advance(VOICE_HANDOVER_QUIET_MS + 300);
+		assert.deepEqual(h.sentOf("session.commentary.append").map((e) => e.content), ["fresh"]);
+		assert.equal(h.call.recentVoice(), "", "the old call's words aren't taken for this one's echo");
+	});
+
 	it("paces commentaries on the voice's own words, and the board follows what was sent", async () => {
 		const h = voiceCallHarness();
 		await h.goLive();

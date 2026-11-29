@@ -6,14 +6,16 @@
  * refuses them on a session another device holds (409
  * session_held_elsewhere). They also require the app's own header.
  *
- *   POST /api/chats/<id>/voice/session {sdp}        → {sessionId, sdp}
+ *   POST /api/chats/<id>/voice/session {sdp, voice?, model?}  → {sessionId, sdp}
  *   POST /api/chats/<id>/voice/alive   {sessionId}  → {ok: true}
  *   POST /api/chats/<id>/voice/hangup  {sessionId}  → {ok: true, sent}
  *
  * The chat must exist and be a teaching session. The session's config is
  * fixed here (src/core/voice/lesson.ts: the approved instructions, the
- * trial's default model, the voice marin, the speech wake policy and a
- * 3-minute idle timeout); the browser chooses nothing. As in the trial
+ * speech wake policy and the idle timeout); the browser chooses only the
+ * voice and the GPT-Live version, each one of the trial's lists (absent: the
+ * trial's defaults marin and the default model; anything else: 400, and
+ * nothing is sent to OpenAI). As in the trial
  * (src/server/voice-trial.ts, whose OpenAI helpers this reuses) the key
  * never appears in an answer, an error or a log line, and nothing that
  * identifies the learner or the lesson is sent to OpenAI.
@@ -30,6 +32,7 @@
  *     another device and so has its keep-alives refused).
  */
 
+import { isLiveModel, isLiveVoice, type LiveModel, type LiveVoice } from "../core/voice/live.ts";
 import { lessonSessionConfig, VOICE_MAX_CALLS, VOICE_SERVER_LEASE_MS, VOICE_SERVER_MAX_MS } from "../core/voice/lesson.ts";
 import { VOICE_FAILURE } from "../core/voice/screens.ts";
 import { HELD_ELSEWHERE_CODE, HELD_ELSEWHERE_MESSAGE } from "../core/sync/sessions.ts";
@@ -216,6 +219,16 @@ export async function voiceLessonSessionResponse(request: Request, chatId: strin
 	if (body instanceof Response) return body;
 	const { sdp } = body;
 	if (typeof sdp !== "string" || sdp.length === 0 || sdp.length > MAX_SDP_CHARS) return json({ error: "The offer is missing or too long." }, 400);
+	// The learner's two choices (Phase 3): each strictly one of the trial's lists, or absent.
+	const choice: { voice?: LiveVoice; model?: LiveModel } = {};
+	if ("voice" in body) {
+		if (!isLiveVoice(body.voice)) return json({ error: "Unknown voice." }, 400);
+		choice.voice = body.voice;
+	}
+	if ("model" in body) {
+		if (!isLiveModel(body.model)) return json({ error: "Unknown model." }, 400);
+		choice.model = body.model;
+	}
 	const key = keyOf(deps);
 	if (!key) return json({ code: "no_key", message: VOICE_TRIAL_NO_KEY_MESSAGE }, 503);
 	const state = calls();
@@ -236,7 +249,7 @@ export async function voiceLessonSessionResponse(request: Request, chatId: strin
 		const response = await doFetch(OPENAI_LIVE_SESSIONS_URL, {
 			method: "POST",
 			headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-			body: JSON.stringify({ session: lessonSessionConfig(), transport: { type: "webrtc", sdp } }),
+			body: JSON.stringify({ session: lessonSessionConfig(choice), transport: { type: "webrtc", sdp } }),
 			signal: timer.signal,
 		});
 		status = response.status;
