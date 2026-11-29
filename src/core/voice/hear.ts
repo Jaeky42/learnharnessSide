@@ -66,7 +66,8 @@ export class UtteranceCollector {
 
 // ─── Words ───────────────────────────────────────────────────────────────────
 
-function words(text: string): string[] {
+/** A word, with nothing but letters and digits (option labels, the echo check). */
+export function voiceWords(text: string): string[] {
 	return text.toLowerCase()
 		.replace(/%/g, " percent ")
 		// A currency sign is a word of its own, so "$90" is never a percentage.
@@ -75,6 +76,37 @@ function words(text: string): string[] {
 		.split(/[^a-z0-9]+/u)
 		.filter(Boolean);
 }
+const words = voiceWords;
+
+/**
+ * The utterance as the rules read it: lower-case words, and the separators the
+ * transcript itself gives ("," for a comma, semicolon or dash; "." for a full
+ * stop or "!"; "?" for a question mark). `cap` says whether the word was
+ * written as a capital letter alone ("A", not "a"): the transcript writes the
+ * article "a" in lower case and the letter A in upper case.
+ */
+interface Lexed { t: string[]; cap: boolean[] }
+function lex(text: string): Lexed {
+	const t: string[] = [];
+	const cap: boolean[] = [];
+	const marked = text
+		.replace(/%/g, " percent ")
+		.replace(/[$€£¥]/g, " money ")
+		.replace(/['’]/g, "")
+		.replace(/[,;:–—]|\s-\s/g, " , ")
+		.replace(/[.!]+(?=\s|$)/g, " . ")
+		.replace(/\?/g, " ? ");
+	for (const raw of marked.split(/\s+/u)) {
+		if (raw === "," || raw === "." || raw === "?") { t.push(raw); cap.push(false); continue; }
+		for (const piece of raw.split(/[^A-Za-z0-9]+/u)) {
+			if (!piece) continue;
+			t.push(piece.toLowerCase());
+			cap.push(/^[A-Z]$/.test(piece));
+		}
+	}
+	return { t, cap };
+}
+const SEPARATORS = new Set([",", "."]);
 
 const FILLERS = new Set(["um", "umm", "uh", "uhh", "er", "erm", "hmm", "mm", "ok", "okay", "so", "well", "oh", "ah", "right", "yeah", "yes"]);
 const LEADS = [["its"], ["it", "is"], ["i", "say"], ["id", "say"], ["i", "choose"], ["i", "pick"], ["i", "go", "with"], ["go", "with"], ["my", "answer", "is"], ["the", "answer", "is"]];
@@ -116,8 +148,17 @@ export function snapConfidence(value: number): number {
 }
 
 /**
+ * A number said without "percent" is taken as a confidence by the rules only
+ * from here up to 100 ("ninety", "seventy five"): "one", "three" or "ten"
+ * after "how sure are you" may be a scale or a slip, and goes to the model.
+ * A ruling, for the owner to review.
+ */
+export const VOICE_BARE_CONFIDENCE_FLOOR = 20;
+
+/**
  * A confidence at `at`: hedges ("about", "I'm"), a number, then "percent"
- * (required unless `bare`), then optional "sure"/"confident". Returns
+ * (required unless `bare`, and then the number must be at least
+ * VOICE_BARE_CONFIDENCE_FLOOR), then optional "sure"/"confident". Returns
  * [stop, tokens used] or null.
  */
 function confidenceAt(tokens: readonly string[], at: number, bare: boolean): [number, number] | null {
@@ -128,14 +169,14 @@ function confidenceAt(tokens: readonly string[], at: number, bare: boolean): [nu
 	i += number[1];
 	if (tokens[i] === "percent") i++;
 	else if (tokens[i] === "per" && tokens[i + 1] === "cent") i += 2;
-	else if (!bare) return null;
+	else if (!bare || number[0] < VOICE_BARE_CONFIDENCE_FLOOR) return null;
 	if (SURE.has(tokens[i] ?? "")) i++;
 	return [snapConfidence(number[0]), i - at];
 }
 
 function skipFillers(tokens: readonly string[], at: number): number {
 	let i = at;
-	while (i < tokens.length && FILLERS.has(tokens[i]!)) i++;
+	while (i < tokens.length && (FILLERS.has(tokens[i]!) || SEPARATORS.has(tokens[i]!))) i++;
 	return i;
 }
 
@@ -149,12 +190,21 @@ const DONT_KNOW = [
 	["i", "dont", "know", "the", "answer"], ["no", "clue"], ["i", "have", "no", "clue"],
 ];
 
-/** One option at `at`: by letter, by position or by its own words. [index, tokens used] or null. */
-function choiceAt(tokens: readonly string[], at: number, question: VoiceQuestion): [number, number] | null {
+/**
+ * One option at `at`: by letter, by position or by its own words. [index,
+ * tokens used] or null. A letter is a letter only as a word of its own, and
+ * "a" and "i", which are also English words, only with a carrier before them
+ * ("option A", "it's A", `carried`) or as a capital "A" that ends the
+ * utterance or is followed by a separator ("A", "A.", "A, 90 percent").
+ */
+function choiceAt(lexed: Lexed, at: number, question: VoiceQuestion, carried: boolean): [number, number] | null {
+	const tokens = lexed.t;
 	const count = question.options.length;
 	// An option's own words, whole.
 	for (let index = 0; index < count; index++) {
 		const label = words(question.options[index]!.label);
+		// A label of one letter ("a") is matched as a letter, below, never as words.
+		if (label.length === 1 && label[0]!.length === 1) continue;
 		if (label.length && label.every((w, k) => tokens[at + k] === w)) return [index, label.length];
 	}
 	let i = at;
@@ -165,7 +215,14 @@ function choiceAt(tokens: readonly string[], at: number, question: VoiceQuestion
 	if (t === undefined) return null;
 	// A letter, as the screen and the voice give it ("option B", or "number" with a count).
 	const byLetter = question.options.findIndex((o) => o.letter.toLowerCase() === t);
-	if (byLetter >= 0) return [byLetter, i + 1 - at];
+	if (byLetter >= 0) {
+		if (t === "a" || t === "i") {
+			const next = tokens[i + 1];
+			const alone = t === "a" && lexed.cap[i] === true && (next === undefined || SEPARATORS.has(next) || JOINERS.has(next) || next === "with");
+			if (!(carried || noun || alone)) return null;
+		}
+		return [byLetter, i + 1 - at];
+	}
 	// A position: "the second one", "option two", "the last one".
 	if (t in ORDINALS && ORDINALS[t]! < count) {
 		let used = i + 1;
@@ -199,7 +256,10 @@ export interface SpokenAnswer {
  */
 export function recogniseAnswer(text: string, question: VoiceQuestion): SpokenAnswer | null {
 	if (question.options.length === 0) return null;
-	const tokens = words(text);
+	const lexed = lex(text);
+	const tokens = lexed.t;
+	// A question ("d'you mean B?") is never an answer by rule.
+	if (tokens.includes("?")) return null;
 	let i = skipFillers(tokens, 0);
 	if (i >= tokens.length) return null;
 	// "I don't know", whole.
@@ -210,34 +270,79 @@ export function recogniseAnswer(text: string, question: VoiceQuestion): SpokenAn
 			}
 		}
 	}
-	i += leadAt(tokens, i);
+	const lead = leadAt(tokens, i);
+	i += lead;
+	const carried = lead > 0;
 	const chosen: number[] = [];
 	for (;;) {
-		const choice = choiceAt(tokens, i, question);
+		const choice = choiceAt(lexed, i, question, carried);
 		if (!choice) break;
 		if (!chosen.includes(choice[0])) chosen.push(choice[0]);
 		i += choice[1];
-		if (JOINERS.has(tokens[i] ?? "") && choiceAt(tokens, i + 1, question)) { i++; continue; }
-		if (choiceAt(tokens, i, question) && question.multi) continue;
+		if (JOINERS.has(tokens[i] ?? "") && choiceAt(lexed, i + 1, question, false)) { i++; continue; }
+		if (question.multi && tokens[i] === "," && choiceAt(lexed, i + 1, question, false)) { i++; continue; }
+		if (question.multi && choiceAt(lexed, i, question, false)) continue;
 		break;
 	}
 	if (chosen.length === 0) return null;
 	if (!question.multi && chosen.length > 1) return null;
 	let confidence: number | null = null;
-	i = skipFillers(tokens, i);
-	if (i < tokens.length && question.kind === "quiz") {
-		const said = confidenceAt(tokens, i, false);
-		if (said) { confidence = said[0]; i += said[1]; }
+	// Whatever follows the choice is a confidence, after a separator the
+	// transcript gives (a comma, a full stop, "and", "with"), or nothing.
+	while (i < tokens.length && FILLERS.has(tokens[i]!)) i++;
+	if (i < tokens.length) {
+		if (question.kind !== "quiz") return null;
+		if (!(SEPARATORS.has(tokens[i]!) || tokens[i] === "and" || tokens[i] === "with")) return null;
+		const at = skipFillers(tokens, i + 1);
+		if (at >= tokens.length) return skipFillers(tokens, i) >= tokens.length ? { options: chosen.sort((a, b) => a - b), dontKnow: false, confidence: null } : null;
+		const said = confidenceAt(tokens, at, false);
+		if (!said) return null;
+		confidence = said[0];
+		i = at + said[1];
 	}
 	if (skipFillers(tokens, i) < tokens.length) return null;
 	return { options: chosen.sort((a, b) => a - b), dontKnow: false, confidence };
 }
 
-/** The fixed rule for a reply to "how sure are you": the whole utterance is a number, "percent" optional. */
+/** The fixed rule for a reply to "how sure are you": the whole utterance is a number, "percent" optional from VOICE_BARE_CONFIDENCE_FLOOR up. */
 export function recogniseConfidence(text: string): number | null {
-	const tokens = words(text);
+	const tokens = lex(text).t;
+	if (tokens.includes("?")) return null;
 	const i = skipFillers(tokens, 0);
 	const said = confidenceAt(tokens, i, true);
 	if (!said) return null;
 	return skipFillers(tokens, i + said[1]) >= tokens.length ? said[0] : null;
+}
+
+// ─── The voice's own words, heard back ───────────────────────────────────────
+
+/** The voice's words of this long ago are kept, to tell its echo (a loudspeaker) from the learner. */
+export const VOICE_ECHO_WINDOW_MS = 15_000;
+/** An utterance is the voice's echo when this share of its word pairs is in the voice's recent words. */
+export const VOICE_ECHO_SHARE = 0.6;
+/** A message to the teacher waits while the voice speaks, or spoke this recently, or has pieces queued. */
+export const VOICE_QUIET_MS = 1000;
+/** A message held that long for the voice to go quiet is dropped. */
+export const VOICE_MESSAGE_HOLD_MAX_MS = 10_000;
+
+/**
+ * Whether the utterance is the voice's own words heard back through the
+ * microphone. Read as pairs of neighbouring words, in order: an echo repeats
+ * the voice's phrases, while a learner who uses a word or two of the question
+ * in a sentence of their own ("B, because the wire is longer") shares words
+ * but hardly any pairs. An utterance of fewer than three words is never taken
+ * for an echo: a single letter said right after the voice read the options
+ * ("B") must reach the rules; a short echo in idle mode is held by the
+ * quiet rule instead (VOICE_QUIET_MS).
+ */
+export function isVoiceEcho(utterance: string, recentVoice: string): boolean {
+	const said = voiceWords(utterance);
+	if (said.length < 3) return false;
+	const heard = voiceWords(recentVoice);
+	if (heard.length < 2) return false;
+	const pairs = new Set<string>();
+	for (let i = 1; i < heard.length; i++) pairs.add(`${heard[i - 1]} ${heard[i]}`);
+	let shared = 0;
+	for (let i = 1; i < said.length; i++) if (pairs.has(`${said[i - 1]} ${said[i]}`)) shared++;
+	return shared / (said.length - 1) >= VOICE_ECHO_SHARE;
 }

@@ -12,6 +12,7 @@ import {
 	snapConfidence,
 	UtteranceCollector,
 	VOICE_ANSWER_SETTLE_MS,
+	VOICE_BARE_CONFIDENCE_FLOOR,
 	VOICE_LONG_SETTLE_MS,
 	type VoiceQuestion,
 } from "../src/core/index.ts";
@@ -56,7 +57,7 @@ describe("the fixed rules", () => {
 	});
 	it("take a confidence said as a number, snapped to the bar's stops", () => {
 		assert.deepEqual(recogniseAnswer("B, 90 percent", quiz), { options: [1], dontKnow: false, confidence: 90 });
-		assert.deepEqual(recogniseAnswer("B 90%", quiz), { options: [1], dontKnow: false, confidence: 90 });
+		assert.deepEqual(recogniseAnswer("B, 90%", quiz), { options: [1], dontKnow: false, confidence: 90 });
 		assert.deepEqual(recogniseAnswer("C, about eighty percent sure", quiz), { options: [2], dontKnow: false, confidence: 70 }, "halfway: the lower stop");
 		assert.deepEqual(recogniseAnswer("B, seventy five percent", quiz), { options: [1], dontKnow: false, confidence: 70 });
 		assert.deepEqual(recogniseAnswer("A, a hundred percent", quiz), { options: [0], dontKnow: false, confidence: 100 });
@@ -116,5 +117,82 @@ describe("the interpreter's prompt and its reply", () => {
 		assert.deepEqual(read({ kind: "answer", options: [] }, "confidence"), { kind: "unclear" });
 		assert.deepEqual(read({ kind: "message", text: "  go on please " }, "idle", null), { kind: "message", text: "go on please" });
 		assert.deepEqual(read({ kind: "answer", options: [1] }, "idle", null), { kind: "unclear" });
+	});
+});
+
+describe("the fixed rules, as a table (the verifier's and the review's cases)", () => {
+	const v: VoiceQuestion = { kind: "quiz", prompt: "If the length doubles, the resistance is…", multi: false, options: ["Twice as large", "Half as large", "Unchanged", "Zero"].map((label, i) => ({ letter: "ABCD"[i]!, label })) };
+	const odd: VoiceQuestion = { kind: "quiz", prompt: "Which word?", multi: false, options: ["Be", "See", "a", "Bee"].map((label, i) => ({ letter: "ABCD"[i]!, label })) };
+	const A = (confidence: number | null = null) => ({ options: [0], dontKnow: false, confidence });
+	const B = (confidence: number | null = null) => ({ options: [1], dontKnow: false, confidence });
+	const dontKnow = { options: [], dontKnow: true, confidence: null };
+	// [utterance, question, expected (null: not by rule, the model reads it)]
+	const table: Array<[string, VoiceQuestion, unknown]> = [
+		["a hundred percent", quiz, null],
+		["a 100 percent", quiz, null],
+		["a hundred percent sure", quiz, null],
+		["a hundred", quiz, null],
+		["A, a hundred percent", quiz, A(100)],
+		["a, a hundred percent", quiz, null],
+		["a", quiz, null],
+		["A.", quiz, A()],
+		["A", quiz, A()],
+		["eh", quiz, null],
+		["I", quiz, null],
+		["I don't know", quiz, dontKnow],
+		["I do know", quiz, null],
+		["be", quiz, null],
+		["see", quiz, null],
+		["d'you mean B?", quiz, null],
+		["is it B?", quiz, null],
+		["not B", quiz, null],
+		["B or C", quiz, null],
+		["B and C", quiz, null],
+		["B and C", multi, { options: [1, 2], dontKnow: false, confidence: null }],
+		["A, C", multi, { options: [0, 2], dontKnow: false, confidence: null }],
+		["a 90 percent", quiz, null],
+		["A 90 percent", quiz, null],
+		["B 90 percent", quiz, null],
+		["B, 90 percent", quiz, B(90)],
+		["B with 90 percent", quiz, B(90)],
+		["B and 90 percent", quiz, B(90)],
+		["B. Ninety percent", quiz, B(90)],
+		["b, a hundred percent", quiz, B(100)],
+		["B, ninety", quiz, null],
+		["a bit unsure", quiz, null],
+		["a lot", quiz, null],
+		["I think so", quiz, null],
+		["I'd say a", quiz, A()],
+		["I'd say a hundred", quiz, null],
+		["option A", quiz, A()],
+		["answer A", quiz, A()],
+		["letter A", quiz, A()],
+		["it's A", quiz, A()],
+		["option I", quiz, null],
+		["the second one, 70 percent", quiz, B(70)],
+		["more collisions, 90%", quiz, B(90)],
+		["a longer wire has more resistance", v, null],
+		["zero", v, { options: [3], dontKnow: false, confidence: null }],
+		["Zero percent", v, null],
+		["the zero", v, null],
+		["half", v, null],
+		["half as large", v, B()],
+		["half as large 90 percent", v, null],
+		["half as large, 90 percent", v, B(90)],
+		["be", odd, { options: [0], dontKnow: false, confidence: null }],
+		["a", odd, null],
+		["A", odd, A()],
+	];
+	for (const [text, question, expected] of table) {
+		it(JSON.stringify(text), () => assert.deepEqual(recogniseAnswer(text, question), expected));
+	}
+	it("has at least 40 rows", () => assert.ok(table.length >= 40));
+	it("a bare number after 'how sure' only from the floor up, or with percent", () => {
+		assert.equal(VOICE_BARE_CONFIDENCE_FLOOR, 20);
+		for (const text of ["one", "two", "three", "ten", "ten out of ten", "a nine", "nineteen", "1", "ninety?"]) assert.equal(recogniseConfidence(text), null, text);
+		assert.equal(recogniseConfidence("ten percent"), 0);
+		assert.equal(recogniseConfidence("twenty"), 30);
+		assert.equal(recogniseConfidence("a hundred"), 100);
+		assert.equal(recogniseConfidence("about seventy five"), 70);
 	});
 });
