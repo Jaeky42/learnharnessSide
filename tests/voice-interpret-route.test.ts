@@ -19,7 +19,7 @@ process.env.LH_AUTH_FILE = path.join(TMP, "secrets", "auth.json");
 process.env.LH_DATA_DIR = path.join(TMP, "data");
 
 const { stores } = await import("../src/server/stores.ts");
-const { interpretBudget, voiceLessonInterpretResponse, VOICE_INTERPRET_MAX_TOKENS, VOICE_INTERPRET_REASONING_MAX_TOKENS, VOICE_INTERPRET_TIMEOUT_MS } = await import("../src/server/voice-interpret.ts");
+const { interpretBudget, interpretLogLine, InterpretFailure, scrubProviderMessage, voiceLessonInterpretResponse, VOICE_INTERPRET_MAX_TOKENS, VOICE_INTERPRET_REASONING_MAX_TOKENS, VOICE_INTERPRET_TIMEOUT_MS } = await import("../src/server/voice-interpret.ts");
 const { writeCloudPairing } = await import("../src/store/sync/pairing.ts");
 const { proxy } = await import("../proxy.ts");
 const { NextRequest } = await import("next/server");
@@ -89,10 +89,12 @@ describe("the interpreter route", () => {
 	});
 
 	it("reads the model's reply strictly: anything off is unclear", async () => {
-		for (const reply of ["not json", '{"kind":"answer","options":[7]}', '{"kind":"answer","options":[1],"dontKnow":true}', '{"kind":"message","text":"hi"}', ""]) {
+		for (const reply of ["not json", '{"kind":"answer","options":[7]}', '{"kind":"answer","options":[1],"dontKnow":true}', '{"kind":"message","text":"hi"}']) {
 			const { model } = scriptedModel(() => reply);
-			assert.deepEqual((await read(await voiceLessonInterpretResponse(req(teach.id, { text: "hm", mode: "answer" }), teach.id, { model, liveCall }))).body, { interpretation: { kind: "unclear" } }, reply);
+			assert.deepEqual((await read(await voiceLessonInterpretResponse(req(teach.id, { text: "hm", mode: "answer" }), teach.id, { model, liveCall, log: () => {} }))).body, { interpretation: { kind: "unclear" }, outcome: "not_understood" }, reply);
 		}
+		const { model } = scriptedModel(() => '{"kind":"unclear"}');
+		assert.deepEqual((await read(await voiceLessonInterpretResponse(req(teach.id, { text: "hm", mode: "answer" }), teach.id, { model, liveCall, log: () => {} }))).body, { interpretation: { kind: "unclear" }, outcome: "unclear" });
 	});
 
 	it("an idle lesson takes a message; the modes must fit what is open", async () => {
@@ -181,6 +183,53 @@ describe("the fix round", () => {
 		assert.deepEqual(interpretBudget("off"), { maxTokens: VOICE_INTERPRET_MAX_TOKENS });
 		assert.deepEqual(interpretBudget(undefined), { maxTokens: VOICE_INTERPRET_MAX_TOKENS });
 		assert.deepEqual(interpretBudget("minimal"), { reasoning: "minimal", maxTokens: VOICE_INTERPRET_REASONING_MAX_TOKENS });
+	});
+});
+
+describe("the live fix round: one log line for a request with no usable reading", () => {
+	const said = "SECRET-SAID the collisions one";
+	const run = async (model: Model, extra: Record<string, unknown> = {}) => {
+		const lines: string[] = [];
+		const response = await voiceLessonInterpretResponse(req(teach.id, { text: said, mode: "answer" }), teach.id, { model, liveCall, log: (line) => lines.push(line), modelLabel: () => "chatgpt:gpt-6.2-astra", ...extra });
+		return { response, body: (await response.json()) as Record<string, unknown>, lines };
+	};
+	it("the formats, word for word", async () => {
+		const failed = await run(async () => { throw new InterpretFailure("model_failed", "Unsupported parameter: max_output_tokens (key sk-proj-ABCDEFGHIJKLMNOP1234567890abcdef)"); });
+		assert.equal(failed.response.status, 502);
+		assert.equal(failed.body.code, "model_failed");
+		assert.deepEqual(failed.lines, ["[LearnHarness] Voice interpret: chatgpt:gpt-6.2-astra; mode answer; model failed: Unsupported parameter: max_output_tokens (key [redacted])"]);
+		const keep = setTimeout(() => undefined, 1000);
+		const timedOut = await run(({ signal }) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("aborted")))), { timeoutMs: 30 });
+		clearTimeout(keep);
+		assert.deepEqual(timedOut.lines, ["[LearnHarness] Voice interpret: chatgpt:gpt-6.2-astra; mode answer; timeout after 0 s"]);
+		const noModel = await run(async () => { throw new InterpretFailure("no_model", "x"); });
+		assert.equal(noModel.response.status, 503);
+		assert.equal(noModel.body.code, "no_model");
+		assert.deepEqual(noModel.lines, ["[LearnHarness] Voice interpret: chatgpt:gpt-6.2-astra; mode answer; no model"]);
+		const noKey = await run(async () => { throw new InterpretFailure("no_key", "x"); });
+		assert.equal(noKey.body.code, "no_key");
+		assert.deepEqual(noKey.lines, ["[LearnHarness] Voice interpret: chatgpt:gpt-6.2-astra; mode answer; no key"]);
+		const empty = await run(async () => "   ");
+		assert.equal(empty.response.status, 502);
+		assert.equal(empty.body.code, "empty_reply", "a reply with no text is the model failing");
+		assert.deepEqual(empty.lines, ["[LearnHarness] Voice interpret: chatgpt:gpt-6.2-astra; mode answer; model failed: the reply had no text"]);
+		const garbled = await run(async () => "SECRET-REPLY I think they meant {B");
+		assert.equal(garbled.body.outcome, "not_understood");
+		assert.deepEqual(garbled.lines, ['[LearnHarness] Voice interpret: chatgpt:gpt-6.2-astra; mode answer; reply not understood (length 34, has "{")']);
+		const unclear = await run(async () => '{"kind":"unclear","SECRET":"x"}');
+		assert.deepEqual(unclear.lines, ["[LearnHarness] Voice interpret: chatgpt:gpt-6.2-astra; mode answer; unclear"]);
+		const ok = await run(async () => '{"kind":"answer","options":[1]}');
+		assert.equal(ok.response.status, 200);
+		assert.deepEqual(ok.lines, [], "no line for a reading");
+		for (const line of [...failed.lines, ...garbled.lines, ...unclear.lines]) {
+			assert.ok(!/SECRET|collisions|Why does|More collisions|Voltage/.test(line), line);
+		}
+	});
+	it("the provider's message is scrubbed of anything like a key, and capped at 200 characters", () => {
+		assert.equal(scrubProviderMessage("Bearer abc.def-ghi failed for sk-ant-api03-xyzXYZ123456 and rk_live_123456789"), "Bearer [redacted] failed for [redacted] and [redacted]");
+		assert.equal(scrubProviderMessage("x".repeat(300)).length, "[redacted]".length);
+		assert.equal(scrubProviderMessage("word ".repeat(100)).length, 200);
+		assert.equal(interpretLogLine("none", "idle", { kind: "timeout", seconds: 20 }), "[LearnHarness] Voice interpret: none; mode idle; timeout after 20 s");
 	});
 });
 

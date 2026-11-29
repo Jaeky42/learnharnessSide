@@ -7,6 +7,7 @@ import { describe, it } from "node:test";
 import {
 	interpreterPrompt,
 	parseInterpretation,
+	readInterpretation,
 	recogniseAnswer,
 	recogniseConfidence,
 	snapConfidence,
@@ -92,6 +93,10 @@ describe("the fixed rules", () => {
 });
 
 describe("the interpreter's prompt and its reply", () => {
+	it("tells a reply that didn't fit from the model saying it was unclear", () => {
+		assert.deepEqual(readInterpretation('{"kind":"unclear"}', "answer", quiz), { interpretation: { kind: "unclear" }, understood: true });
+		for (const raw of ["", "not json", '{"kind":"answer","options":[9]}', "B"]) assert.deepEqual(readInterpretation(raw, "answer", quiz), { interpretation: { kind: "unclear" }, understood: false }, raw);
+	});
 	it("tells the model that a value exactly between two stops goes to the higher", () => {
 		assert.match(interpreterPrompt("answer", quiz, "x").user, /a value exactly between two goes to the higher/);
 		assert.match(interpreterPrompt("confidence", quiz, "x").user, /a value exactly between two goes to the higher/);
@@ -122,7 +127,17 @@ describe("the interpreter's prompt and its reply", () => {
 		assert.deepEqual(read({ kind: "answer", options: [], confidence: 70 }, "confidence"), { kind: "answer", options: [], confidence: 70, thinking: null });
 		// A number the model gives that isn't a stop is snapped (between two: the higher); a confidence that isn't a number in 0–100 is none.
 		for (const [given, stop] of [[80, 90], [40, 50], [15, 30], [60, 70], [95, 100], [72, 70]] as const) assert.deepEqual(read({ kind: "answer", options: [1], confidence: given }), { kind: "answer", options: [1], confidence: stop, thinking: null }, String(given));
-		for (const given of [120, -5, "90", true]) assert.deepEqual(read({ kind: "answer", options: [1], confidence: given }), { kind: "answer", options: [1], confidence: null, thinking: null }, String(given));
+		for (const given of [120, -5, "ninety", "90 percent", true]) assert.deepEqual(read({ kind: "answer", options: [1], confidence: given }), { kind: "answer", options: [1], confidence: null, thinking: null }, String(given));
+		// What real models write instead, read safely (the live fix round).
+		for (const given of ["90", "90%", " 75 "]) assert.deepEqual(read({ kind: "answer", options: [1], confidence: given }), { kind: "answer", options: [1], confidence: given.includes("75") ? 70 : 90, thinking: null }, given);
+		assert.deepEqual(read('Here you go:\n```json\n{"kind":"answer","options":["B"],"confidence":"70"}\n```\nHope that helps {ok}'), { kind: "answer", options: [1], confidence: 70, thinking: null }, "a fence, a letter, a string number");
+		assert.deepEqual(read('The learner chose {B}. {"kind":"answer","options":[1],"confidence":null} Done.'), { kind: "answer", options: [1], confidence: null, thinking: null }, "prose around it, a stray brace before it");
+		assert.deepEqual(read({ kind: "answer", options: ["option c"] }), { kind: "answer", options: [2], confidence: null, thinking: null });
+		assert.deepEqual(read({ kind: "answer", options: ["1"] }), { kind: "answer", options: [1], confidence: null, thinking: null }, "a number in a string is read as a number, from 0");
+		for (const bad of [{ kind: "answer", options: ["D"] }, { kind: "answer", options: ["Bee"] }, { kind: "answer", options: ["B", 1] }, { kind: "answer", options: [3] }]) {
+			assert.deepEqual(read(bad), { kind: "unclear" }, JSON.stringify(bad));
+		}
+		assert.deepEqual(read('{"kind":"answer","text":"a } in it","options":[1]}'), { kind: "answer", options: [1], confidence: null, thinking: null }, "a brace inside a string");
 		assert.deepEqual(read({ kind: "answer", options: [], confidence: 150 }, "confidence"), { kind: "unclear" });
 		assert.deepEqual(read({ kind: "answer", options: [] }, "confidence"), { kind: "unclear" });
 		assert.deepEqual(read({ kind: "message", text: "  go on please " }, "idle", null), { kind: "message", text: "go on please" });
@@ -215,6 +230,8 @@ describe("the fixed rules, as a table (the verifier's and the review's cases)", 
 		["um b", v, B()], ["uh, b", v, B()], ["okay b", v, B()], ["b okay", v, B()], ["so b", v, B()], ["b please", v, B()],
 		["maybe b", v, B()], ["b maybe", v, B()], ["b probably", v, B()], ["i think b", v, B()], ["b i think", v, B()], ["i guess b", v, B()],
 		["b 😀", v, null],
+		// Homophones of letters stay out of the fixed rules: the model reads them.
+		["Bee.", v, null], ["be", v, null], ["See.", v, null], ["sea", v, null], ["Dee.", v, null], ["ay", v, null], ["Eh.", v, null],
 		// 4. A sign before a number.
 		["b, -90 percent", v, null], ["b, +90 percent", v, null],
 		// 5. Added forms.

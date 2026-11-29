@@ -6,7 +6,7 @@
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { DELEGATION_WAIT_MS, VOICE_SUBMIT_RETRY_MS, VoiceEar, type EarContext } from "../components/voice/voice-ear.ts";
+import { DELEGATION_WAIT_MS, VOICE_SUBMIT_RETRY_MS, VoiceEar, type EarContext, type EarReading } from "../components/voice/voice-ear.ts";
 import type { QuestionVoiceDraft } from "../components/question-dock.tsx";
 import {
 	ASK_BACK_NOTE,
@@ -14,6 +14,7 @@ import {
 	ASK_CONFIDENCE_NOTE,
 	CONFIDENCE_ON_SCREEN_NOTE,
 	UNCLEAR,
+	VOICE_ANSWERS_UNAVAILABLE_NOTE,
 	VOICE_ANSWER_SETTLE_MS,
 	VOICE_LONG_SETTLE_MS,
 	type InterpretMode,
@@ -26,7 +27,7 @@ const quiz: VoiceQuestion = {
 	options: [{ letter: "A", label: "The current speeds up" }, { letter: "B", label: "More collisions" }, { letter: "C", label: "The voltage drops" }],
 };
 
-type Reply = VoiceInterpretation | null | ((signal: AbortSignal) => Promise<VoiceInterpretation | null>);
+type Reply = EarReading | null | ((signal: AbortSignal) => Promise<VoiceInterpretation | null>);
 function harness(start: EarContext, replies: Reply[] = []) {
 	let clock = 0;
 	let timers: Array<{ at: number; run: () => void; id: number }> = [];
@@ -365,5 +366,48 @@ describe("the fix round", () => {
 		assert.deepEqual(h.said, [CONFIDENCE_ON_SCREEN_NOTE]);
 		assert.equal(h.applied.filter((a) => a.submit).length, 0);
 		assert.equal(h.teacher, 0);
+	});
+});
+
+describe("the live fix round: the interpreter failing", () => {
+	const fail = (failure: EarReading["failure"]): EarReading => ({ kind: "unclear", failure });
+	it("the same failure twice in a row for one question: asked back once, then told once to answer on the screen, then silent", async () => {
+		const h = harness(open(), [fail("model_failed"), fail("model_failed"), fail("model_failed"), UNCLEAR]);
+		await h.speak("the one about collisions", VOICE_ANSWER_SETTLE_MS);
+		assert.deepEqual(h.said, [ASK_BACK_NOTE], "the first failure asks back");
+		await h.speak("the collisions one", VOICE_ANSWER_SETTLE_MS);
+		assert.deepEqual(h.said, [ASK_BACK_NOTE, VOICE_ANSWERS_UNAVAILABLE_NOTE]);
+		await h.speak("collisions, I said", VOICE_ANSWER_SETTLE_MS);
+		await h.speak("the second thing", VOICE_ANSWER_SETTLE_MS);
+		assert.deepEqual(h.said, [ASK_BACK_NOTE, VOICE_ANSWERS_UNAVAILABLE_NOTE], "no more asking back for this question");
+		assert.deepEqual(h.applied.filter((a) => a.submit), [], "nothing sent; the box stays usable by tap");
+		await h.speak("B, 90 percent", VOICE_ANSWER_SETTLE_MS);
+		assert.deepEqual(h.applied.at(-1), { draft: { options: [1], confidence: 90 }, submit: true }, "a clear answer the fixed rules take still goes");
+	});
+	it("two different failures, or a failure then a reading, don't count as a run", async () => {
+		const h = harness(open(), [fail("model_failed"), fail("timeout"), fail("timeout")]);
+		await h.speak("the one about collisions", VOICE_ANSWER_SETTLE_MS);
+		await h.speak("the collisions one", VOICE_ANSWER_SETTLE_MS);
+		assert.deepEqual(h.said, [ASK_BACK_NOTE, ASK_BACK_NOTE]);
+		await h.speak("collisions", VOICE_ANSWER_SETTLE_MS);
+		assert.deepEqual(h.said, [ASK_BACK_NOTE, ASK_BACK_NOTE, VOICE_ANSWERS_UNAVAILABLE_NOTE]);
+		const k = harness(open(), [fail("empty_reply"), { kind: "question" }, fail("empty_reply"), UNCLEAR]);
+		await k.speak("the one about collisions", VOICE_ANSWER_SETTLE_MS);
+		await k.speak("what does that mean", VOICE_ANSWER_SETTLE_MS);
+		await k.speak("the collisions one", VOICE_ANSWER_SETTLE_MS);
+		assert.deepEqual(k.said, [ASK_BACK_NOTE, ASK_BACK_NOTE], "a reading in between ends the run");
+	});
+	it("the model saying unclear is no service failure: it keeps asking back", async () => {
+		const h = harness(open(), [UNCLEAR, UNCLEAR, UNCLEAR]);
+		for (const words of ["mm the one", "the one about it", "that one"]) await h.speak(words, VOICE_ANSWER_SETTLE_MS);
+		assert.deepEqual(h.said, [ASK_BACK_NOTE, ASK_BACK_NOTE, ASK_BACK_NOTE]);
+	});
+	it("a new question starts afresh", async () => {
+		const h = harness(open(), [fail("no_key"), fail("no_key"), fail("no_key")]);
+		await h.speak("the one about collisions", VOICE_ANSWER_SETTLE_MS);
+		await h.speak("the collisions one", VOICE_ANSWER_SETTLE_MS);
+		h.setContext(open(quiz, "call_q2"));
+		await h.speak("the voltage one", VOICE_ANSWER_SETTLE_MS);
+		assert.deepEqual(h.said, [ASK_BACK_NOTE, VOICE_ANSWERS_UNAVAILABLE_NOTE, ASK_BACK_NOTE]);
 	});
 });

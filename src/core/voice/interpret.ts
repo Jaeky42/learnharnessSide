@@ -105,12 +105,39 @@ export function interpreterPrompt(mode: InterpretMode, question: VoiceQuestion |
 	};
 }
 
-/** The first JSON object in the model's text. */
+/** A JSON object in a ```json fence, else the first balanced {…} in the text that parses (prose around it is ignored). */
 function firstObject(raw: string): unknown {
-	const start = raw.indexOf("{");
-	const end = raw.lastIndexOf("}");
-	if (start < 0 || end <= start) return null;
-	try { return JSON.parse(raw.slice(start, end + 1)); } catch { return null; }
+	const fenced = /```(?:json|JSON)?\s*([\s\S]*?)```/.exec(raw);
+	if (fenced) {
+		const inside = balancedObject(fenced[1]!);
+		if (inside !== undefined) return inside;
+	}
+	const found = balancedObject(raw);
+	return found === undefined ? null : found;
+}
+
+/** The first {…} that closes (strings and escapes respected) and parses as JSON; undefined when none does. */
+function balancedObject(text: string): unknown {
+	for (let start = text.indexOf("{"); start >= 0; start = text.indexOf("{", start + 1)) {
+		let depth = 0;
+		let inString = false;
+		let escaped = false;
+		for (let i = start; i < text.length; i++) {
+			const c = text[i]!;
+			if (inString) {
+				if (escaped) escaped = false;
+				else if (c === "\\") escaped = true;
+				else if (c === "\"") inString = false;
+				continue;
+			}
+			if (c === "\"") inString = true;
+			else if (c === "{") depth++;
+			else if (c === "}" && --depth === 0) {
+				try { return JSON.parse(text.slice(start, i + 1)); } catch { break; }
+			}
+		}
+	}
+	return undefined;
 }
 
 function boundedText(value: unknown): string | null | undefined {
@@ -124,11 +151,49 @@ function boundedText(value: unknown): string | null | undefined {
 /**
  * The model's reply, validated strictly against the mode and the open
  * question: indices in range and distinct, at most one for a single-select
- * question, a confidence one of the six stops (and only for a quiz),
- * "I don't know" only for a quiz, lengths bounded. Anything else: unclear.
+ * question, a confidence a number from 0 to 100 snapped to the six stops
+ * (and only for a quiz), "I don't know" only for a quiz, lengths bounded.
+ * Anything else: unclear.
+ *
+ * What a real model may write instead, and is safely read: the object in a
+ * ```json fence or with prose around it; an option given as its letter
+ * ("B", the letter the voice read) or as a number in a string; a confidence
+ * as a number in a string ("90", "90%"). An option number is always read
+ * from 0, as the prompt asks: whether a model counted from 1 can't be told.
  */
 export function parseInterpretation(raw: string, mode: InterpretMode, question: VoiceQuestion | null): VoiceInterpretation {
-	const value = firstObject(typeof raw === "string" ? raw : "");
+	return readInterpretation(raw, mode, question).interpretation;
+}
+
+/** The reading, and whether the reply could be read at all (false: it didn't fit; true: the model said what it meant, unclear included). */
+export function readInterpretation(raw: string, mode: InterpretMode, question: VoiceQuestion | null): { interpretation: VoiceInterpretation; understood: boolean } {
+	const read = readReply(typeof raw === "string" ? raw : "", mode, question);
+	return read ? { interpretation: read, understood: true } : { interpretation: UNCLEAR, understood: false };
+}
+
+/** An option the model named: its number from 0, or its letter as the voice read it. */
+function optionIndex(entry: unknown, question: VoiceQuestion): number | null {
+	if (typeof entry === "number") return Number.isInteger(entry) ? entry : null;
+	if (typeof entry !== "string") return null;
+	const value = entry.trim();
+	if (/^\d{1,2}$/.test(value)) return Number(value);
+	const letter = value.replace(/^(option|letter)\s+/i, "").replace(/[.)]$/, "").toUpperCase();
+	const index = question.options.findIndex((option) => option.letter.toUpperCase() === letter);
+	return index >= 0 ? index : null;
+}
+
+/** A confidence the model gave: a number, or a number in a string ("90", "90%"); null otherwise. */
+function confidenceValue(value: unknown): number | null {
+	const number = typeof value === "number" ? value
+		: typeof value === "string" && /^\s*\d{1,3}(\.\d+)?\s*%?\s*$/.test(value) ? Number.parseFloat(value)
+		: NaN;
+	return Number.isFinite(number) && number >= 0 && number <= 100 ? number : null;
+}
+
+/** The reading of a reply, or null when it doesn't fit (UNCLEAR is the model saying so). */
+function readReply(raw: string, mode: InterpretMode, question: VoiceQuestion | null): VoiceInterpretation | null {
+	const UNCLEAR = null;
+	const value = firstObject(raw);
 	if (!value || typeof value !== "object" || Array.isArray(value)) return UNCLEAR;
 	const o = value as Record<string, unknown>;
 	const kind = o.kind;
@@ -145,8 +210,9 @@ export function parseInterpretation(raw: string, mode: InterpretMode, question: 
 	const rawOptions = o.options ?? [];
 	if (!Array.isArray(rawOptions)) return UNCLEAR;
 	const options: number[] = [];
-	for (const entry of rawOptions) {
-		if (typeof entry !== "number" || !Number.isInteger(entry) || entry < 0 || entry >= count || options.includes(entry)) return UNCLEAR;
+	for (const raw of rawOptions) {
+		const entry = optionIndex(raw, question);
+		if (entry === null || entry < 0 || entry >= count || options.includes(entry)) return UNCLEAR;
 		options.push(entry);
 	}
 	if (!question.multi && options.length > 1) return UNCLEAR;
@@ -155,11 +221,9 @@ export function parseInterpretation(raw: string, mode: InterpretMode, question: 
 	const text = boundedText(o.text);
 	const thinking = boundedText(o.thinking);
 	if (text === undefined || thinking === undefined) return UNCLEAR;
-	let confidence: number | null = null;
 	// A number from 0 to 100 is snapped to the bar's stops (exactly between two: the higher); anything else is no confidence.
-	if (typeof o.confidence === "number" && Number.isFinite(o.confidence) && o.confidence >= 0 && o.confidence <= 100) {
-		confidence = question.kind === "quiz" ? snapConfidence(o.confidence) : null;
-	}
+	const given = confidenceValue(o.confidence);
+	const confidence: number | null = given !== null && question.kind === "quiz" ? snapConfidence(given) : null;
 	options.sort((a, b) => a - b);
 
 	if (mode === "confidence") {

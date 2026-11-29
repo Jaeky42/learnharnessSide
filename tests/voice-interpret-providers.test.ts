@@ -1,0 +1,231 @@
+/**
+ * The interpreter's one model call on every provider kind the app supports
+ * for the conversation model (voice, the live fix round), through each
+ * provider's REAL stream function with a scripted backend: ChatGPT's
+ * subscription stream (a faked desktop IPC and a scripted Responses backend,
+ * as tests/empty-reply-flow.test.ts drives it), an OpenAI API key (pi-ai's
+ * Responses path), Anthropic (pi-ai's Messages path), an OpenAI-compatible
+ * provider (pi-ai's Chat Completions path, OpenRouter's) and the Claude Code
+ * CLI (its real stream function over tests/fixtures/claude-code/fake-claude.mjs).
+ * Each returns the reply's text; a failure is an InterpretFailure with the
+ * provider's message; and through the route, the session's own ChatGPT model
+ * answers, with no log line, and a missing key logs one. Synthetic only.
+ */
+import assert from "node:assert/strict";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { after, before, describe, it, type TestContext } from "node:test";
+import type { Model } from "@earendil-works/pi-ai";
+
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "lh-voice-providers-"));
+process.env.LH_DATA_DIR = path.join(scratch, "data");
+process.env.LH_AUTH_FILE = path.join(scratch, "auth.json");
+fs.writeFileSync(process.env.LH_AUTH_FILE, "{}");
+
+const { piModels, piEngineForSpec } = await import("../src/agent/models.ts");
+const { refreshChatGPTModels } = await import("../src/agent/chatgpt-bridge.ts");
+const { CLAUDE_CODE_MODELS } = await import("../src/agent/claude-code/provider.ts");
+const { createClaudeCodeStreamFunction } = await import("../src/agent/claude-code/stream.ts");
+type RunClaude = import("../src/agent/claude-code/stream.ts").RunClaude;
+const { interpretOnEngine, InterpretFailure, voiceLessonInterpretResponse, VOICE_INTERPRET_MAX_TOKENS, VOICE_INTERPRET_REASONING_MAX_TOKENS } = await import("../src/server/voice-interpret.ts");
+const { interpreterPrompt } = await import("../src/core/voice/interpret.ts");
+const { chatStore } = await import("../src/store/chats.ts");
+
+const REPLY = '{"kind":"answer","options":[1],"dontKnow":false,"text":null,"confidence":null,"thinking":null}';
+const prompt = interpreterPrompt("answer", { kind: "quiz", prompt: "Why?", multi: false, options: [{ letter: "A", label: "x" }, { letter: "B", label: "y" }] }, "Bee.");
+const call = (signal = new AbortController().signal) => ({ chatId: "chat_voice_providers", system: prompt.system, user: prompt.user, signal });
+
+// ─── One scripted backend for every HTTP provider ────────────────────────────
+type Shape = "text" | "error" | "empty";
+let script: Shape[] = [];
+const bodies: Array<{ url: string; body: Record<string, unknown> }> = [];
+const realFetch = globalThis.fetch;
+const sse = (events: unknown[], named = false) => new Response(events.map((e) => `${named ? `event: ${(e as { type: string }).type}\n` : ""}data: ${JSON.stringify(e)}\n\n`).join("") + (named ? "" : "data: [DONE]\n\n"), { headers: { "content-type": "text/event-stream" } });
+
+function responsesStream(text: string | null) {
+	const reasoning = { id: "rs_1", type: "reasoning", summary: [], encrypted_content: "enc" };
+	const item = { id: "msg_1", type: "message", role: "assistant", phase: "final_answer", content: [{ type: "output_text", text, annotations: [] }] };
+	const out = text === null ? [reasoning] : [reasoning, item];
+	const events: unknown[] = [{ type: "response.created", response: { id: "resp_1" } }];
+	out.forEach((o, i) => {
+		events.push({ type: "response.output_item.added", output_index: i, item: o.type === "message" ? { ...o, content: [] } : o });
+		events.push({ type: "response.output_item.done", output_index: i, item: o });
+	});
+	events.push({ type: "response.completed", response: { status: "completed", output: out, usage: { input_tokens: 4, output_tokens: 2, total_tokens: 6 } } });
+	return sse(events).text().then((body) => new Response(body.replace("data: [DONE]\n\n", ""), { headers: { "content-type": "text/event-stream" } }));
+}
+function completionsStream(text: string) {
+	return sse([
+		{ id: "c1", object: "chat.completion.chunk", created: 1, model: "m", choices: [{ index: 0, delta: { role: "assistant", content: text }, finish_reason: null }] },
+		{ id: "c1", object: "chat.completion.chunk", created: 1, model: "m", choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 4, completion_tokens: 2, total_tokens: 6 } },
+	]);
+}
+function messagesStream(text: string) {
+	return sse([
+		{ type: "message_start", message: { id: "msg_1", type: "message", role: "assistant", model: "m", content: [], stop_reason: null, usage: { input_tokens: 4, output_tokens: 1 } } },
+		{ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+		{ type: "content_block_delta", index: 0, delta: { type: "text_delta", text } },
+		{ type: "content_block_stop", index: 0 },
+		{ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 2 } },
+		{ type: "message_stop" },
+	], true);
+}
+
+// ─── ChatGPT's desktop bridge, faked (as in tests/empty-reply-flow.test.ts) ──
+const chatgptModel = piModels().getModel("openai", "gpt-5") as Model<"openai-responses">;
+let epoch = 1, revision = 1;
+const status = () => ({ available: true, pending: false, allowBackgroundUse: false, activeId: "scratch", accounts: [{ id: "scratch", registration: "oaiapp_scratch", email: "dummy@example.invalid", connected: true, planEnabled: true, background: false }], error: null });
+const ipc = (m: unknown) => (process.emit as (name: string, m: unknown) => boolean)("message", m);
+const leases: boolean[] = [];
+const saved = { send: Object.getOwnPropertyDescriptor(process, "send"), connected: Object.getOwnPropertyDescriptor(process, "connected"), desktop: process.env.LH_DESKTOP_SERVER, secret: process.env.LH_DESKTOP_API_SECRET, openai: process.env.OPENAI_API_KEY, anthropic: process.env.ANTHROPIC_API_KEY, openrouter: process.env.OPENROUTER_API_KEY, mode: process.env.LH_SERVER_MODE };
+
+before(() => {
+	process.env.LH_DESKTOP_SERVER = "1"; process.env.LH_DESKTOP_API_SECRET = "d".repeat(64);
+	process.env.OPENAI_API_KEY = "sk-test-openai-key-presence"; process.env.ANTHROPIC_API_KEY = "test-anthropic-key-presence"; process.env.OPENROUTER_API_KEY = "test-openrouter-key-presence";
+	Object.defineProperty(process, "connected", { configurable: true, value: true });
+	Object.defineProperty(process, "send", { configurable: true, value: (m: { op: string; id: string; background?: boolean }, callback?: () => void) => {
+		if (m.op === "lease") leases.push(m.background === true);
+		const value = { epoch: 1, authorityRevision: epoch, revision, ...(m.op === "lease" ? { accountId: "scratch", accessToken: "dummy-oauth-native" } : { status: status(), accountId: "scratch", models: [{ id: chatgptModel.id, name: "Scratch" }] }) };
+		queueMicrotask(() => ipc({ channel: "lh:chatgpt", id: m.id, op: m.op, ok: true, value })); callback?.(); return true;
+	} });
+	globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+		const request = new Request(input, init);
+		const url = request.url;
+		const body = JSON.parse(await request.text()) as Record<string, unknown>;
+		bodies.push({ url, body });
+		const shape = script.shift() ?? "text";
+		if (shape === "error") return Response.json({ error: { message: "Unsupported parameter: something for this model.", type: "invalid_request_error" } }, { status: 400 });
+		if (url.includes("/responses")) return responsesStream(shape === "empty" ? null : REPLY);
+		if (url.includes("/chat/completions")) return completionsStream(REPLY);
+		if (url.includes("/messages")) return messagesStream(REPLY);
+		return new Response("no such route", { status: 404 });
+	}) as typeof fetch;
+});
+after(() => {
+	globalThis.fetch = realFetch;
+	for (const [name, value] of [["LH_DESKTOP_SERVER", saved.desktop], ["LH_DESKTOP_API_SECRET", saved.secret], ["OPENAI_API_KEY", saved.openai], ["ANTHROPIC_API_KEY", saved.anthropic], ["OPENROUTER_API_KEY", saved.openrouter], ["LH_SERVER_MODE", saved.mode]] as const) {
+		if (value === undefined) delete process.env[name]; else process.env[name] = value;
+	}
+	if (saved.send) Object.defineProperty(process, "send", saved.send); else delete (process as { send?: unknown }).send;
+	if (saved.connected) Object.defineProperty(process, "connected", saved.connected); else delete (process as { connected?: boolean }).connected;
+	fs.rmSync(scratch, { recursive: true, force: true });
+});
+
+const engine = (provider: string, id: string) => piEngineForSpec({ provider, id, thinkingLevel: "off" }, false, { captured() {}, beforeDispatch() {}, noDispatch() {} });
+const last = () => bodies.at(-1)!;
+const flat = (value: unknown) => JSON.stringify(value);
+
+describe("the interpreter's call on each provider kind", () => {
+	it("ChatGPT (subscription): its own lease and one foreground dispatch; the reply's text; no output cap on the wire (the plan's backend takes none)", async () => {
+		epoch++; revision++;
+		await refreshChatGPTModels([chatgptModel]);
+		leases.length = 0;
+		const text = await interpretOnEngine(engine("chatgpt", chatgptModel.id), call());
+		assert.equal(text, REPLY);
+		assert.deepEqual(leases, [false], "one lease, foreground (background use is off on this account)");
+		const { url, body } = last();
+		assert.match(url, /\/responses$/);
+		assert.equal(body.max_output_tokens, undefined);
+		assert.ok(flat(body).includes("never answer the question yourself"), "the system text is sent");
+		assert.equal(body.tools, undefined);
+	});
+	it("ChatGPT: a reply with no text is an empty string (the route reads it as not understood), a refusal a failure", async () => {
+		script = ["empty"];
+		assert.equal(await interpretOnEngine(engine("chatgpt", chatgptModel.id), call()), "");
+		script = ["error"];
+		await assert.rejects(interpretOnEngine(engine("chatgpt", chatgptModel.id), call()), (err: unknown) => err instanceof InterpretFailure && err.kind === "model_failed" && /ChatGPT/.test(err.message));
+	});
+	it("OpenAI (API key): the Responses path with a cap that leaves room for the lowest thinking level", async () => {
+		const e = engine("openai", "gpt-5");
+		assert.notEqual(e.level, "off", "gpt-5 can't switch thinking off");
+		assert.equal(await interpretOnEngine(e, call()), REPLY);
+		const { url, body } = last();
+		assert.match(url, /api\.openai\.com\/v1\/responses$/);
+		assert.equal(body.max_output_tokens, VOICE_INTERPRET_REASONING_MAX_TOKENS);
+		assert.equal((body.reasoning as { effort?: string } | undefined)?.effort, e.level);
+		script = ["error"];
+		await assert.rejects(interpretOnEngine(e, call()), (err: unknown) => err instanceof InterpretFailure && /Unsupported parameter/.test(err.message), "the provider's own message");
+	});
+	it("Anthropic (API key): the Messages path, thinking off, the small cap, the system text as the system prompt", async () => {
+		const e = engine("anthropic", "claude-sonnet-4-5");
+		assert.equal(e.level, "off");
+		assert.equal(await interpretOnEngine(e, call()), REPLY);
+		const { url, body } = last();
+		assert.match(url, /\/v1\/messages(\?|$)/);
+		assert.equal(body.max_tokens, VOICE_INTERPRET_MAX_TOKENS);
+		assert.ok(flat(body.system).includes("never answer the question yourself"));
+		assert.notEqual((body.thinking as { type?: string } | undefined)?.type, "enabled", "no thinking");
+	});
+	it("An OpenAI-compatible provider (OpenRouter's Chat Completions path)", async () => {
+		const e = engine("openrouter", "z-ai/glm-5.3-flash");
+		assert.equal(await interpretOnEngine(e, call()), REPLY);
+		const { url, body } = last();
+		assert.match(url, /\/chat\/completions$/);
+		assert.equal((body.messages as Array<{ role: string }>)[0]!.role, "system");
+		assert.ok("max_tokens" in body || "max_completion_tokens" in body, "a cap is sent");
+	});
+	it("Claude Code (the CLI): the real stream function over the stand-in CLI, no session id, no tools", async (t) => {
+		const { runClaude, calls } = fakeClaude(t, REPLY);
+		const e = { model: CLAUDE_CODE_MODELS.find((m) => m.id === "sonnet")!, streamFn: createClaudeCodeStreamFunction(runClaude), level: "low" as const };
+		assert.equal(await interpretOnEngine(e, call()), REPLY);
+		assert.equal(calls.length, 1);
+		assert.ok(calls[0]!.systemPrompt.includes("never answer the question yourself"));
+		assert.ok(!calls[0]!.args.includes("--resume"), "a fresh process, never a resumed session");
+	});
+});
+
+describe("through the route, on the session's own model", () => {
+	it("a ChatGPT session's reading comes back, with no log line; a provider with no key says so, in one line with no words of the learner's", async () => {
+		process.env.LH_SERVER_MODE = "1";
+		epoch++; revision++;
+		const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+		const question = { id: "m_q", role: "assistant", stopReason: "toolUse", timestamp: 2, api: "x", provider: "x", model: "x", usage, content: [{ type: "toolCall", id: "call_q1", name: "quiz", arguments: { type: "check", nodeId: "n", question: "SECRET-Q Why?", options: [{ label: "SECRET-A", value: "a" }, { label: "SECRET-B", value: "b" }], correctAnswer: "b", explanation: "e" } }] };
+		const make = (model: { provider: string; id: string }) => {
+			const chat = chatStore.createChat("Voice providers");
+			chatStore.saveSettings(chat.id, { model });
+			chatStore.saveMessages(chat.id, [{ id: "m_u", role: "user", content: "Teach me", timestamp: 1 }, question] as never);
+			return chat.id;
+		};
+		const lines: string[] = [];
+		const ask = (chatId: string, text: string) => voiceLessonInterpretResponse(new Request(`http://localhost/api/chats/${chatId}/voice/interpret`, { method: "POST", headers: { "x-learnharness-voice": "1", "content-type": "application/json" }, body: JSON.stringify({ text, mode: "answer" }) }), chatId, { liveCall: () => true, log: (line) => lines.push(line) });
+		const chatgpt = make({ provider: "chatgpt", id: chatgptModel.id });
+		const ok = await ask(chatgpt, "SECRET-SAID bee");
+		assert.equal(ok.status, 200);
+		const reading = ((await ok.json()) as { interpretation: { kind: string; options?: number[] } }).interpretation;
+		assert.equal(reading.kind, "answer");
+		assert.deepEqual(lines, [], "no line for a reading");
+		delete process.env.ANTHROPIC_API_KEY;
+		const noKey = await ask(make({ provider: "anthropic", id: "claude-sonnet-4-5" }), "SECRET-SAID bee");
+		process.env.ANTHROPIC_API_KEY = "test-anthropic-key-presence";
+		assert.equal(noKey.status, 503);
+		assert.equal(((await noKey.json()) as { code: string }).code, "no_key");
+		assert.deepEqual(lines, ["[LearnHarness] Voice interpret: anthropic:claude-sonnet-4-5; mode answer; no key"]);
+		script = ["error"];
+		const failed = await ask(chatgpt, "SECRET-SAID bee");
+		assert.equal(failed.status, 502);
+		assert.match(lines.at(-1)!, /^\[LearnHarness\] Voice interpret: chatgpt:gpt-5; mode answer; model failed: [^\n]{1,200}$/);
+		for (const line of lines) assert.ok(!/SECRET|bee|Why\?/.test(line), line);
+	});
+});
+
+// ─── The stand-in CLI (as tests/claude-code-stream.test.ts runs it) ──────────
+const FAKE_CLAUDE = fileURLToPath(new URL("./fixtures/claude-code/fake-claude.mjs", import.meta.url));
+function fakeClaude(t: TestContext, reply: string): { runClaude: RunClaude; calls: Array<{ args: string[]; systemPrompt: string }> } {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-voice-claude-"));
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+	const lines = fs.readFileSync(fileURLToPath(new URL("./fixtures/claude-code/text.jsonl", import.meta.url)), "utf8").split("\n").filter(Boolean)
+		.map((line) => line.replaceAll("hello there", JSON.stringify(reply).slice(1, -1)));
+	const scenario = path.join(dir, "scenario.jsonl");
+	fs.writeFileSync(scenario, `${lines.join("\n")}\n`);
+	const calls: Array<{ args: string[]; systemPrompt: string }> = [];
+	const runClaude: RunClaude = (args, options) => {
+		const child = spawn(process.execPath, [FAKE_CLAUDE, ...args], { cwd: options.cwd, env: { ...options.env, FAKE_CLAUDE_SCENARIO: scenario }, stdio: ["pipe", "pipe", "pipe", "ipc"] }) as ChildProcessWithoutNullStreams;
+		t.after(() => child.kill("SIGKILL"));
+		calls.push({ args, systemPrompt: fs.readFileSync(args[args.indexOf("--system-prompt-file") + 1]!, "utf8") });
+		return child;
+	};
+	return { runClaude, calls };
+}

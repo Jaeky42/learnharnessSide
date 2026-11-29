@@ -164,3 +164,11 @@ export function delegationAnswer(text: string): string {
 
 /** Approved by the owner with Phase 2. The side question failed or was refused. */
 export const DELEGATION_FAILED_NOTE = "That couldn't be looked up just now. Tell the learner so in a sentence.";
+
+/**
+ * DRAFT (Phase 2 fix), for the owner's approval: the learner's model failed
+ * to work out a spoken answer twice in a row, the same way (its call failed,
+ * timed out, gave no text, or has no model or key). Said once per question;
+ * the voice asks back no more for it and the question box stays usable by tap.
+ */
+export const VOICE_ANSWERS_UNAVAILABLE_NOTE = "Answers can't be taken by voice right now. Tell the learner in a sentence to answer on the screen.";

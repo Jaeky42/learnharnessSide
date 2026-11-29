@@ -49,6 +49,7 @@ import {
 	UNCLEAR,
 	UtteranceCollector,
 	VOICE_ANSWER_SETTLE_MS,
+	VOICE_ANSWERS_UNAVAILABLE_NOTE,
 	VOICE_LONG_SETTLE_MS,
 	VOICE_MESSAGE_HOLD_MAX_MS,
 	type InterpretMode,
@@ -63,6 +64,17 @@ export type EarContext =
 	| { kind: "idle" }
 	| { kind: "none" };
 
+/**
+ * Why the interpreter gave no reading: the model's call failed, timed out or
+ * gave no text, or the session has no model or key. The same one twice in a
+ * row for one question stops the asking back (the voice says once that answers
+ * can't be taken by voice now; the box stays usable by tap).
+ */
+export type ReadingFailure = "model_failed" | "timeout" | "no_model" | "no_key" | "empty_reply";
+export const READING_FAILURES: readonly ReadingFailure[] = ["model_failed", "timeout", "no_model", "no_key", "empty_reply"];
+/** A reading, and when it is "unclear" because the service failed, why. */
+export type EarReading = VoiceInterpretation & { failure?: ReadingFailure };
+
 export interface InterpretRequest {
 	signal: AbortSignal;
 	/** The open question the words are read for (the server checks it is still the one open). */
@@ -76,7 +88,7 @@ export interface VoiceEarDeps {
 	/** What is open on the lesson now ("none" unless the call is live). */
 	context(): EarContext;
 	/** The interpreter route; a failure reads as unclear, null means drop silently (the question changed). */
-	interpret(text: string, mode: InterpretMode, request: InterpretRequest): Promise<VoiceInterpretation | null>;
+	interpret(text: string, mode: InterpretMode, request: InterpretRequest): Promise<EarReading | null>;
 	/** The open question box's handle. */
 	dock(): QuestionVoiceHandle | null;
 	/** The learner's message to the teacher, as typing it would send it. */
@@ -123,6 +135,9 @@ export class VoiceEar {
 	private readonly timers = new Set<unknown>();
 	private disposed = false;
 	private inflight = 0;
+	/** The service failures in a row for the open question, and the questions the voice was told to send to the screen. */
+	private failures: { toolCallId: string; kind: ReadingFailure; count: number } | null = null;
+	private readonly toScreen = new Set<string>();
 
 	constructor(deps: VoiceEarDeps) {
 		this.deps = deps;
@@ -233,13 +248,13 @@ export class VoiceEar {
 	}
 
 	/** One reading at a time: a newer one aborts the older (whose words it may take over). */
-	private async interpret(utterance: Utterance, mode: InterpretMode, scope: string, joinable: boolean, toolCallId?: string): Promise<VoiceInterpretation | null> {
+	private async interpret(utterance: Utterance, mode: InterpretMode, scope: string, joinable: boolean, toolCallId?: string): Promise<EarReading | null> {
 		const id = ++this.latest;
 		const controller = new AbortController();
 		this.reading = { utterance, controller, joinable, scope };
 		this.inflight++;
 		this.deps.setHeld(true);
-		let result: VoiceInterpretation | null;
+		let result: EarReading | null;
 		try { result = await this.deps.interpret(utterance.text, mode, { signal: controller.signal, ...(toolCallId ? { toolCallId } : {}) }); }
 		catch { result = UNCLEAR; }
 		finally {
@@ -300,17 +315,39 @@ export class VoiceEar {
 		const now = this.deps.context();
 		if (now.kind !== "question" || now.toolCallId !== toolCallId || this.sent.has(toolCallId) || this.submitting.has(toolCallId)) return;
 		if (result.kind === "answer") {
+			this.failures = null;
 			this.used.add(utterance.id);
 			if (confidenceMode && (result.options?.length ?? 0) === 0 && result.confidence != null) return this.confidence(toolCallId, result.confidence, result.thinking ?? null);
 			return this.answer(context, result);
 		}
-		if (result.kind !== "unclear") return; // a question for the tutor, or one for the voice: nothing is sent
+		if (result.kind !== "unclear") { this.failures = null; return; } // a question for the tutor, or one for the voice: nothing is sent
+		if (this.serviceFailed(toolCallId, result.failure)) return;
+		if (this.toScreen.has(toolCallId)) return; // the voice already said to answer on the screen
 		if (confidenceMode && this.awaiting) {
 			if (this.awaiting.asks < 2) { this.awaiting.asks++; this.deps.say(ASK_CONFIDENCE_AGAIN_NOTE); }
 			else { this.awaiting = null; this.deps.say(CONFIDENCE_ON_SCREEN_NOTE); }
 			return;
 		}
 		this.deps.say(ASK_BACK_NOTE);
+	}
+
+	/**
+	 * A service failure for this question: counted, and the second of the same
+	 * kind in a row sends the learner to the screen, once (true: nothing more
+	 * to say). Anything else ends the run of failures.
+	 */
+	private serviceFailed(toolCallId: string, failure: ReadingFailure | undefined): boolean {
+		if (!failure) { this.failures = null; return false; }
+		const run = this.failures;
+		const count = run && run.toolCallId === toolCallId && run.kind === failure ? run.count + 1 : 1;
+		this.failures = { toolCallId, kind: failure, count };
+		if (count < 2) return false;
+		if (!this.toScreen.has(toolCallId)) {
+			this.toScreen.add(toolCallId);
+			this.awaiting = null;
+			this.deps.say(VOICE_ANSWERS_UNAVAILABLE_NOTE);
+		}
+		return true;
 	}
 
 	/** A message waits while the voice speaks or has pieces queued; held too long, it is dropped. */

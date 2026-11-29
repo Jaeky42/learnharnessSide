@@ -44,7 +44,7 @@ import { fetchHere } from "@/components/cloud/session-move";
 import { useSessionHeld } from "@/components/cloud/cloud-state";
 import { useInteractionLayer } from "@/components/interaction-layers";
 import { VoiceBoard } from "./voice-board";
-import { VoiceEar, type EarContext, type InterpretRequest } from "./voice-ear";
+import { READING_FAILURES, VoiceEar, type EarContext, type EarReading, type InterpretRequest, type ReadingFailure } from "./voice-ear";
 import { askSideQuestion, sideAnswerProse, type SideQuestion } from "./voice-side";
 import type { QuestionVoiceHandle } from "@/components/question-dock";
 import { LessonCall, type LessonCallDeps, type LessonCallState } from "./lesson-call";
@@ -86,7 +86,7 @@ export interface VoiceViewProps {
 	/** Phase 2: the lesson step a side question is about, and its side conversation if it has one. */
 	sideSegment?: () => { segmentId: string; threadId?: string } | null;
 	/** Phase 2: the interpreter route and the side-question route (tests); the browser's own by default. */
-	interpret?: (text: string, mode: InterpretMode, request: InterpretRequest) => Promise<VoiceInterpretation | null>;
+	interpret?: (text: string, mode: InterpretMode, request: InterpretRequest) => Promise<EarReading | null>;
 	askSide?: (question: SideQuestion, signal: AbortSignal) => Promise<string | null>;
 	/** The call engine (tests); the browser's own by default. */
 	createCall?: (chatId: string, output: { setMuted: (muted: boolean) => void; play: (stream: unknown) => void }) => LessonCall;
@@ -106,26 +106,35 @@ export const VOICE_INTERPRET_CLIENT_TIMEOUT_MS = 25_000;
  * newer utterance) is dropped silently (null); any other failure, the time
  * limit included, reads as unclear, so the voice asks back.
  */
-function browserInterpret(chatId: string) {
-	return async (text: string, mode: InterpretMode, request: InterpretRequest): Promise<VoiceInterpretation | null> => {
+function browserInterpret(chatId: string, onOutcome: (code: string) => void) {
+	return async (text: string, mode: InterpretMode, request: InterpretRequest): Promise<EarReading | null> => {
 		const controller = new AbortController();
+		let timedOut = false;
 		const stop = () => controller.abort();
 		request.signal.addEventListener("abort", stop, { once: true });
-		const timer = window.setTimeout(stop, VOICE_INTERPRET_CLIENT_TIMEOUT_MS);
+		const timer = window.setTimeout(() => { timedOut = true; controller.abort(); }, VOICE_INTERPRET_CLIENT_TIMEOUT_MS);
+		const failed = (code: string): EarReading => {
+			onOutcome(code);
+			return (READING_FAILURES as readonly string[]).includes(code) ? { kind: "unclear", failure: code as ReadingFailure } : UNCLEAR;
+		};
 		try {
 			const response = await fetch(`/api/chats/${encodeURIComponent(chatId)}/voice/interpret`, {
 				method: "POST", credentials: "same-origin", cache: "no-store", signal: controller.signal,
 				headers: { "content-type": "application/json", "x-learnharness-voice": "1" },
 				body: JSON.stringify({ text, mode, ...(request.toolCallId ? { toolCallId: request.toolCallId } : {}) }),
 			});
-			if (response.status === 409) return null;
-			if (!response.ok) return UNCLEAR;
-			const body = (await response.json()) as { interpretation?: { kind?: unknown } };
+			const body = (await response.json().catch(() => ({}))) as { code?: unknown; outcome?: unknown; interpretation?: { kind?: unknown } };
+			const code = typeof body.code === "string" ? body.code : `http_${response.status}`;
+			if (response.status === 409) { onOutcome(code); return null; }
+			if (!response.ok) return failed(code);
+			if (typeof body.outcome === "string") onOutcome(body.outcome);
 			// The server read the model's reply strictly; here only its kind is checked.
 			const kind = body.interpretation?.kind;
 			return kind === "answer" || kind === "question" || kind === "message" || kind === "to-voice" ? (body.interpretation as VoiceInterpretation) : UNCLEAR;
 		} catch {
-			return UNCLEAR;
+			if (timedOut) return failed("timeout");
+			if (request.signal.aborted) return null;
+			return failed("network");
 		} finally {
 			window.clearTimeout(timer);
 			request.signal.removeEventListener("abort", stop);
@@ -226,6 +235,8 @@ export function VoiceView(props: VoiceViewProps) {
 	// Phase 2: the ear. It reads what is open from the latest props, marks and
 	// sends answers through the question box, and sends messages to the teacher.
 	const dockRef = useRef<QuestionVoiceHandle | null>(null);
+	/** Why the interpreter last gave no reading (its route's code), in memory only: a data attribute, no words on screen. */
+	const [lastInterpret, setLastInterpret] = useState<string | null>(null);
 	const live = useRef(props);
 	live.current = props;
 	const [ear] = useState(() => new VoiceEar({
@@ -243,7 +254,7 @@ export function VoiceView(props: VoiceViewProps) {
 			}
 			return writing ? { kind: "none" } : { kind: "idle" };
 		},
-		interpret: (text, mode, request) => (live.current.interpret ?? browserInterpret(chatId))(text, mode, request),
+		interpret: (text, mode, request) => (live.current.interpret ?? browserInterpret(chatId, setLastInterpret))(text, mode, request),
 		dock: () => dockRef.current,
 		sendMessage: (text) => live.current.onSendMessage?.(text),
 		say: (content) => call.say(content),
@@ -400,6 +411,7 @@ export function VoiceView(props: VoiceViewProps) {
 			aria-label={VOICE_REGION.view}
 			data-voice="view"
 			data-testid="voice-view"
+			data-voice-last-interpret={lastInterpret ?? undefined}
 			className="fixed inset-x-0 top-0 z-40 flex flex-col bg-background text-foreground"
 			style={{
 				height: "var(--lh-vvh, 100dvh)",
