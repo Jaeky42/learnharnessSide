@@ -45,7 +45,7 @@ const call = (signal = new AbortController().signal) => ({ chatId: "chat_voice_p
 // ─── One scripted backend for every HTTP provider ────────────────────────────
 type Shape = "text" | "error" | "empty" | "notfound" | "throw" | "garbled" | "unclear" | "hang";
 let script: Shape[] = [];
-const bodies: Array<{ url: string; body: Record<string, unknown>; auth: string | null }> = [];
+const bodies: Array<{ url: string; body: Record<string, unknown>; auth: string | null; headers?: string }> = [];
 const realFetch = globalThis.fetch;
 const sse = (events: unknown[], named = false) => new Response(events.map((e) => `${named ? `event: ${(e as { type: string }).type}\n` : ""}data: ${JSON.stringify(e)}\n\n`).join("") + (named ? "" : "data: [DONE]\n\n"), { headers: { "content-type": "text/event-stream" } });
 
@@ -102,7 +102,7 @@ before(() => {
 		const request = new Request(input, init);
 		const url = request.url;
 		const body = JSON.parse(await request.text()) as Record<string, unknown>;
-		bodies.push({ url, body, auth: request.headers.get("authorization") });
+		bodies.push({ url, body, auth: request.headers.get("authorization"), headers: JSON.stringify([...request.headers.entries()]) });
 		const shape = script.shift() ?? "text";
 		if (shape === "error") return Response.json({ error: { message: "Unsupported parameter: something for this model.", type: "invalid_request_error" } }, { status: 400 });
 		if (shape === "notfound") return Response.json({ error: { message: "The model `gpt-6-luna` does not exist or you do not have access to it.", type: "invalid_request_error", code: "model_not_found" } }, { status: 404 });
@@ -384,6 +384,9 @@ describe("the fast listener, on the real openai stream (the server's API key) be
 		assert.deepEqual(request!.body.reasoning, { effort: "none" }, "thinking off, as pi-ai sends it for this model");
 		assert.equal(request!.body.max_output_tokens, VOICE_INTERPRET_MAX_TOKENS);
 		assert.equal(request!.body.tools, undefined);
+		// Nothing that names the lesson goes to OpenAI with the learner's words: no session id, no cache key.
+		assert.ok(!JSON.stringify(request!.body).includes(chatId), "the lesson's id is not in the request's body");
+		assert.ok(!(request as { headers?: string }).headers!.includes(chatId), "nor in its headers");
 		const pending = pendingQuestionOf(record.messages as never)!;
 		const expected = interpreterPrompt("answer", voiceQuestionOf(pending.tool, pending.toolCallId, pending.input), "SECRET-SAID bee");
 		assert.deepEqual(request!.body.input, [
