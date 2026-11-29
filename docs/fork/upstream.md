@@ -324,7 +324,7 @@ Each area is in its topic file; this is the map, with the fork's code where it i
   - `src/core/input-events.ts`: `voiceTurnRequested`, the reader of that flag (`parseChatInput` drops it);
   - `src/server/chat-handler.ts`: `handleChatInput` takes the flag as its last parameter, honoured on the server's site only, and passes `voiceNote` to the agent's options for a teaching session;
   - `src/agent/teacher-agent.ts`: the import of `withVoiceNote` and the `voiceNote` option; `convertToLlm` is wrapped by it for the teacher agent only;
-  - `src/core/index.ts`: three export blocks (the trial's rules and the splitter; the call's fixed parts, the words on screen, the words handed to the voice and the speak driver; hearing and the interpreter's prompt);
+  - `src/core/index.ts`: three export blocks (the trial's rules and the splitter; the call's fixed parts, the words on screen, the words handed to the voice and the speak driver; hearing, the "Don't interrupt" stop phrases (`export * from "./voice/no-interrupt.ts"`, one line, with no marker of its own) and the interpreter's prompt);
   - `src/server/index.ts`: the exports of the trial's routes and of the lesson's four voice routes.
   - One fork-owned file was also edited: `src/server/sync/engine.ts` (`sessionWritePath` leaves the voice hang-up out of the held-session rule). All of these files are already in the list below, except `src/core/input-events.ts`, which this round added.
 - The phone styling of Flashcards and Rich code blocks hangs on upstream's class names and markup from the fork's own stylesheets; `tests/phone-flashcards.test.ts`, `tests/phone-flashcards-structure.test.tsx` and `tests/phone-rich-code-blocks.test.tsx` fail when one of those names or structures changes upstream.
