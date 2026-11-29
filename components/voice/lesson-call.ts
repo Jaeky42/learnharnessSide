@@ -29,7 +29,10 @@ import {
 	addCaption,
 	type CaptionLine,
 	DELEGATION_NOT_YET,
+	EMPTY_CALL_METER,
 	HandoverPacer,
+	readLiveUsage,
+	type CallMeter,
 	VOICE_ALIVE_EVERY_MS,
 	VOICE_ECHO_WINDOW_MS,
 	VOICE_FAILURE,
@@ -85,6 +88,8 @@ export interface LessonCallState {
 	captions: CaptionLine[];
 	/** The step the board shows: the step of the last thing handed over. */
 	boardStep: number;
+	/** Phase 3: this call's time and cost (callFigure); reset when a call starts. */
+	meter: CallMeter;
 }
 
 /** How often the pacer is looked at while a call runs. */
@@ -136,7 +141,7 @@ export class LessonCall {
 	constructor(chatId: string, deps: LessonCallDeps) {
 		this.chatId = chatId;
 		this.deps = deps;
-		this.state = { phase: "idle", sessionId: null, endedText: null, detail: null, muted: false, paused: false, away: false, captions: [], boardStep: 0 };
+		this.state = { phase: "idle", sessionId: null, endedText: null, detail: null, muted: false, paused: false, away: false, captions: [], boardStep: 0, meter: EMPTY_CALL_METER };
 	}
 
 	getState = (): LessonCallState => this.state;
@@ -259,7 +264,7 @@ export class LessonCall {
 		this.voiceWords = [];
 		this.voiceSpokeAt = null;
 		this.tutorTurnEnded = true;
-		this.set({ phase: "starting", sessionId: null, endedText: null, detail: null, muted, paused: false, captions: [] });
+		this.set({ phase: "starting", sessionId: null, endedText: null, detail: null, muted, paused: false, captions: [], meter: EMPTY_CALL_METER });
 		this.startedWall = this.deps.now();
 		this.limitTimer = this.later(() => { void this.end("limit"); }, VOICE_SERVER_MAX_MS);
 
@@ -416,7 +421,7 @@ export class LessonCall {
 		switch (event.type) {
 			case "session.started":
 				if (!this.active) return;
-				this.set({ phase: "live" });
+				this.set({ phase: "live", meter: { ...EMPTY_CALL_METER, liveAt: now } });
 				// A call started muted (after a change of voice) tells the voice so.
 				if (this.state.muted) this.send({ type: "session.input_audio.mute" });
 				this.pumpTimer = this.later(() => this.pumpLoop(), LESSON_PUMP_MS);
@@ -450,21 +455,42 @@ export class LessonCall {
 				return;
 			}
 			case "session.paused":
-				this.set({ paused: true });
+				this.set({ paused: true, meter: this.state.meter.pausedAt === null ? { ...this.state.meter, pausedAt: now } : this.state.meter });
 				this.cancel(this.pausedTimer);
 				this.pausedTimer = this.later(() => { if (this.state.paused) void this.end("paused"); }, VOICE_PAUSED_END_MS);
 				return;
 			case "session.resumed":
 				this.cancel(this.pausedTimer);
 				this.pausedTimer = null;
-				this.set({ paused: false });
+				this.set({ paused: false, meter: this.unpaused(now) });
 				return;
-			case "session.closed":
+			case "session.usage.updated": {
+				const usage = readLiveUsage(event.usage);
+				if (usage) this.set({ meter: { ...this.state.meter, usage } });
+				return;
+			}
+			case "session.closed": {
+				const usage = readLiveUsage(event.usage);
+				if (usage) this.set({ meter: { ...this.state.meter, usage } });
 				void this.end("closed");
 				return;
+			}
 			default:
 				return;
 		}
+	}
+
+	/** The meter with a pause that ended now counted. */
+	private unpaused(now: number): CallMeter {
+		const meter = this.state.meter;
+		return meter.pausedAt === null ? meter : { ...meter, pausedMs: meter.pausedMs + Math.max(0, now - meter.pausedAt), pausedAt: null };
+	}
+
+	/** The meter stopped: a call that went live keeps its figure from the moment it ended. */
+	private stopped(): CallMeter {
+		const now = this.deps.now();
+		const meter = this.unpaused(now);
+		return meter.liveAt !== null && meter.endedAt === null ? { ...meter, endedAt: now } : meter;
 	}
 
 	private pumpLoop(): void {
@@ -527,7 +553,7 @@ export class LessonCall {
 		const sessionId = this.state.sessionId;
 		this.send({ type: "session.close" });
 		this.release();
-		this.set({ phase: "ended", endedText: null, paused: false });
+		this.set({ phase: "ended", endedText: null, paused: false, meter: this.stopped() });
 		if (!sessionId) return;
 		void this.deps.fetch(this.url("hangup"), {
 			method: "POST",
@@ -573,7 +599,7 @@ export class LessonCall {
 		// As End does: the session is closed on the channel when one is open, and hung up below.
 		this.send({ type: "session.close" });
 		this.release();
-		this.set({ phase: "failed", endedText: message, detail, paused: false });
+		this.set({ phase: "failed", endedText: message, detail, paused: false, meter: this.stopped() });
 		void this.hangup(sessionId);
 	}
 
@@ -590,7 +616,7 @@ export class LessonCall {
 			: why === "closed" ? VOICE_FAILURE.closed
 			: why === "dropped" || why === "moved" ? VOICE_FAILURE.callDropped
 			: null;
-		this.set({ phase: "ended", endedText, paused: false });
+		this.set({ phase: "ended", endedText, paused: false, meter: this.stopped() });
 		this.deps.setOutputMuted?.(false);
 		await this.hangup(sessionId);
 	}
