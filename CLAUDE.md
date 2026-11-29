@@ -9,6 +9,7 @@ This is a fork of amosblomqvist/learnharness. It ships as a separate Windows app
 @docs/fork/side-tutor.md
 @docs/fork/notes.md
 @docs/fork/lesson.md
+@docs/fork/voice.md
 @docs/fork/cloud-sync.md
 @docs/fork/server.md
 @docs/fork/phone-and-tablet.md
