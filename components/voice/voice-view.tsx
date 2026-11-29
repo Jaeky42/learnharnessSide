@@ -516,7 +516,10 @@ export function VoiceView(props: VoiceViewProps) {
 				)}
 				<button
 					type="button"
-					className={`${buttonClass} flex items-center gap-2 ${noInterrupt ? "border-foreground bg-foreground text-background hover:bg-foreground/85" : ""}`}
+					// Pressed: the colours inverted. buttonClass's own text and hover colours are swapped out, not stacked, since the later utility wouldn't win.
+					className={noInterrupt
+						? `${buttonClass.replace("text-foreground", "text-background").replace("hover:bg-accent", "hover:bg-foreground/85").replace("border-border", "border-foreground")} flex items-center gap-2 bg-foreground`
+						: `${buttonClass} flex items-center gap-2`}
 					aria-pressed={noInterrupt}
 					title={VOICE_NO_INTERRUPT_LABEL}
 					onClick={() => {

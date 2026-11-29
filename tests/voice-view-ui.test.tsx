@@ -501,6 +501,10 @@ describe("Phase 3: the \"Don't interrupt\" button", () => {
 		assert.deepEqual(h.sentOf("session.instructions.append"), [], "nothing told while it was never on");
 		await act(async () => { button().click(); });
 		assert.equal(button().getAttribute("aria-pressed"), "true");
+		// The pressed look inverts the colours: one text colour only, or the icon vanishes into the fill (seen in the browser run).
+		const pressed = button().className.split(/\s+/);
+		assert.ok(pressed.includes("text-background") && !pressed.includes("text-foreground"), button().className);
+		assert.ok(pressed.includes("bg-foreground") && !pressed.includes("hover:bg-accent"), button().className);
 		assert.equal(local.getItem("lh:voice:no-interrupt"), "on");
 		assert.deepEqual(h.sentOf("session.instructions.append").map((e) => e.content), [core.NO_INTERRUPT_ON_NOTE]);
 		await act(async () => { button().click(); });
