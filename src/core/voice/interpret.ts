@@ -18,7 +18,13 @@ export type InterpretMode = "answer" | "confidence" | "idle";
 export const INTERPRET_MODES: readonly InterpretMode[] = ["answer", "confidence", "idle"];
 
 export interface VoiceInterpretation {
-	kind: "answer" | "question" | "message" | "to-voice" | "unclear";
+	/**
+	 * "thinking": the learner is reasoning aloud and has given no answer;
+	 * "submit": they asked for their answer to be sent as it is. Both only
+	 * with a question open (modes answer and confidence); their other fields
+	 * are always empty.
+	 */
+	kind: "answer" | "question" | "message" | "to-voice" | "thinking" | "submit" | "unclear";
 	/** 0-based, in the question box's order. */
 	options?: number[];
 	dontKnow?: boolean;
@@ -36,6 +42,15 @@ export const VOICE_UTTERANCE_MAX_CHARS = 2000;
 const TEXT_MAX_CHARS = 2000;
 
 export const UNCLEAR: VoiceInterpretation = { kind: "unclear" };
+
+/**
+ * The one more user message after a reply with no text at all (approved
+ * wording): the server asks once more with it, on the same prompt.
+ */
+export const INTERPRET_RETRY_NOTE = "Your previous reply was empty. Reply now with the one JSON object and nothing else.";
+
+const THINKING_BULLET = '- "thinking": they are thinking aloud or reasoning about the question and have not given an answer.';
+const SUBMIT_BULLET = '- "submit": they asked for their answer to be sent as it is.';
 
 const SHAPE = '{"kind": …, "options": [numbers], "dontKnow": true or false, "text": string or null, "confidence": 0, 30, 50, 70, 90, 100 or null, "thinking": string or null}';
 
@@ -86,6 +101,8 @@ export function interpreterPrompt(mode: InterpretMode, question: VoiceQuestion |
 				'- "answer": they said how sure they are. "confidence": the nearest of 0, 30, 50, 70, 90, 100 to what they said (a value exactly between two goes to the higher). If they also changed their answer, "options" holds the new choice, otherwise [].',
 				'- "question": they asked the tutor something instead.',
 				'- "to-voice": they asked the voice itself to repeat, slow down or wait.',
+				THINKING_BULLET,
+				SUBMIT_BULLET,
 				'- "unclear": you can\'t tell how sure they are.',
 			].join("\n"),
 		};
@@ -100,7 +117,9 @@ export function interpreterPrompt(mode: InterpretMode, question: VoiceQuestion |
 			'- "answer": they answered. "options": the numbers of the options they chose. "dontKnow": true when they said they don\'t know. "text": their answer in their own words, when the question is answered in words or their answer is none of the options; otherwise null. "confidence": only when they said how sure they are, the nearest of 0, 30, 50, 70, 90, 100 (a value exactly between two goes to the higher); otherwise null. "thinking": only the reason they gave for their answer, in their words; otherwise null.',
 			'- "question": they asked the tutor something instead of answering. A question is never an answer.',
 			'- "to-voice": they asked the voice itself to repeat, slow down or wait.',
-			'- "unclear": you can\'t tell what they answered.',
+			THINKING_BULLET,
+			SUBMIT_BULLET,
+			'- "unclear": they tried to answer, but you can\'t tell which option they meant.',
 		].join("\n"),
 	};
 }
@@ -213,6 +232,8 @@ function readReply(raw: string, mode: InterpretMode, question: VoiceQuestion | n
 		return text ? { kind: "message", text } : UNCLEAR;
 	}
 	if (kind === "question") return { kind: "question" };
+	// Only with a question open (idle reads them as not fitting, above); whatever else the model put beside them is not read.
+	if (kind === "thinking" || kind === "submit") return { kind };
 	if (kind !== "answer") return UNCLEAR;
 
 	const count = question.options.length;

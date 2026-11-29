@@ -31,7 +31,7 @@ const { CLAUDE_CODE_MODELS } = await import("../src/agent/claude-code/provider.t
 const { createClaudeCodeStreamFunction } = await import("../src/agent/claude-code/stream.ts");
 type RunClaude = import("../src/agent/claude-code/stream.ts").RunClaude;
 const { interpretOnEngine, InterpretFailure, voiceLessonInterpretResponse, VOICE_INTERPRET_MAX_TOKENS, VOICE_INTERPRET_REASONING_MAX_TOKENS } = await import("../src/server/voice-interpret.ts");
-const { interpreterPrompt } = await import("../src/core/voice/interpret.ts");
+const { interpreterPrompt, INTERPRET_RETRY_NOTE } = await import("../src/core/voice/interpret.ts");
 const { chatStore } = await import("../src/store/chats.ts");
 
 const REPLY = '{"kind":"answer","options":[1],"dontKnow":false,"text":null,"confidence":null,"thinking":null}';
@@ -80,6 +80,8 @@ let epoch = 1, revision = 1;
 const status = () => ({ available: true, pending: false, allowBackgroundUse: false, activeId: "scratch", accounts: [{ id: "scratch", registration: "oaiapp_scratch", email: "dummy@example.invalid", connected: true, planEnabled: true, background: false }], error: null });
 const ipc = (m: unknown) => (process.emit as (name: string, m: unknown) => boolean)("message", m);
 const leases: boolean[] = [];
+/** Every op the server asked the faked desktop for ("models" is a catalog refresh). */
+const ops: string[] = [];
 const saved = { send: Object.getOwnPropertyDescriptor(process, "send"), connected: Object.getOwnPropertyDescriptor(process, "connected"), desktop: process.env.LH_DESKTOP_SERVER, secret: process.env.LH_DESKTOP_API_SECRET, openai: process.env.OPENAI_API_KEY, anthropic: process.env.ANTHROPIC_API_KEY, openrouter: process.env.OPENROUTER_API_KEY, mode: process.env.LH_SERVER_MODE };
 
 before(() => {
@@ -87,6 +89,7 @@ before(() => {
 	process.env.OPENAI_API_KEY = "sk-test-openai-key-presence"; process.env.ANTHROPIC_API_KEY = "test-anthropic-key-presence"; process.env.OPENROUTER_API_KEY = "test-openrouter-key-presence";
 	Object.defineProperty(process, "connected", { configurable: true, value: true });
 	Object.defineProperty(process, "send", { configurable: true, value: (m: { op: string; id: string; background?: boolean }, callback?: () => void) => {
+		ops.push(m.op);
 		if (m.op === "lease") leases.push(m.background === true);
 		const value = { epoch: 1, authorityRevision: epoch, revision, ...(m.op === "lease" ? { accountId: "scratch", accessToken: "dummy-oauth-native" } : { status: status(), accountId: "scratch", models: [{ id: chatgptModel.id, name: "Scratch" }] }) };
 		queueMicrotask(() => ipc({ channel: "lh:chatgpt", id: m.id, op: m.op, ok: true, value })); callback?.(); return true;
@@ -181,6 +184,8 @@ describe("through the route, on the session's own model", () => {
 	it("a ChatGPT session's reading comes back, with no log line; a provider with no key says so, in one line with no words of the learner's", async () => {
 		process.env.LH_SERVER_MODE = "1";
 		epoch++; revision++;
+		await refreshChatGPTModels([chatgptModel]);
+		ops.length = 0;
 		const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 		const question = { id: "m_q", role: "assistant", stopReason: "toolUse", timestamp: 2, api: "x", provider: "x", model: "x", usage, content: [{ type: "toolCall", id: "call_q1", name: "quiz", arguments: { type: "check", nodeId: "n", question: "SECRET-Q Why?", options: [{ label: "SECRET-A", value: "a" }, { label: "SECRET-B", value: "b" }], correctAnswer: "b", explanation: "e" } }] };
 		const make = (model: { provider: string; id: string }) => {
@@ -194,6 +199,7 @@ describe("through the route, on the session's own model", () => {
 		const chatgpt = make({ provider: "chatgpt", id: chatgptModel.id });
 		const ok = await ask(chatgpt, "SECRET-SAID bee");
 		assert.equal(ok.status, 200);
+		assert.deepEqual(ops, ["lease"], "the model is in the catalog: no catalog refresh before the call");
 		// The call's tokens are on the session's meter, as a Tutor answer's are: one entry, one step.
 		const turns = chatStore.getChat(chatgpt)!.turns ?? [];
 		assert.equal(turns.length, 1);
@@ -218,6 +224,83 @@ describe("through the route, on the session's own model", () => {
 		assert.equal(failed.status, 502);
 		assert.match(lines.at(-1)!, /^\[LearnHarness\] Voice interpret: chatgpt:gpt-5; mode answer; model failed: [^\n]{1,200}$/);
 		for (const line of lines) assert.ok(!/SECRET|bee|Why\?/.test(line), line);
+	});
+});
+
+describe("the retry after an empty reply, and the catalog, on the real ChatGPT path", () => {
+	const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+	const question = { id: "m_q", role: "assistant", stopReason: "toolUse", timestamp: 2, api: "x", provider: "x", model: "x", usage, content: [{ type: "toolCall", id: "call_q1", name: "quiz", arguments: { type: "check", nodeId: "n", question: "SECRET-Q Why?", options: [{ label: "SECRET-A", value: "a" }, { label: "SECRET-B", value: "b" }], correctAnswer: "b", explanation: "e" } }] };
+	const make = () => {
+		const chat = chatStore.createChat("Voice retry");
+		chatStore.saveSettings(chat.id, { model: { provider: "chatgpt", id: chatgptModel.id } });
+		chatStore.saveMessages(chat.id, [{ id: "m_u", role: "user", content: "Teach me", timestamp: 1 }, question] as never);
+		return chat.id;
+	};
+	const ask = (chatId: string, lines: string[]) => voiceLessonInterpretResponse(new Request(`http://localhost/api/chats/${chatId}/voice/interpret`, { method: "POST", headers: { "x-learnharness-voice": "1", "content-type": "application/json" }, body: JSON.stringify({ text: "SECRET-SAID bee", mode: "answer" }) }), chatId, { liveCall: () => true, log: (line) => lines.push(line) });
+	/** The user messages of a Responses request, as text. */
+	const userTexts = (body: Record<string, unknown>) => (body.input as Array<{ role?: string; content?: unknown }>).filter((item) => item.role === "user").map((item) => flat(item.content));
+
+	it("an empty reply, then a good one: the reading, two entries on the meter, the line, the note last in the second request only", async () => {
+		process.env.LH_SERVER_MODE = "1";
+		await refreshChatGPTModels([chatgptModel]);
+		const chatId = make();
+		const lines: string[] = [];
+		script = ["empty", "text"];
+		const from = bodies.length;
+		ops.length = 0;
+		const response = await ask(chatId, lines);
+		assert.equal(response.status, 200);
+		assert.equal(((await response.json()) as { interpretation: { kind: string } }).interpretation.kind, "answer");
+		const sent = bodies.slice(from);
+		assert.equal(sent.length, 2, "two requests");
+		assert.deepEqual(ops, ["lease", "lease"], "each request its own lease, no catalog refresh");
+		const [first, second] = sent.map((s) => userTexts(s.body));
+		assert.equal(first!.length, 1);
+		assert.ok(!flat(sent[0]!.body).includes(INTERPRET_RETRY_NOTE), "the note is nowhere in the first request");
+		assert.equal(second!.length, 2);
+		assert.equal(second![0], first![0], "the same user message first");
+		assert.ok(second![1]!.includes(INTERPRET_RETRY_NOTE), "the note is the last user message");
+		assert.equal(flat(sent[1]!.body.instructions), flat(sent[0]!.body.instructions), "the same system text");
+		const turns = chatStore.getChat(chatId)!.turns ?? [];
+		assert.equal(turns.length, 2, "one entry per model call");
+		for (const turn of turns) assert.deepEqual(turn.steps, [{ inputTokens: 4, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0, cacheWrite1hTokens: 0, reasoningTokens: 0 }]);
+		assert.notEqual(turns[0]!.id, turns[1]!.id);
+		assert.deepEqual(lines, ["[LearnHarness] Voice interpret: chatgpt:gpt-5; mode answer; empty reply, asked again"]);
+	});
+
+	it("empty twice: empty_reply, and both calls on the meter", async () => {
+		const chatId = make();
+		const lines: string[] = [];
+		script = ["empty", "empty"];
+		const response = await ask(chatId, lines);
+		assert.equal(response.status, 502);
+		assert.equal(((await response.json()) as { code: string }).code, "empty_reply");
+		assert.equal((chatStore.getChat(chatId)!.turns ?? []).length, 2);
+		assert.deepEqual(lines, ["[LearnHarness] Voice interpret: chatgpt:gpt-5; mode answer; empty reply, asked again", "[LearnHarness] Voice interpret: chatgpt:gpt-5; mode answer; model failed: the reply had no text"]);
+		for (const line of lines) assert.ok(!/SECRET|bee/.test(line), line);
+	});
+
+	it("the catalog is refreshed only when the model isn't in it", async () => {
+		const chatId = make();
+		// The desktop says its catalog authority changed: the bridge drops its catalog.
+		epoch++; revision++;
+		ipc({ channel: "lh:chatgpt", kind: "state", stamp: { epoch: 1, authorityRevision: epoch, revision }, status: status() });
+		ops.length = 0;
+		const response = await ask(chatId, []);
+		assert.equal(response.status, 200);
+		assert.deepEqual(ops, ["models", "lease"], "one refresh, then the call");
+		ops.length = 0;
+		assert.equal((await ask(chatId, [])).status, 200);
+		assert.deepEqual(ops, ["lease"], "the next utterance doesn't refresh");
+	});
+
+	it("an API-key engine sends the note as a second user message after the first", async () => {
+		const e = engine("anthropic", "claude-sonnet-4-5");
+		assert.equal(await interpretOnEngine(e, { ...call(), retryNote: INTERPRET_RETRY_NOTE }), REPLY);
+		const messages = last().body.messages as Array<{ role: string; content: unknown }>;
+		const users = messages.filter((m) => m.role === "user").map((m) => flat(m.content));
+		assert.ok(users.at(-1)!.includes(INTERPRET_RETRY_NOTE), "the note last");
+		assert.ok(users.some((text) => text.includes("The learner said") && !text.includes(INTERPRET_RETRY_NOTE)), "the prompt before it, on its own");
 	});
 });
 
