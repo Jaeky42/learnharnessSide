@@ -287,6 +287,7 @@ describe("an answer by voice", () => {
 		await k.speak("B", VOICE_ANSWER_SETTLE_MS);
 		await k.speak("pretty sure", VOICE_LONG_SETTLE_MS);
 		assert.deepEqual(k.applied.at(-1), { draft: { confidence: 70 }, submit: true });
+		assert.equal(k.box, "", "read by the table, it is a bare confidence too");
 	});
 
 	it("the model failing on \"blah\" twice: asked again, the on-screen note, silence, and then \"ninety percent\" still sends", async () => {

@@ -593,7 +593,8 @@ export class VoiceEar {
 					// The model couldn't read the words: the safety nets, which never guess.
 					if (awaiting) {
 						const confidence = looseConfidence(utterance.text);
-						if (confidence !== null) { this.use(utterance); return this.sendConfidence(toolCallId, confidence); }
+						// The table takes only an utterance that is one of its phrases whole: a bare confidence, so it comes out of the box.
+						if (confidence !== null) { this.takeOut(utterance); this.use(utterance); return this.sendConfidence(toolCallId, confidence); }
 					}
 					const loose = looseChoice(utterance.text, question);
 					if (loose !== null) { this.use(utterance); return this.choose(context, { options: [loose], confidence: null }); }

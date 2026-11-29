@@ -296,7 +296,7 @@ Mode `idle`:
   1. Spoken words go into the box after one space (none when the field is empty or ends in whitespace).
   2. An answer tapped by hand can be sent by a spoken confidence (a fixed rule) or by "submit"; the interpreter stays in `answer` mode for it.
   3. Changing the answer while a confidence is awaited does not ask how sure a second time.
-  4. When the model fails and a safety net (`looseChoice`, `looseConfidence`) finds something, the words stay in the box.
+  4. When the model fails and `looseChoice` finds a choice, the words stay in the box (a reason may have been cut off after "because"). A confidence read by the phrase table (`looseConfidence`) is one of its phrases whole, a bare confidence, and comes out of the box.
   5. An `answer` reading with nothing in it counts as unclear; a reading with only a confidence and nothing marked gets the ask-back.
   6. For a question answered in words only a whole "submit" ends the utterance at 1 second; "…, submit" waits the full 2 seconds. On a multi-select question with a confidence awaited, the 1-second look checks only a confidence or "submit".
   7. The voice's tail (`LessonCall.voiceTail`, `VOICE_TAIL_GAP_MS`, 400 ms): the voice has produced no transcript word for 400 ms, has nothing queued, and spoke within the last second.
