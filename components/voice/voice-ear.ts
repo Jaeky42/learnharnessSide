@@ -138,6 +138,11 @@ export class VoiceEar {
 		return null;
 	}
 
+	/** Listening again after dispose (an effect that runs twice in development). */
+	resume(): void {
+		this.disposed = false;
+	}
+
 	dispose(): void {
 		this.disposed = true;
 		if (this.timer !== null) this.deps.clearTimeout(this.timer);

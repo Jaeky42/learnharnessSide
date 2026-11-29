@@ -105,6 +105,8 @@ afterEach(async () => {
 		host.remove();
 	}
 	globalThis.fetch = originalFetch;
+	interpretReplies = [];
+	sideReply = null;
 	cookie = "lh_server=1";
 	peers.length = 0;
 });
@@ -128,6 +130,9 @@ const lesson = (withQuestion: boolean) => [
 ];
 
 interface Scripted { urls: string[]; posts: Array<{ url: string; body: unknown }> }
+/** Phase 2: the interpreter's and the side question's answers, in order. */
+let interpretReplies: unknown[] = [];
+let sideReply: string | null = null;
 function scriptServer(initial: unknown[] = []): Scripted {
 	const record = [...initial] as Array<Record<string, unknown>>;
 	const urls: string[] = [];
@@ -136,13 +141,18 @@ function scriptServer(initial: unknown[] = []): Scripted {
 		const url = String(input);
 		urls.push(url);
 		if ((init?.method ?? "GET") === "POST") posts.push({ url, body: typeof init?.body === "string" ? JSON.parse(init.body) : null });
-		if (url.startsWith("/api/models")) return Response.json({ providers: [], models: [], slots: {} });
+		if (url.startsWith("/api/models")) return Response.json({ providers: [{ id: "openrouter", name: "OpenRouter", keyPresent: true }], models: [], slots: {} });
 		if (url.endsWith("/voice/session")) return Response.json({ sessionId: "live_1", sdp: "v=0 answer" });
 		if (url.endsWith("/voice/hangup") || url.endsWith("/voice/alive")) return Response.json({ ok: true });
+		if (url.endsWith("/voice/interpret")) return Response.json({ interpretation: interpretReplies.shift() ?? { kind: "unclear" } });
+		if (url === "/api/chats/c1/side-chats" && (init?.method ?? "GET") === "POST") {
+			const lines = [{ type: "thread", thread: { id: "side_1", messages: [] } }, { type: "done", thread: { id: "side_1", messages: [{ role: "user", text: "q" }, { role: "assistant", text: sideReply ?? "" }] } }];
+			return new Response(lines.map((l) => JSON.stringify(l)).join("\n") + "\n", { headers: { "content-type": "application/x-ndjson" } });
+		}
 		if (url === "/api/chat") {
 			// The server saves the answer as the question call's result.
 			const input = (JSON.parse(String(init?.body)) as { input: { type: string; toolCallId: string; answer: unknown } }).input;
-			if (input.type === "answer") record.push({ id: "m_answer", role: "toolResult", toolCallId: input.toolCallId, toolName: "quiz", content: [{ type: "text", text: "{}" }], details: input.answer, isError: false, timestamp: 3 });
+			if (input.type === "answer" && !record.some((m) => m.id === "m_answer")) record.push({ id: "m_answer", role: "toolResult", toolCallId: input.toolCallId, toolName: "quiz", content: [{ type: "text", text: "{}" }], details: input.answer, isError: false, timestamp: 3 });
 			return new Response("", { status: 200, headers: { "content-type": "application/x-ndjson" } });
 		}
 		if (url === "/api/chats/c1") return Response.json({ id: "c1", title: "Circuits", kind: "teach", messages: record });
@@ -371,5 +381,127 @@ describe("the lesson screen and server mode", () => {
 		await act(async () => root.render(<VoiceTalkControl kind="teach" onOpen={() => undefined} />));
 		await settle();
 		assert.equal(host.innerHTML, "");
+	});
+});
+
+describe("Phase 2: answering and asking by voice, through the real question box", () => {
+	const chatPosts = (server: Scripted) => server.posts.filter((p) => p.url === "/api/chat").map((p) => (p.body as { input: Record<string, unknown> }).input);
+	async function openVoice(withQuestion: boolean) {
+		const server = scriptServer(lesson(withQuestion));
+		const host = await mountChat("teach", lesson(withQuestion));
+		await click(byTest(host, "voice-talk"));
+		const channel = peers[0]!.channels[0]!;
+		await act(async () => { channel.deliver({ type: "session.started" }); });
+		await settle();
+		let at = 1000;
+		const say = async (words: string, wait: number) => {
+			await act(async () => { channel.deliver({ type: "session.input_transcript.delta", delta: words, start_ms: at, end_ms: at + 300 }); });
+			at += 400;
+			await settle(wait);
+		};
+		const commentaries = () => channel.sent.filter((e) => e.type === "session.commentary.append");
+		return { server, host, channel, say, commentaries, view: byTest(document.body, "voice-view")! };
+	}
+	// The letters are the box's own (a seeded order): B is whatever option shows second.
+	const second = () => {
+		const shown = core.voiceQuestionOf("quiz", "call_q1", QUIZ_INPUT)!.options[1]!.label;
+		return QUIZ_INPUT.options.find((o) => o.label === shown)!.value;
+	};
+	type Answer = { answers: Array<{ value: string }>; confidence?: number; thinking?: string; dontKnow?: boolean };
+
+	it("a letter and a confidence in one go: marked and sent through the lesson's answer path, flagged as a voice turn", async () => {
+		const { server, say } = await openVoice(true);
+		await say("B, 90 percent", core.VOICE_ANSWER_SETTLE_MS + 300);
+		const posts = chatPosts(server);
+		assert.equal(posts.length, 1);
+		assert.equal(posts[0]!.type, "answer");
+		assert.equal(posts[0]!.voice, true, "the turn carries the voice flag");
+		const answer = posts[0]!.answer as Answer;
+		assert.equal(answer.answers[0]!.value, second());
+		assert.equal(answer.confidence, 90);
+		assert.ok(!server.urls.some((u) => u.endsWith("/voice/interpret")), "the fixed rules needed no model");
+	});
+
+	it("a bare letter: marked, the voice asks how sure, then sent", async () => {
+		const { server, say, commentaries, view } = await openVoice(true);
+		await say("B", core.VOICE_ANSWER_SETTLE_MS + 300);
+		assert.equal(chatPosts(server).length, 0, "not sent yet");
+		assert.equal(commentaries().at(-1)!.content, core.ASK_CONFIDENCE_NOTE);
+		const marked = [...view.querySelectorAll("[data-testid='voice-question'] [aria-pressed='true'], [data-testid='voice-question'] [aria-checked='true']")];
+		assert.ok(marked.length >= 1, "the option shows as chosen in the box");
+		await say("ninety", core.VOICE_ANSWER_SETTLE_MS + 300);
+		const posts = chatPosts(server);
+		assert.equal(posts.length, 1);
+		assert.equal((posts[0]!.answer as Answer).confidence, 90);
+	});
+
+	it("a reason said with the answer fills Your thinking (the learner's model)", async () => {
+		interpretReplies = [{ kind: "answer", options: [1], dontKnow: false, text: null, confidence: 70, thinking: "longer wire, more atoms" }];
+		const { server, say } = await openVoice(true);
+		await say("B I think, pretty sure, because a longer wire has more atoms in the way", core.VOICE_ANSWER_SETTLE_MS + 300);
+		const interpret = server.posts.find((p) => p.url.endsWith("/voice/interpret"));
+		assert.deepEqual(interpret?.body, { text: "B I think, pretty sure, because a longer wire has more atoms in the way", mode: "answer" }, "only the words and the mode are sent");
+		const answer = chatPosts(server)[0]!.answer as Answer;
+		assert.equal(answer.confidence, 70);
+		assert.equal(answer.thinking, "longer wire, more atoms");
+	});
+
+	it("unclear twice: the voice says the bar is on screen, and a tap on Submit sends it, once", async () => {
+		interpretReplies = [{ kind: "unclear" }, { kind: "unclear" }];
+		const { server, say, commentaries, view } = await openVoice(true);
+		await say("B", core.VOICE_ANSWER_SETTLE_MS + 300);
+		await say("hmm well", core.VOICE_ANSWER_SETTLE_MS + 300);
+		await say("kind of", core.VOICE_ANSWER_SETTLE_MS + 300);
+		assert.deepEqual(commentaries().slice(-3).map((e) => e.content), [core.ASK_CONFIDENCE_NOTE, core.ASK_CONFIDENCE_AGAIN_NOTE, core.CONFIDENCE_ON_SCREEN_NOTE]);
+		assert.equal(chatPosts(server).length, 0);
+		const form = view.querySelector("[data-testid='voice-question'] form")!;
+		await act(async () => { form.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })); });
+		await settle(60);
+		assert.equal(chatPosts(server).length, 1);
+		assert.equal(((chatPosts(server)[0]!.answer as Answer).answers[0]!).value, second());
+	});
+
+	it("a tap on Submit while the voice asks how sure wins; what is said after sends nothing more", async () => {
+		const { server, say, view } = await openVoice(true);
+		await say("B", core.VOICE_ANSWER_SETTLE_MS + 300);
+		const form = view.querySelector("[data-testid='voice-question'] form")!;
+		await act(async () => { form.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })); });
+		await settle(60);
+		await say("ninety percent", core.VOICE_ANSWER_SETTLE_MS + 300);
+		assert.equal(chatPosts(server).length, 1, "one answer");
+	});
+
+	it("'I don't know' is sent at once", async () => {
+		const { server, say } = await openVoice(true);
+		await say("I don't know", core.VOICE_ANSWER_SETTLE_MS + 300);
+		assert.equal((chatPosts(server)[0]!.answer as Answer).dontKnow, true);
+	});
+
+	it("with no question open, what is said is the learner's message to the teacher", async () => {
+		interpretReplies = [{ kind: "message", text: "Can we do an example?" }];
+		const { server, say } = await openVoice(false);
+		await say("um can we do an example", core.VOICE_LONG_SETTLE_MS + 400);
+		const posts = chatPosts(server);
+		assert.equal(posts.length, 1);
+		assert.equal(posts[0]!.type, "text");
+		assert.equal(posts[0]!.text, "Can we do an example?");
+		assert.equal(posts[0]!.voice, true);
+	});
+
+	it("a delegation is put to the side-question route for the current step and answered, bound to its id", async () => {
+		sideReply = "A volt measures how hard the charge is pushed.\n\n$$V = IR$$";
+		const { server, say, channel } = await openVoice(false);
+		await say("what is a volt", 200);
+		await act(async () => { channel.deliver({ type: "session.delegation.created", delegation: { id: "del_1" } }); });
+		await settle(200);
+		const side = server.posts.find((p) => p.url === "/api/chats/c1/side-chats");
+		assert.ok(side, "asked through the side-question route");
+		assert.equal((side.body as { text: string }).text, "what is a volt");
+		assert.equal((side.body as { anchor?: { messageId: string } }).anchor?.messageId, "m_teacher", "about the lesson's current step");
+		const bound = channel.sent.filter((e) => e.type === "session.commentary.append" && e.delegation_id === "del_1");
+		assert.equal(bound.length, 1);
+		assert.equal(bound[0]!.content, core.delegationAnswer("A volt measures how hard the charge is pushed."), "the prose only; the formula stays on the board's side");
+		await settle(core.VOICE_LONG_SETTLE_MS + 200);
+		assert.equal(chatPosts(server).length, 0, "the delegated words are not also a message");
 	});
 });
