@@ -43,6 +43,7 @@ import {
 	ASK_CONFIDENCE_AGAIN_NOTE,
 	ASK_CONFIDENCE_NOTE,
 	CONFIDENCE_ON_SCREEN_NOTE,
+	isLetterWithOptionWords,
 	isOptionWords,
 	isVoiceEcho,
 	looseChoice,
@@ -284,9 +285,11 @@ export class VoiceEar {
 		if (this.used.has(heard.id)) return;
 		const context = this.deps.context();
 		// The voice's own words, heard back: in every mode, before anything else;
-		// but with a question open, never an answer the fixed rules take or an
-		// option's own words (the learner repeats what the voice just read).
-		const answerLike = context.kind === "question" && (recogniseAnswer(heard.text, context.question) !== null || isOptionWords(heard.text, context.question));
+		// but with a question open, never an answer the fixed rules take, an
+		// option's own words, or a letter said with option words (the learner
+		// repeats what the voice just read).
+		const answerLike = context.kind === "question" && (recogniseAnswer(heard.text, context.question) !== null
+			|| isOptionWords(heard.text, context.question) || isLetterWithOptionWords(heard.text, context.question));
 		if (!answerLike && isVoiceEcho(heard.text, this.deps.recentVoice())) return;
 		if (context.kind === "none") return;
 		if (context.kind === "idle") {

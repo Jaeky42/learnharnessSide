@@ -109,7 +109,11 @@ function lex(text: string): Lexed {
 const SEPARATORS = new Set([",", "."]);
 
 const FILLERS = new Set(["um", "umm", "uh", "uhh", "er", "erm", "hmm", "mm", "ok", "okay", "so", "well", "oh", "ah", "right", "yeah", "yes"]);
-const LEADS = [["its"], ["it", "is"], ["i", "say"], ["id", "say"], ["i", "choose"], ["i", "pick"], ["i", "go", "with"], ["go", "with"], ["my", "answer", "is"], ["the", "answer", "is"]];
+const LEADS = [
+	["its"], ["it", "is"], ["i", "say"], ["id", "say"], ["i", "would", "say"], ["lets", "say"], ["i", "choose"], ["i", "pick"],
+	["i", "go", "with"], ["ill", "go", "with"], ["i", "will", "go", "with"], ["id", "go", "with"], ["i", "would", "go", "with"], ["go", "with"],
+	["my", "answer", "is"], ["the", "answer", "is"],
+];
 const NOUNS = new Set(["option", "answer", "letter", "choice"]);
 const AFTER_ORDINAL = new Set(["one", "option", "answer", "choice"]);
 const ORDINALS: Record<string, number> = { first: 0, second: 1, third: 2, fourth: 3, fifth: 4, sixth: 5, seventh: 6, eighth: 7, "1st": 0, "2nd": 1, "3rd": 2, "4th": 3, "5th": 4, "6th": 5 };
@@ -228,9 +232,50 @@ type ChoiceKind = "plain" | "strict" | "counted";
  * "option 2") only when the question has that many options ("counted": the
  * utterance must be nothing else).
  */
+/**
+ * The longest run of words at `at` that is an option's own words: two or more
+ * of its label's words in their order (or the whole label), with every option
+ * whose label holds that run. Null when no run of that kind starts there.
+ */
+function labelPhraseAt(tokens: readonly string[], at: number, question: VoiceQuestion): { options: number[]; used: number } | null {
+	let used = 0;
+	let options: number[] = [];
+	question.options.forEach((option, index) => {
+		const label = words(option.label);
+		if (label.length === 1 && label[0]!.length === 1) return; // a one-letter label is read as a letter
+		let longest = 0;
+		for (let start = 0; start < label.length; start++) {
+			let k = 0;
+			while (start + k < label.length && tokens[at + k] === label[start + k]) k++;
+			if (k >= 2 || (k === label.length && k > 0)) longest = Math.max(longest, k);
+		}
+		if (longest === 0) return;
+		if (longest > used) { used = longest; options = [index]; }
+		else if (longest === used) options.push(index);
+	});
+	return used > 0 ? { options, used } : null;
+}
+
+/** A choice that names two different options: a letter with another option's words. */
+const CONFLICT = -1;
+
+/** The option a lone letter token names, or -1. */
+function letterIndex(token: string | undefined, question: VoiceQuestion): number {
+	return token !== undefined && token.length === 1 ? question.options.findIndex((o) => o.letter.toLowerCase() === token) : -1;
+}
+
 function choiceAt(lexed: Lexed, at: number, question: VoiceQuestion, bare: boolean): [number, number, ChoiceKind] | null {
 	const tokens = lexed.t;
 	const count = question.options.length;
+	// An option's own words followed by its letter ("half as large, B"): one choice;
+	// followed by another option's letter: the two disagree.
+	const phrase = labelPhraseAt(tokens, at, question);
+	if (phrase) {
+		let j = at + phrase.used;
+		if (SEPARATORS.has(tokens[j] ?? "")) j++;
+		const letter = letterIndex(tokens[j], question);
+		if (letter >= 0) return phrase.options.includes(letter) ? [letter, j + 1 - at, "plain"] : [CONFLICT, j + 1 - at, "plain"];
+	}
 	// An option's own words, whole.
 	for (let index = 0; index < count; index++) {
 		const label = words(question.options[index]!.label);
@@ -248,6 +293,13 @@ function choiceAt(lexed: Lexed, at: number, question: VoiceQuestion, bare: boole
 	// A letter, as the screen and the voice give it ("option B").
 	const byLetter = question.options.findIndex((o) => o.letter.toLowerCase() === t);
 	if (byLetter >= 0) {
+		// The letter with the option's own words after it ("B, half as large", "A unchanged"):
+		// one choice, "a" and "i" included (the words settle that it is a letter);
+		// with another option's words: the two disagree.
+		let j = i + 1;
+		if (SEPARATORS.has(tokens[j] ?? "")) j++;
+		const own = labelPhraseAt(tokens, j, question);
+		if (own) return own.options.includes(byLetter) ? [byLetter, j + own.used - at, "plain"] : [CONFLICT, j + own.used - at, "plain"];
 		if (t === "a" || t === "i") {
 			const next = tokens[i + 1];
 			const carried = noun && STRICT_CARRIERS.has(nounWord) && tokens[at] !== "the";
@@ -321,6 +373,7 @@ export function recogniseAnswer(text: string, question: VoiceQuestion): SpokenAn
 	for (;;) {
 		const choice = choiceAt(lexed, i, question, i === 0 && first === 0);
 		if (!choice) break;
+		if (choice[0] === CONFLICT) return null; // a letter and another option's words: the model reads it
 		if (!chosen.includes(choice[0])) chosen.push(choice[0]);
 		kinds.push(choice[2]);
 		i += choice[1];
@@ -380,6 +433,18 @@ const LOOSE_SUFFIXES: readonly string[][] = [[], ["is", "the", "answer"], ["for"
 
 /** The whole of `tokens` as one choice: a letter B to H (optionally after option/answer/letter) or one option's own words. */
 function looseChoiceAt(tokens: readonly string[], question: VoiceQuestion): number | null {
+	// A letter with the same option's own words, in either order ("B half as large", "half as large B").
+	const head = NOUNS.has(tokens[0] ?? "") ? 1 : 0;
+	const first = letterIndex(tokens[head], question);
+	if (first >= 0 && tokens.length > head + 1) {
+		const words = labelPhraseAt(tokens, head + 1, question);
+		return words && words.used === tokens.length - head - 1 && words.options.includes(first) ? first : null;
+	}
+	const last = letterIndex(tokens.at(-1), question);
+	if (last >= 0 && tokens.length > 1) {
+		const words = labelPhraseAt(tokens.slice(0, -1), 0, question);
+		if (words && words.used === tokens.length - 1) return words.options.includes(last) ? last : null;
+	}
 	let said = tokens;
 	if (said.length === 2 && (said[0] === "option" || said[0] === "answer" || said[0] === "letter")) said = said.slice(1);
 	if (said.length === 1 && said[0]!.length === 1 && said[0] !== "a" && said[0] !== "i") {
@@ -449,6 +514,29 @@ export function isOptionWords(text: string, question: VoiceQuestion): boolean {
 		return false;
 	});
 	return containing.length === 1;
+}
+
+/**
+ * Whether the utterance is a letter said with option words ("B, half as
+ * large", "twice as large, B"), after an optional lead-in and with an
+ * optional confidence after it, whether or not the letter and the words name
+ * the same option. With a question open such an utterance is the learner
+ * answering (when they disagree, the model reads it), never the voice's echo.
+ */
+export function isLetterWithOptionWords(text: string, question: VoiceQuestion): boolean {
+	let tokens = lex(text).t.filter((t) => !SEPARATORS.has(t) && !FILLERS.has(t) && t !== "?");
+	tokens = tokens.slice(leadAt(tokens, 0));
+	// A confidence at the end ("…, 90 percent", "… and I'm about 70 percent sure").
+	for (let k = 1; k < tokens.length; k++) {
+		const said = confidenceAt(tokens, k, false);
+		if (said && k + said[1] === tokens.length) { tokens = tokens.slice(0, tokens[k - 1] === "and" || tokens[k - 1] === "with" ? k - 1 : k); break; }
+	}
+	if (tokens.length < 2) return false;
+	const covers = (from: number, to: number) => labelPhraseAt(tokens.slice(0, to), from, question)?.used === to - from;
+	let start = 0;
+	if (NOUNS.has(tokens[0]!)) start = 1;
+	if (letterIndex(tokens[start], question) >= 0 && covers(start + 1, tokens.length)) return true;
+	return letterIndex(tokens.at(-1), question) >= 0 && covers(0, tokens.length - 1);
 }
 
 // ─── The voice's own words, heard back ───────────────────────────────────────
