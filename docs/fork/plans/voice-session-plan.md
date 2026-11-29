@@ -204,7 +204,7 @@ Shown to the owner on the Phase 2 review page and approved with it ("the nine th
 
 ## After the first real calls: thinking aloud and sending by voice, as built
 
-Commit `0bc4a51`, on the working branch `claude/brave-knuth-kt24vk`. **Not on the server's branch and not tried on the real service.** The owner's decisions are rows 22 to 27 of the table above (they replace rows 10, 12 and 17); the plan and its wording were approved ("Approve, build it"). The detail of how it works now is in `docs/fork/voice.md`, "Hearing the learner".
+Commit `0bc4a51`. **On the server's branch; not tried on the real service.** The owner's decisions are rows 22 to 27 of the table above (they replace rows 10, 12 and 17); the plan and its wording were approved ("Approve, build it"). The detail of how it works now is in `docs/fork/voice.md`, "Hearing the learner".
 
 What was built, in short:
 
@@ -251,7 +251,7 @@ What was built, in short:
 
 ## A fast listener, as built
 
-Commit `99258b8`, on the working branch `claude/brave-knuth-kt24vk`. **Not on the server's branch and not tried on the real service.** The owner's decisions are rows 28, 28b and 28c of the table above (28 replaces the "own teaching model" half of row 13); the plan was approved ("Approve, push when verified"). The detail of how it works now is in `docs/fork/voice.md`, "Hearing the learner".
+Commit `99258b8`, with the review's fixes after it. **On the server's branch; not tried on the real service.** The owner's decisions are rows 28, 28b and 28c of the table above (28 replaces the "own teaching model" half of row 13); the plan was approved ("Approve, push when verified"). The detail of how it works now is in `docs/fork/voice.md`, "Hearing the learner".
 
 What was built, in short:
 
@@ -277,7 +277,10 @@ What was built, in short:
 ### Checked, and not
 
 - **Checked by the builder:** `tests/voice-interpret-route.test.ts` 39 pass, `tests/voice-interpret-providers.test.ts` 19 pass, the other voice test files passing, typecheck and lint clean.
-- **An independent verification and a security review are under way.**
+- **Independent verification (a test-verifier that wrote none of the code): pass.** Both interpreter test files (39 and 19), every other voice test file, typecheck clean, lint 0 errors, and the full suite without `tests/safe-fetch.test.ts` (a known hang): 8,014 of 8,023 pass, the 4 failures all on the known list in `development.md`. Its own probes, with scaled timers: a fast listener answering before its limit (no backup) and after it (exactly one backup); one that ignores its abort and rejects late (one backup, one log line, no unhandled rejection); a parsed `unclear` (no backup, one line); a page abort during the fast call (409 `gone`, no backup); two chats at once; separate usage entries under `openai:gpt-6-luna` and the session's model; an utterance holding a key-shaped string and newlines, with provider errors quoting the key (nothing of it in a log line or an answer); a whitespace-only key (no listener); the failure codes the same as before the change.
+- **Its notes, not changed:** the backup call is awaited directly, as the one call was before, so a backup engine that ignored its abort could hold the route past the 20 seconds; a key with spaces around it is not trimmed (a 401, then the backup).
+- **Security review (a read-only reviewer): ship.** Certain from the code: the key can go only to OpenAI's own address (`gpt-6-luna` is a bundled catalog entry with its own base address; the remote catalog overlay skips every id the library ships and forces a bundled route's address on the rows it accepts; the custom provider's id is fixed and cannot take over `openai`; the library reads no base address from the environment); the question's answer and explanation cannot reach the listener; every check of the route runs before any model call; cost and abuse are not materially worse (at most two calls an utterance). **Its three findings, fixed before the push:** a page already gone still got a full 6-second fast call (an abort listener added to a signal already aborted never fires); a throw while working out the listener was a bare 500 instead of "no listener"; and the lesson's id went to OpenAI with every utterance as a session header and a cache key, where nothing that names the lesson is to go there. The third is pinned in `tests/voice-interpret-providers.test.ts`; the first two have no test of their own.
+- **Left as it is, from the review:** the log's classification of a provider's error takes the first short `type` or `code` token of its message, so a provider that echoed the request unescaped could put one word of the learner's in a log line (OpenAI's error bodies do not echo input; the rule is older than this change); no test pins that a catalog overlay row for `gpt-6-luna` is dropped.
 - **Not checked:** the real OpenAI service, a real model behind the fast listener, a real call on the iPhone.
 
 ## The two texts, approved by the owner

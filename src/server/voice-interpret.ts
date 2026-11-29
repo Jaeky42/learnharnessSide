@@ -162,12 +162,14 @@ export function failureClass(source: unknown): string {
  * (it would try to resume a live process). Throws an InterpretFailure with
  * the provider's own message when the call fails. `apiKey`, when given, is
  * the request's key (pi-ai takes it over its own lookup): the fast listener
- * passes the server's OpenAI API key, read as the voice routes read it.
+ * passes the server's OpenAI API key, read as the voice routes read it. That
+ * call carries no session id either: the lesson's id is not sent to OpenAI
+ * with the learner's words (nothing that names the lesson goes there).
  */
 export async function interpretOnEngine(engine: PiEngine, call: InterpretCall, onUsage?: (usage: Usage) => void, apiKey?: string): Promise<string> {
 	const messages: Message[] = [{ role: "user", content: call.user, timestamp: Date.now() }];
 	if (call.retryNote) messages.push({ role: "user", content: call.retryNote, timestamp: Date.now() });
-	const sessionId = engine.model.provider !== CLAUDE_CODE_PROVIDER ? call.chatId : undefined;
+	const sessionId = !apiKey && engine.model.provider !== CLAUDE_CODE_PROVIDER ? call.chatId : undefined;
 	let text = "";
 	try {
 		const stream = engine.streamFn(engine.model, normalizeContext({ systemPrompt: call.system, messages, tools: [] }), {
@@ -399,7 +401,9 @@ export async function voiceLessonInterpretResponse(request: Request, chatId: str
 		try { return (deps.modelLabel ?? (deps.model ? () => "scripted" : interpretModelLabel))(chatId); } catch { return "unknown"; /* the label is best effort */ }
 	};
 	const writeLine = deps.log ?? ((line: string) => console.warn(line));
-	const listener = deps.listener !== undefined ? deps.listener : deps.model ? null : productionListener(chatId);
+	// A listener that can't be worked out (a throw while reading the key or the catalog) is no listener: the old behaviour.
+	const ownListener = () => { try { return productionListener(chatId); } catch { return null; } };
+	const listener = deps.listener !== undefined ? deps.listener : deps.model ? null : ownListener();
 	// Whose call is under way: a timeout of the one limit is logged under its name.
 	let current: string | null = null;
 	const log = (outcome: InterpretOutcome) => writeLine(interpretLogLine(current ?? sessionLabel(), mode as InterpretMode, outcome));
@@ -409,7 +413,9 @@ export async function voiceLessonInterpretResponse(request: Request, chatId: str
 			const fastMs = deps.listenerTimeoutMs ?? VOICE_LISTENER_TIMEOUT_MS;
 			const fast = new AbortController();
 			const stopFast = () => fast.abort();
-			controller.signal.addEventListener("abort", stopFast, { once: true });
+			// A page already gone, or a newer utterance already here: a listener added to an aborted signal never fires.
+			if (controller.signal.aborted) stopFast();
+			else controller.signal.addEventListener("abort", stopFast, { once: true });
 			const fastTimer = setTimeout(stopFast, fastMs);
 			(fastTimer as { unref?: () => void }).unref?.();
 			let failed: InterpretOutcome;
