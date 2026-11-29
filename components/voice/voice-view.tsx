@@ -125,12 +125,15 @@ function browserInterpret(chatId: string, onOutcome: (code: string) => void) {
 			});
 			const body = (await response.json().catch(() => ({}))) as { code?: unknown; outcome?: unknown; interpretation?: { kind?: unknown } };
 			const code = typeof body.code === "string" ? body.code : `http_${response.status}`;
+			// The server has no call for this lesson: a failure of the service, counted like the others.
+			if (response.status === 409 && code === "no_call") return failed(code);
 			if (response.status === 409) { onOutcome(code); return null; }
 			if (!response.ok) return failed(code);
 			if (typeof body.outcome === "string") onOutcome(body.outcome);
 			// The server read the model's reply strictly; here only its kind is checked.
 			const kind = body.interpretation?.kind;
-			return kind === "answer" || kind === "question" || kind === "message" || kind === "to-voice" ? (body.interpretation as VoiceInterpretation) : UNCLEAR;
+			if (kind === "answer" || kind === "question" || kind === "message" || kind === "to-voice") return body.interpretation as VoiceInterpretation;
+			return body.outcome === "not_understood" ? { kind: "unclear", unread: true } : UNCLEAR;
 		} catch {
 			if (timedOut) return failed("timeout");
 			if (request.signal.aborted) return null;

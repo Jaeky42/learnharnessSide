@@ -411,3 +411,45 @@ describe("the live fix round: the interpreter failing", () => {
 		assert.deepEqual(h.said, [ASK_BACK_NOTE, VOICE_ANSWERS_UNAVAILABLE_NOTE, ASK_BACK_NOTE]);
 	});
 });
+
+describe("the live fix round: what the owner met", () => {
+	const halves: VoiceQuestion = { kind: "quiz", prompt: "If the length doubles, the resistance is…", multi: false, options: ["Twice as large", "Half as large", "Unchanged"].map((label, i) => ({ letter: "ABC"[i]!, label })) };
+	const READ = "If the length doubles, the resistance is… A: Twice as large. B: Half as large. C: Unchanged.";
+	it("an option's own words said right after the voice read them are an answer, not an echo", async () => {
+		const h = harness(open(halves));
+		h.setVoice(READ);
+		await h.speak("Half as large.", VOICE_ANSWER_SETTLE_MS);
+		assert.deepEqual(h.applied, [{ draft: { options: [1] }, submit: false }]);
+		assert.deepEqual(h.said, [ASK_CONFIDENCE_NOTE]);
+		const k = harness(open(halves), [{ kind: "answer", options: [0], confidence: null, thinking: null }]);
+		k.setVoice(READ);
+		await k.speak("twice as", VOICE_ANSWER_SETTLE_MS);
+		assert.equal(k.asked.length, 1, "part of one option's words reaches the model, not dropped as an echo");
+	});
+	it("the voice reading the options heard back is still an echo", async () => {
+		const h = harness(open(halves));
+		h.setVoice(READ);
+		await h.speak("B: Half as large. C: Unchanged.", VOICE_LONG_SETTLE_MS);
+		assert.deepEqual(h.applied, []);
+		assert.deepEqual(h.asked, []);
+	});
+	it("when the model can't read the words, a letter or an option's words the trial took are taken", async () => {
+		const h = harness(open(halves), [{ kind: "unclear", failure: "model_failed" }]);
+		await h.speak("I'll go with B, it halves", VOICE_ANSWER_SETTLE_MS);
+		assert.deepEqual(h.applied, [{ draft: { options: [1] }, submit: false }], "marked, and the voice asks how sure");
+		assert.deepEqual(h.said, [ASK_CONFIDENCE_NOTE]);
+		const k = harness(open(halves), [{ kind: "unclear", unread: true }]);
+		await k.speak("B is the answer", VOICE_ANSWER_SETTLE_MS);
+		assert.deepEqual(k.applied, [{ draft: { options: [1] }, submit: false }]);
+		const m = harness(open(halves), [UNCLEAR]);
+		await m.speak("B is the answer", VOICE_ANSWER_SETTLE_MS);
+		assert.deepEqual(m.applied, [], "the model saying it is unclear is believed");
+		assert.deepEqual(m.said, [ASK_BACK_NOTE]);
+	});
+	it("no call on the server counts as a failure of the service", async () => {
+		const h = harness(open(halves), [{ kind: "unclear", failure: "no_call" }, { kind: "unclear", failure: "no_call" }]);
+		await h.speak("the one that halves", VOICE_ANSWER_SETTLE_MS);
+		await h.speak("the halving one", VOICE_ANSWER_SETTLE_MS);
+		assert.deepEqual(h.said, [ASK_BACK_NOTE, VOICE_ANSWERS_UNAVAILABLE_NOTE]);
+	});
+});

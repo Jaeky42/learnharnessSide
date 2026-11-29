@@ -6,6 +6,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
 	interpreterPrompt,
+	isOptionWords,
+	looseChoice,
 	parseInterpretation,
 	readInterpretation,
 	recogniseAnswer,
@@ -251,5 +253,30 @@ describe("the fixed rules, as a table (the verifier's and the review's cases)", 
 		assert.equal(recogniseConfidence("twenty"), 30);
 		assert.equal(recogniseConfidence("a hundred"), 100);
 		assert.equal(recogniseConfidence("about seventy five"), 70);
+	});
+});
+
+describe("the live fix round: the trial's reading as the fallback, and an option's words never an echo", () => {
+	const v: VoiceQuestion = { kind: "quiz", prompt: "If the length doubles…", multi: false, options: ["Twice as large", "Half as large", "Unchanged", "Zero"].map((label, i) => ({ letter: "ABCD"[i]!, label })) };
+	it("takes every letter form the trial page took for B to H; A and I stay strict", () => {
+		for (const text of ["B.", "b", "B!", "It's B.", "B is the answer.", "I'll go with B.", "I would say B.", "Answer is B.", "Let's say B.", "B for sure.", "I think it's B because it doubles.", "Uh, B.", "Hmm. B."]) {
+			assert.equal(looseChoice(text, v), 1, text);
+		}
+		assert.equal(looseChoice("D, a hundred percent", v), 3);
+		assert.equal(looseChoice("Number two.", v), 1, "a position, as the trial read it");
+		for (const text of ["A.", "It's A.", "I.", "a", "B or C", "not B", "C?", "B but not sure", "B and C", "Bee.", "Be.", "I don't know", "I think it's half"]) {
+			assert.equal(looseChoice(text, v), null, text);
+		}
+		assert.equal(looseChoice("B", { ...v, multi: true }), null, "never for a multi-select question");
+		const vitamin: VoiceQuestion = { ...v, options: [{ letter: "A", label: "Vitamin C" }, { letter: "B", label: "Iron" }, { letter: "C", label: "Zinc" }] };
+		assert.equal(looseChoice("vitamin C", vitamin), null, "a letter that is a word of an option isn't a letter");
+	});
+	it("an option's own words: the whole label, or two or more of its words in order, of one option only", () => {
+		assert.equal(isOptionWords("Half as large.", v), true);
+		assert.equal(isOptionWords("half as", v), true);
+		assert.equal(isOptionWords("as large", v), false, "two options have it");
+		assert.equal(isOptionWords("Unchanged", v), true);
+		assert.equal(isOptionWords("large", v), false);
+		assert.equal(isOptionWords("half as large B twice as large", v), false);
 	});
 });

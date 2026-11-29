@@ -16,6 +16,7 @@
  */
 
 import { CONFIDENCE_STOPS } from "../question-core.ts";
+import { spokenChoice } from "./live.ts";
 import type { VoiceQuestion } from "./handover.ts";
 
 // ─── Utterances ──────────────────────────────────────────────────────────────
@@ -365,6 +366,63 @@ export function recogniseConfidence(text: string): number | null {
 	const said = confidenceAt(tokens, i, true);
 	if (!said) return null;
 	return skipFillers(tokens, i + said[1]) >= tokens.length ? said[0] : null;
+}
+
+// ─── When the learner's model can't be asked ─────────────────────────────────
+
+const NEGATIONS = new Set(["not", "no", "isnt", "nope", "never", "wrong", "except", "but"]);
+
+/**
+ * The trial page's reading of an answer (spokenChoice in live.ts, which took a
+ * letter and an option's own words on the owner's iPhone), kept as the
+ * fallback for when the learner's model can't read the words (its call
+ * failed, timed out, gave no text or a reply that didn't fit): one option
+ * letter other than "a" and "i" anywhere in the utterance ("B is the
+ * answer", "I'll go with C"), or, with no such letter, the trial's clear
+ * repeat of one option's words or a position. Never for a multi-select
+ * question; nothing when the utterance asks something ("?"), weighs
+ * alternatives ("or") or negates ("not B"), or names two letters. The
+ * letters "a" and "i" stay strict (the fixed rules only).
+ */
+export function looseChoice(text: string, question: VoiceQuestion): number | null {
+	if (question.multi || question.options.length === 0 || !text.trim()) return null;
+	const lexed = lex(text);
+	const tokens = lexed.t;
+	if (tokens.includes("?") || tokens.includes("or") || tokens.some((t) => NEGATIONS.has(t))) return null;
+	const letters = new Set<number>();
+	// A letter that is a word of an option ("vitamin C") isn't taken for a letter.
+	const inLabels = new Set(question.options.flatMap((o) => words(o.label)));
+	for (const t of tokens) {
+		if (t.length !== 1 || t === "a" || t === "i" || inLabels.has(t)) continue;
+		const index = question.options.findIndex((o) => o.letter.toLowerCase() === t);
+		if (index >= 0) letters.add(index);
+	}
+	if (letters.size > 1) return null;
+	if (letters.size === 1) return [...letters][0]!;
+	// No letter: the trial's own reading of the option's words or a position, with every lone letter left out (read above).
+	const choice = spokenChoice(text.replace(/\b[A-Za-z]\b/g, " "), question.options.map((o) => o.label));
+	return typeof choice === "number" ? choice : null;
+}
+
+/**
+ * Whether the utterance is an option's own words: the whole label, or two or
+ * more of its words in their order, and no other option's. Such an
+ * utterance is never taken for the voice's echo while a question is open,
+ * though the voice has just read those words (the learner repeats the option
+ * they choose).
+ */
+export function isOptionWords(text: string, question: VoiceQuestion): boolean {
+	const said = words(text).filter((w) => !FILLERS.has(w));
+	if (said.length === 0) return false;
+	const containing = question.options.filter((option) => {
+		const label = words(option.label);
+		if (said.length < 2 && said.join(" ") !== label.join(" ")) return false;
+		for (let start = 0; start + said.length <= label.length; start++) {
+			if (said.every((w, k) => label[start + k] === w)) return true;
+		}
+		return false;
+	});
+	return containing.length === 1;
 }
 
 // ─── The voice's own words, heard back ───────────────────────────────────────
