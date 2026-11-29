@@ -274,7 +274,7 @@ describe("the pacer", () => {
 describe("the question note (the owner's wording)", () => {
 	it("tells the voice the learner answers aloud or on the screen, and not to react", () => {
 		const note = askQuestion({ kind: "quiz", prompt: "Why?", multi: false, options: [{ letter: "A", label: "x" }, { letter: "B", label: "y" }] });
-		assert.ok(note.startsWith("Ask the learner this question, then wait. Don't hint at the answer. The learner answers aloud or on the screen. Don't react to their answer; you will be told the result. Question: Why?"), note);
+		assert.ok(note.startsWith("Ask the learner this question, then wait. Don't hint at the answer. The learner answers aloud or on the screen. They may think aloud first: while they do, stay silent. Don't reply, comment, repeat the question or prompt them. Speak only when you are handed something to say, or when they ask you something directly. Don't react to their answer; you will be told the result. Question: Why?"), note);
 		assert.ok(!note.includes("The learner answers on the screen."));
 	});
 });

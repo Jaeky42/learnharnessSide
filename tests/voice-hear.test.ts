@@ -5,10 +5,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+	findSubmitCommand,
 	interpreterPrompt,
 	isLetterWithOptionWords,
 	isOptionWords,
 	looseChoice,
+	looseConfidence,
 	parseInterpretation,
 	readInterpretation,
 	recogniseAnswer,
@@ -17,6 +19,8 @@ import {
 	UtteranceCollector,
 	VOICE_ANSWER_SETTLE_MS,
 	VOICE_BARE_CONFIDENCE_FLOOR,
+	VOICE_CONFIDENCE_PHRASES,
+	VOICE_SUBMIT_PHRASES,
 	VOICE_LONG_SETTLE_MS,
 	type VoiceQuestion,
 } from "../src/core/index.ts";
@@ -321,5 +325,70 @@ describe("a letter said with the option's own words (the owner: \"it's supposed 
 		}
 		assert.equal(looseChoice("C unchanged", v), 2);
 		assert.equal(looseChoice("B, twice as large", v), null);
+	});
+});
+
+describe("submit by voice, spoken confidence commands and the phrase table", () => {
+	it("every submit phrase, whole and at the end of a sentence", () => {
+		for (const phrase of VOICE_SUBMIT_PHRASES) {
+			assert.deepEqual(findSubmitCommand(phrase), { rest: "" }, phrase);
+			assert.deepEqual(findSubmitCommand(`${phrase.toUpperCase()}.`), { rest: "" }, phrase);
+			assert.deepEqual(findSubmitCommand(`which is why the wire heats up, ${phrase}`), { rest: "which is why the wire heats up" }, phrase);
+			assert.deepEqual(findSubmitCommand(`More collisions ${phrase}, please`), { rest: "More collisions" }, phrase);
+		}
+		assert.deepEqual(findSubmitCommand("which is why the wire heats up, submit"), { rest: "which is why the wire heats up" });
+		assert.deepEqual(findSubmitCommand("okay, um, submit it"), { rest: "" });
+		assert.deepEqual(findSubmitCommand("so I'm done"), { rest: "" });
+		assert.deepEqual(findSubmitCommand("that’s my answer"), { rest: "" }, "curly apostrophe");
+		assert.deepEqual(findSubmitCommand("thats my answer"), { rest: "" }, "no apostrophe");
+		assert.deepEqual(findSubmitCommand("it halves   submit   my   answer"), { rest: "it halves" }, "longest phrase wins");
+	});
+	it("refused: a phrase in the middle, a question, a longer word", () => {
+		for (const text of ["I'm done with option A", "submit is the wrong word here", "is that my answer?", "should I submit?", "submitted", "I am sending", "sending it now", "resubmit", "hello there", ""]) {
+			assert.equal(findSubmitCommand(text), null, text);
+		}
+	});
+	it("the new confidence lead-ins", () => {
+		for (const [said, stop] of [
+			["make it 90 percent", 90], ["make that 70 percent", 70], ["set it to 50 percent", 50], ["set it at 30 percent", 30], ["set confidence to 80 percent", 90],
+			["set my confidence to 100 percent", 100], ["set the confidence to ninety", 90], ["change it to 70 percent", 70], ["change my confidence to 50 percent", 50],
+			["put it at ninety percent", 90], ["call it 70 percent", 70], ["let's say seventy", 70], ["I'd say 90 percent", 90], ["I would say 50 percent", 50], ["say 90 percent", 90],
+			["um, make it ninety percent sure", 90],
+		] as const) assert.equal(recogniseConfidence(said), stop, said);
+		for (const text of ["make it", "make it 90 percent but B", "set confidence to", "make it ten", "say hello", "let's say B", "make it -90 percent", "make it 90 percent?"]) assert.equal(recogniseConfidence(text), null, text);
+	});
+	it("the phrase table: every phrase at its level", () => {
+		for (const { stop, phrases } of VOICE_CONFIDENCE_PHRASES) for (const phrase of phrases) {
+			assert.equal(looseConfidence(phrase), stop, phrase);
+			assert.equal(looseConfidence(`${phrase.toUpperCase()}.`), stop, phrase);
+		}
+		assert.deepEqual(VOICE_CONFIDENCE_PHRASES.map((e) => e.stop), [100, 90, 70, 50, 30, 0]);
+	});
+	it("longest match, lead-ins, endings and spellings", () => {
+		assert.equal(looseConfidence("not sure at all"), 0);
+		assert.equal(looseConfidence("not very sure"), 30);
+		assert.equal(looseConfidence("not sure"), 50);
+		assert.equal(looseConfidence("almost certain"), 90);
+		assert.equal(looseConfidence("certain"), 100);
+		assert.equal(looseConfidence("fifty-fifty"), 50);
+		assert.equal(looseConfidence("50/50"), 50);
+		assert.equal(looseConfidence("I'm pretty sure"), 70);
+		assert.equal(looseConfidence("I am very sure"), 90);
+		assert.equal(looseConfidence("I'd say fairly confident"), 70);
+		assert.equal(looseConfidence("I would say not sure"), 50);
+		assert.equal(looseConfidence("I feel doubtful"), 30);
+		assert.equal(looseConfidence("it's a guess"), 30);
+		assert.equal(looseConfidence("that's a guess"), 30);
+		assert.equal(looseConfidence("honestly, no idea"), 0);
+		assert.equal(looseConfidence("pretty sure about it"), 70);
+		assert.equal(looseConfidence("very confident about that"), 90);
+		assert.equal(looseConfidence("um, positive I think"), 100);
+		assert.equal(looseConfidence("I'm unsure, I guess"), 50);
+		assert.equal(looseConfidence("so maybe, please"), 50);
+	});
+	it("the phrase table refuses everything else", () => {
+		for (const text of ["I'm pretty sure it's B", "not sure why", "probably B", "pretty sure and certain", "certain?", "is it certain?", "ninety percent", "B", "very very sure", "sure", "I think", "", "maybe not sure", "about it"]) {
+			assert.equal(looseConfidence(text), null, text);
+		}
 	});
 });
