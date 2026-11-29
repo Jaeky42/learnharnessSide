@@ -5,8 +5,8 @@
  * strictly here, and anything that doesn't fit is "unclear". Pure,
  * browser-safe.
  *
- * The prompt is wording handed to a model: DRAFT (Phase 2), for the owner's
- * approval. It is given the open question's words and options only, never
+ * The prompt is wording handed to a model, APPROVED BY THE OWNER with Phase 2
+ * ("Approve both"): change a word only with the owner's approval. It is given the open question's words and options only, never
  * its correct answer or explanation (the server builds the question from the
  * record through voiceQuestionOf, which reads neither).
  */
@@ -55,8 +55,8 @@ function questionLines(question: VoiceQuestion): string[] {
 }
 
 /**
- * The interpreter's prompt: a system text and the one user message. DRAFT
- * (Phase 2). Short and literal; the model replies with one JSON object.
+ * The interpreter's prompt: a system text and the one user message (approved
+ * wording). Short and literal; the model replies with one JSON object.
  */
 export function interpreterPrompt(mode: InterpretMode, question: VoiceQuestion | null, utterance: string): { system: string; user: string } {
 	const system = "You read what a learner said aloud in a spoken lesson and work out what they meant. You never answer the question yourself and never guess. Reply with one JSON object and nothing else.";
