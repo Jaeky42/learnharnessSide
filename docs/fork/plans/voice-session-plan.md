@@ -284,6 +284,51 @@ What was built, in short:
 - **Left as it is, from the review:** the log's classification of a provider's error takes the first short `type` or `code` token of its message, so a provider that echoed the request unescaped could put one word of the learner's in a log line (OpenAI's error bodies do not echo input; the rule is older than this change); no test pins that a catalog overlay row for `gpt-6-luna` is dropped.
 - **Not checked:** the real OpenAI service, a real model behind the fast listener, a real call on the iPhone.
 
+## The voice's delegation with a question open, as built
+
+Commit `47b1e1d`, on the working branch `claude/brave-knuth-kt24vk`; **not yet on the server's branch, not tried on the real service.** The owner's decision is row 29 of the table above; the plan and both texts were approved ("Approve, push when verified"). The detail of how it works now is in `docs/fork/voice.md`, "Hearing the learner".
+
+**What the readout showed.** The owner's screenshot of the hidden readout from a real call:
+
+```
+live gpt-live-1.1 marin ni:on q:quiz
+#7 heard 1w 2s answer
+#7 box +
+#7 asked answer
+#7 reading 200 thinking 1083ms | openai:gpt-6-luna ok 979ms
+#7 did silent
+#8 heard 8w claim answer
+#9 heard 6w claim answer
+```
+
+with the owner's words: "i got the model to select 'i don't know' after saying i don't know exactly, but if i phrased it in any other way then she'd just say that she can't select it for me." So the fast listener works on the real service (GPT-6 Luna answered on the owner's key in about a second), a fixed rule took "I don't know" said exactly ("Don't interrupt" was on in that call), and the two attempts in other words were taken by the voice's delegation (`claim`) and went to the Tutor, which answered that it can't select an option. A read of the code and a production build with a stand-in for OpenAI had not found it: the stand-in never raised a delegation.
+
+What was built, in short:
+
+- **With a question open, the voice's delegation takes no words.** `VoiceEar.holdDelegation` holds it, bound to one utterance. The interpreter's reading decides: `question` (or `to-voice`) goes to the Tutor, bound to the delegation's id; anything else closes the delegation with silent context bound to its id (`closeDelegation`, `DELEGATION_NOT_A_QUESTION_NOTE`). A held delegation is closed after 30 seconds (`DELEGATION_HOLD_MAX_MS`). With no question open, `claimForDelegation` takes the words as before.
+- **Two texts, approved:** the silent note, and one sentence added to the question note ("Anything they say about this question, in any wording, including that they don't know or aren't sure, is their answer or their thinking: never hand it over, and never tell them what you can or can't do with it.").
+- **The readout** shows the voice's delegations as `dlg` lines.
+
+### Rulings made while building (for the owner to review)
+
+1. A delegation also counts as arriving "with a question open" when the last utterance (within 15 seconds, nothing under way) was heard while a question was open, so a delegation that arrives just after an answer was sent is closed and not sent to the Tutor.
+2. A second delegation for an utterance is closed as soon as it arrives.
+3. A close is sent at once, outside the hand-over queue.
+4. Held delegations are dropped without a note when the view closes.
+5. A `to-voice` reading with a held delegation goes to the Tutor.
+
+### Known limits
+
+- While a delegation is held the voice may still say a short acknowledgement before the close arrives.
+- With no delegation, an answer the listener misreads as `question` still reaches the Tutor after 4 seconds.
+- Whether the voice obeys the new sentence and the silent note is untried on the real service.
+
+### Checked, and not
+
+- **Checked by the builder:** `tests/voice-ear.test.ts` 92 pass, `voice-view-ui` 32, `voice-lesson-call` 23, `voice-speak` 20, `voice-debug` 50; the other voice test files and `sign-out-storage` passing; lint 0 errors; typecheck clean from a clean cache. A stale `tsconfig.tsbuildinfo` gave a false TS2589 in `src/core/plugin-view-context.ts` until it was removed; delete it before reading that error as real.
+- **An independent verification is under way.**
+- **Not checked:** the real voice service (the voice obeying the new sentence and the silent note, the owner's two failed phrasings now read), a real call on the iPhone.
+
 ## The two texts, approved by the owner
 
 Approved as written, with the plan. Change a word only with the owner's approval.
