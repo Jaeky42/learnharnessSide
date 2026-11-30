@@ -6,7 +6,7 @@
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { appendSpokenText, DELEGATION_WAIT_MS, removeSpokenText, VOICE_SUBMIT_CONFIRM_MS, VOICE_SUBMIT_RETRY_MS, VoiceEar, type EarContext, type EarReading, type ReadingMeta, type VoiceTrace } from "../components/voice/voice-ear.ts";
+import { appendSpokenText, DELEGATION_HOLD_MAX_MS, DELEGATION_UTTERANCE_MS, DELEGATION_WAIT_MS, removeSpokenText, VOICE_SUBMIT_CONFIRM_MS, VOICE_SUBMIT_RETRY_MS, VoiceEar, type EarContext, type EarReading, type HeldDelegationEnd, type ReadingMeta, type VoiceTrace } from "../components/voice/voice-ear.ts";
 import type { QuestionVoiceDraft } from "../components/question-dock.tsx";
 import {
 	ASK_BACK_NOTE,
@@ -107,8 +107,13 @@ function harness(start: EarContext, replies: Reply[] = [], options: { noInterrup
 		for (let k = 0; k < 4; k++) await new Promise((r) => setImmediate(r));
 	};
 	const speak = async (text: string, settle: number) => { ear.hear(text, clock); await advance(settle); };
+	/** Each held delegation's end, in order, with how many notes the voice had been given by then. */
+	const ends: Array<HeldDelegationEnd & { d: number; saidBefore: number }> = [];
+	let delegations = 0;
+	/** A delegation arrives (the voice handed something over): held, or (with no question open) false. */
+	const delegate = (): boolean => { const d = ++delegations; return ear.holdDelegation((end) => ends.push({ ...end, d, saidBefore: said.length })); };
 	return {
-		ear, applied, said, messages, asked, held, advance, speak, refused, tutor,
+		ear, applied, said, messages, asked, held, advance, speak, refused, tutor, ends, delegate,
 		setVoice: (text: string) => { voice = text; },
 		setVoiceBusy: (busy: boolean) => { voiceBusy = busy; },
 		setVoiceTail: (tail: boolean) => { voiceTail = tail; },
@@ -194,28 +199,36 @@ describe("the learner's words in Your thinking", () => {
 		assert.deepEqual(h.tutor, []);
 		await h.advance(DELEGATION_WAIT_MS);
 		assert.deepEqual(h.tutor, ["what does resistance actually mean"]);
-		const late = h.ear.claimForDelegation();
+		assert.equal(h.delegate(), true);
+		assert.deepEqual(h.ends.map((e) => [e.kind, "why" in e ? e.why : null]), [["closed", "done"]], "a late delegation can't take them again: closed");
 		await h.advance(DELEGATION_WAIT_MS);
-		assert.equal(await late, null, "a late delegation can't take them again");
+		assert.deepEqual(h.tutor, ["what does resistance actually mean"]);
 	});
 
-	it("a delegation that claims the words within 4 seconds asks once; the page doesn't", async () => {
+	// Changed for the held delegation (a question open): it no longer claims the words; the reading decided first.
+	it("a delegation within the page's 4-second wait takes the question, once; the page doesn't ask", async () => {
 		const h = harness(open(), [{ kind: "question" }]);
 		await h.speak("what does resistance actually mean", VOICE_LONG_SETTLE_MS);
 		await h.advance(1000);
-		assert.equal(await h.ear.claimForDelegation(), "what does resistance actually mean");
+		assert.equal(h.delegate(), true);
+		assert.deepEqual(h.ends.map((e) => [e.kind, e.kind === "tutor" ? e.text : null]), [["tutor", "what does resistance actually mean"]]);
 		await h.advance(DELEGATION_WAIT_MS);
 		assert.deepEqual(h.tutor, []);
 	});
 
-	it("a delegation that claims the words while the model is still reading them takes them out of the box", async () => {
+	// Changed for the held delegation: the words stay in the box until the reading says they are a question.
+	it("a delegation while the model is still reading the words waits for the reading; a question takes them out of the box", async () => {
 		let release: (v: VoiceInterpretation) => void = () => {};
 		const h = harness(open(), [() => new Promise<VoiceInterpretation>((r) => { release = r; })]);
 		await h.speak("why does it get warmer", VOICE_LONG_SETTLE_MS);
 		assert.equal(h.box, "why does it get warmer");
-		assert.equal(await h.ear.claimForDelegation(), "why does it get warmer");
-		assert.equal(h.box, "");
+		h.delegate();
+		assert.equal(h.ends.length, 0, "held: nothing taken");
+		assert.equal(h.box, "why does it get warmer", "the words stay while the reading is pending");
 		release({ kind: "question" });
+		await h.advance(0);
+		assert.deepEqual(h.ends.map((e) => [e.kind, e.kind === "tutor" ? e.text : null]), [["tutor", "why does it get warmer"]]);
+		assert.equal(h.box, "");
 		await h.advance(DELEGATION_WAIT_MS + 100);
 		assert.deepEqual(h.tutor, [], "used once only");
 	});
@@ -571,9 +584,10 @@ describe("the fix round", () => {
 		assert.equal(await claim, null);
 		const q = harness(open());
 		await q.speak("B, 90 percent", VOICE_ANSWER_SETTLE_MS);
-		const claim2 = q.ear.claimForDelegation();
+		q.delegate();
 		await q.advance(DELEGATION_WAIT_MS);
-		assert.equal(await claim2, null, "the answer's words aren't asked again (the verifier's defect 3)");
+		assert.deepEqual(q.ends.map((e) => e.kind), ["closed"], "the answer's words aren't asked again (the verifier's defect 3)");
+		assert.deepEqual(q.tutor, []);
 	});
 
 	it("a delegation before its words waits for the next utterance, and that one isn't sent to the teacher", async () => {
@@ -869,6 +883,192 @@ describe("Phase 3: the \"Don't interrupt\" mode (decision 21)", () => {
 	});
 });
 
+describe("a delegation with a question open: held, never taking the learner's words (the owner's decision)", () => {
+	const dontKnow: EarReading = { kind: "answer", options: [], dontKnow: true, confidence: null, thinking: null };
+	const closedWhy = (h: { ends: Array<HeldDelegationEnd> }) => h.ends.map((e) => (e.kind === "closed" ? `closed:${e.why}` : `tutor:${e.text}`));
+	/** Speaks the first half of an utterance, lets a delegation arrive mid-utterance, then the rest, and lets it settle. */
+	const midUtterance = async (h: ReturnType<typeof harness>, first: string, rest: string, settle = VOICE_LONG_SETTLE_MS) => {
+		h.ear.hear(first, 0);
+		await h.advance(500);
+		assert.equal(h.delegate(), true, "held");
+		await h.advance(300);
+		h.ear.hear(rest, 0);
+		await h.advance(settle);
+	};
+
+	it("mid-utterance: the words aren't cut; they finish by their settle, the interpreter reads them, \"I don't know\" is sent; closed, no Tutor", async () => {
+		const h = harness(open(), [dontKnow]);
+		h.ear.hear("I really have no idea", 0);
+		await h.advance(500);
+		h.delegate();
+		assert.equal(h.asked.length, 0, "not cut: nothing read yet");
+		await h.advance(300);
+		h.ear.hear(" about this one", 0);
+		await h.advance(VOICE_ANSWER_SETTLE_MS);
+		assert.equal(h.asked.length, 0, "still collecting until the long settle");
+		await h.advance(VOICE_LONG_SETTLE_MS - VOICE_ANSWER_SETTLE_MS);
+		assert.deepEqual(h.asked.map((a) => [a.text, a.mode]), [["I really have no idea about this one", "answer"]], "one utterance, whole");
+		assert.deepEqual(h.applied, [{ draft: { dontKnow: true }, submit: true }]);
+		assert.deepEqual(closedWhy(h), ["closed:dont-know"]);
+		await h.advance(DELEGATION_WAIT_MS + 1000);
+		assert.deepEqual(h.tutor, [], "no side question");
+		// The words handled exactly as with no delegation.
+		const k = harness(open(), [dontKnow]);
+		k.ear.hear("I really have no idea", 0);
+		await k.advance(800);
+		k.ear.hear(" about this one", 0);
+		await k.advance(VOICE_LONG_SETTLE_MS);
+		assert.deepEqual([k.asked.map((a) => a.text), k.applied, k.said, k.box], [h.asked.map((a) => a.text), h.applied, h.said, h.box]);
+	});
+
+	it("thinking: the words stay in the box, silent, closed; the model failing: the same; unclear: the ask-back is said, and the close went first", async () => {
+		const t = harness(open(), [thinking]);
+		await midUtterance(t, "so a longer wire", " means more atoms");
+		assert.equal(t.box, "so a longer wire means more atoms");
+		assert.deepEqual([t.said, t.applied, t.tutor], [[], [], []]);
+		assert.deepEqual(closedWhy(t), ["closed:thinking"]);
+		const f = harness(open(), [fail("model_failed")]);
+		await midUtterance(f, "hmm let me think about", " the wire");
+		assert.equal(f.box, "hmm let me think about the wire");
+		assert.deepEqual([f.said, f.applied, f.tutor], [[], [], []]);
+		assert.deepEqual(closedWhy(f), ["closed:failed"]);
+		const u = harness(open(), [UNCLEAR]);
+		await midUtterance(u, "the one", " about it maybe");
+		assert.deepEqual(u.said, [ASK_BACK_NOTE], "the ask-back as today");
+		assert.deepEqual(closedWhy(u), ["closed:unclear"]);
+		assert.equal(u.ends[0]!.saidBefore, 0, "the delegation was closed before the ask-back was said");
+		await u.advance(DELEGATION_WAIT_MS + 1000);
+		assert.deepEqual(u.tutor, []);
+	});
+
+	it("a fixed-rule answer with a delegation 300 ms later: sent, the delegation closed, no side question", async () => {
+		const h = harness(open());
+		await h.speak("B, 90 percent", VOICE_ANSWER_SETTLE_MS);
+		await h.advance(300);
+		h.delegate();
+		assert.deepEqual(h.applied, [{ draft: { options: [1], confidence: 90 }, submit: true }]);
+		assert.deepEqual(closedWhy(h), ["closed:done"]);
+		await h.advance(DELEGATION_WAIT_MS + 1000);
+		assert.deepEqual(h.tutor, []);
+		// Mid-utterance, the rule takes it at its 1-second settle and the delegation closes by the rule's name.
+		const k = harness(open());
+		await midUtterance(k, "B,", " 90 percent", VOICE_ANSWER_SETTLE_MS);
+		assert.deepEqual(k.applied, [{ draft: { options: [1], confidence: 90 }, submit: true }]);
+		assert.deepEqual(closedWhy(k), ["closed:answer"]);
+	});
+
+	it("a question for the tutor with a delegation held: exactly one Tutor question with the words, out of the box; also when the delegation comes 2 s after the reading", async () => {
+		const h = harness(open(), [{ kind: "question" }]);
+		await midUtterance(h, "what does resistance", " actually mean");
+		assert.deepEqual(closedWhy(h), ["tutor:what does resistance actually mean"]);
+		assert.equal(h.box, "");
+		await h.advance(DELEGATION_WAIT_MS + 1000);
+		assert.deepEqual(h.tutor, [], "the page doesn't ask it again");
+		const k = harness(open(), [{ kind: "question" }]);
+		await k.speak("what does resistance actually mean", VOICE_LONG_SETTLE_MS);
+		await k.advance(2000);
+		k.delegate();
+		assert.deepEqual(closedWhy(k), ["tutor:what does resistance actually mean"]);
+		await k.advance(DELEGATION_WAIT_MS);
+		assert.deepEqual(k.tutor, []);
+		assert.equal(k.box, "");
+	});
+
+	it("words to the voice that the voice handed over are asked of the Tutor, bound to the delegation", async () => {
+		const h = harness(open(), [{ kind: "to-voice" }]);
+		await midUtterance(h, "can you say", " that again");
+		assert.deepEqual(closedWhy(h), ["tutor:can you say that again"]);
+		assert.equal(h.box, "");
+	});
+
+	it("no utterance in the last 15 s or the next 4 s: closed silently; one beginning within 4 s is the one it waits for", async () => {
+		const h = harness(open(), [thinking]);
+		await h.speak("so a longer wire", VOICE_LONG_SETTLE_MS);
+		await h.advance(DELEGATION_UTTERANCE_MS + 1);
+		h.delegate();
+		await h.advance(DELEGATION_WAIT_MS - 1);
+		assert.equal(h.ends.length, 0);
+		await h.advance(1);
+		assert.deepEqual(closedWhy(h), ["closed:none"]);
+		const k = harness(open(), [{ kind: "question" }]);
+		k.delegate();
+		await k.advance(DELEGATION_WAIT_MS - 500);
+		await k.speak("what is a volt", VOICE_LONG_SETTLE_MS);
+		assert.deepEqual(closedWhy(k), ["tutor:what is a volt"]);
+	});
+
+	it("two delegations for one utterance: one is answered, the other closed", async () => {
+		const h = harness(open(), [{ kind: "question" }]);
+		h.ear.hear("what does resistance", 0);
+		await h.advance(500);
+		h.delegate();
+		h.delegate();
+		await h.advance(300);
+		h.ear.hear(" actually mean", 0);
+		await h.advance(VOICE_LONG_SETTLE_MS);
+		assert.deepEqual(h.ends.map((e) => [e.d, e.kind === "closed" ? e.why : "tutor"]), [[2, "duplicate"], [1, "tutor"]]);
+		await h.advance(DELEGATION_WAIT_MS + 1000);
+		assert.deepEqual(h.tutor, [], "one Tutor question");
+	});
+
+	it("a held delegation whose utterance never resolves is closed after 30 seconds", async () => {
+		const h = harness(open(), [() => new Promise<VoiceInterpretation>(() => {})]);
+		await h.speak("hmm the wire", VOICE_LONG_SETTLE_MS);
+		h.delegate();
+		await h.advance(DELEGATION_HOLD_MAX_MS - 1);
+		assert.equal(h.ends.length, 0);
+		await h.advance(1);
+		assert.deepEqual(closedWhy(h), ["closed:timeout"]);
+	});
+
+	it("superseded: joined onto a newer utterance, the delegation follows it; replaced by a rule-taken answer, it closes", async () => {
+		const h = harness(open(), [() => new Promise<VoiceInterpretation>(() => {}), { kind: "question" }]);
+		await h.speak("why does", VOICE_LONG_SETTLE_MS);
+		h.delegate();
+		await h.speak("it get warmer", VOICE_LONG_SETTLE_MS);
+		assert.deepEqual(closedWhy(h), ["tutor:why does it get warmer"], "the joined words");
+		const k = harness(open(), [() => new Promise<VoiceInterpretation>(() => {})]);
+		await k.speak("the one where it", VOICE_LONG_SETTLE_MS);
+		k.delegate();
+		await k.speak("C, 50 percent", VOICE_ANSWER_SETTLE_MS);
+		assert.deepEqual(closedWhy(k), ["closed:superseded"]);
+		assert.deepEqual(k.applied, [{ draft: { options: [2], confidence: 50 }, submit: true }]);
+	});
+
+	it("dropped words close it: the voice's own echo, and \"Don't interrupt\" letting them go", async () => {
+		const h = harness(open());
+		h.setVoice("Why does a longer wire have more resistance? A: The current speeds up. B: More collisions.");
+		await midUtterance(h, "Why does a longer wire", " have more resistance?");
+		assert.deepEqual(closedWhy(h), ["closed:echo"]);
+		const k = harness(open(), [], { noInterrupt: true });
+		k.setVoiceBusy(true);
+		await midUtterance(k, "someone talking", " in the room");
+		assert.deepEqual(closedWhy(k), ["closed:no-interrupt"]);
+		assert.deepEqual([k.asked, k.applied, k.said], [[], [], []]);
+	});
+
+	it("a question answered in words: not cut, the words stay in Your answer, closed silently; a question reading goes to the Tutor", async () => {
+		const h = harness(open(explain), [thinking]);
+		await midUtterance(h, "resistance is how much", " a material opposes current");
+		assert.equal(h.box, "resistance is how much a material opposes current");
+		assert.deepEqual([h.said, h.applied], [[], []]);
+		assert.deepEqual(closedWhy(h), ["closed:thinking"]);
+		const k = harness(open(explain), [{ kind: "question" }]);
+		await midUtterance(k, "what is", " current exactly");
+		assert.deepEqual(closedWhy(k), ["tutor:what is current exactly"]);
+		assert.equal(k.box, "");
+	});
+
+	it("no question open: nothing is held, and the claim takes the words under way as before", async () => {
+		const h = harness({ kind: "idle" }, [{ kind: "message", text: "x" }]);
+		h.ear.hear("why is that", 0);
+		assert.equal(h.delegate(), false, "not held");
+		assert.equal(await h.ear.claimForDelegation(), "why is that");
+		await h.advance(VOICE_LONG_SETTLE_MS);
+		assert.deepEqual([h.asked, h.messages, h.ends], [[], [], []]);
+	});
+});
+
 // FORK (voice debug): temporary, to be removed once voice works on the owner's server.
 describe("the ear's trace (the hidden readout's events): what it did, never what was said", () => {
 	const MARK = "zebramarker";
@@ -889,6 +1089,7 @@ describe("the ear's trace (the hidden readout's events): what it did, never what
 			case "net": return `net:${e.net}:${e.result}`;
 			case "did": return `did:${e.did}${e.detail ? `:${e.detail}` : ""}${e.note ? `:${e.note}` : ""}`;
 			case "send": return `send:${e.step}`;
+			case "dlg": return `dlg:${e.d}:${e.step}${e.to ? `:${e.to}` : ""}${e.why ? `:${e.why}` : ""}`;
 		}
 	});
 
@@ -1027,6 +1228,24 @@ describe("the ear's trace (the hidden readout's events): what it did, never what
 		assert.deepEqual(a.applied, b.h.applied);
 		assert.deepEqual(a.said, b.h.said);
 		assert.equal(a.box, b.h.box);
+	});
+
+	it("a held delegation's life: held on the utterance under way, bound to its number, closed with why; a question goes to the Tutor", async () => {
+		const { h, events } = traced(open(), [thinking]);
+		h.ear.hear(`so the wire ${MARK}`, 0);
+		await h.advance(300);
+		h.delegate();
+		await h.advance(VOICE_LONG_SETTLE_MS);
+		assert.deepEqual(brief(events), ["dlg:1:held:now", "heard:2s:answer", "dlg:1:bound", "box:+", "asked:answer", "reading:thinking", "dlg:1:closed:thinking", "did:silent"]);
+		assert.ok(!brief(events).some((e) => e.startsWith("heard:claim")), "with a question open nothing is cut by a claim");
+		const q = traced(open(), [{ kind: "question" }]);
+		await q.h.speak(`what is ${MARK}`, VOICE_LONG_SETTLE_MS);
+		q.h.delegate();
+		assert.deepEqual(brief(q.events).slice(-2), ["dlg:1:held:last", "dlg:1:tutor"]);
+		assert.ok(!JSON.stringify([...events, ...q.events]).includes(MARK), "no words");
+		const idle = traced({ kind: "idle" });
+		idle.h.delegate();
+		assert.deepEqual(brief(idle.events), ["dlg:1:claim"]);
 	});
 
 	it("a trace that throws never disturbs the ear", async () => {

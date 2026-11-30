@@ -10,6 +10,7 @@ import {
 	AWAY_NOTE,
 	BACK_NOTE,
 	askQuestion,
+	DELEGATION_NOT_A_QUESTION_NOTE,
 	boardNote,
 	estimateVoiceTokens,
 	HandoverPacer,
@@ -274,7 +275,13 @@ describe("the pacer", () => {
 describe("the question note (the owner's wording)", () => {
 	it("tells the voice the learner answers aloud or on the screen, and not to react", () => {
 		const note = askQuestion({ kind: "quiz", prompt: "Why?", multi: false, options: [{ letter: "A", label: "x" }, { letter: "B", label: "y" }] });
-		assert.ok(note.startsWith("Ask the learner this question, then wait. Don't hint at the answer. The learner answers aloud or on the screen. They may think aloud first: while they do, stay silent. Don't reply, comment, repeat the question or prompt them. Speak only when you are handed something to say, or when they ask you something directly. Don't react to their answer; you will be told the result. Question: Why?"), note);
+		assert.ok(note.startsWith("Ask the learner this question, then wait. Don't hint at the answer. The learner answers aloud or on the screen. They may think aloud first: while they do, stay silent. Don't reply, comment, repeat the question or prompt them. Speak only when you are handed something to say, or when they ask you something directly. Anything they say about this question, in any wording, including that they don't know or aren't sure, is their answer or their thinking: never hand it over, and never tell them what you can or can't do with it. Don't react to their answer; you will be told the result. Question: Why?"), note);
 		assert.ok(!note.includes("The learner answers on the screen."));
+		const words = askQuestion({ kind: "explain", prompt: "Explain it.", multi: false, options: [] });
+		assert.ok(words.includes("never hand it over, and never tell them what you can or can't do with it. Don't react"), "the same opening for a question answered in words");
+	});
+
+	it("the silent note that closes a mistaken hand-over, word for word", () => {
+		assert.equal(DELEGATION_NOT_A_QUESTION_NOTE, "That was not a question to look up. It was the learner's answer, or their thinking about the open question, and the app has taken it. Say nothing about it and wait.");
 	});
 });

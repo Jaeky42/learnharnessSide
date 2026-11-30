@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+	DELEGATION_NOT_A_QUESTION_NOTE,
 	DELEGATION_NOT_YET,
 	callFigure,
 	EMPTY_CALL_METER,
@@ -128,6 +129,23 @@ describe("a lesson call", () => {
 		h.tutorSays("How sure are you?");
 		h.advance(VOICE_HANDOVER_QUIET_MS + 300);
 		assert.equal(h.sentOf("session.commentary.append").at(-1)!.content, "next step");
+	});
+
+	it("a mistaken hand-over is closed with silent context bound to its id, and doesn't hold the next commentary", async () => {
+		const h = voiceCallHarness();
+		await h.goLive();
+		h.call.onDelegation = () => undefined;
+		h.channel.deliver({ type: "session.delegation.created", delegation: { id: "del_9" } });
+		h.call.closeDelegation("del_9");
+		assert.deepEqual(h.channel.sent.at(-1), { type: "session.thinking.append", content: DELEGATION_NOT_A_QUESTION_NOTE, delegation_id: "del_9" });
+		assert.equal(h.sentOf("session.commentary.append").length, 0, "nothing is said for it");
+		h.advance(VOICE_HANDOVER_QUIET_MS + 300);
+		h.call.handOver([say("next step")]);
+		assert.equal(h.sentOf("session.commentary.append").at(-1)?.content, "next step", "the pacer isn't waiting on it");
+		await h.call.end();
+		const before = h.channel.sent.length;
+		h.call.closeDelegation("del_10");
+		assert.equal(h.channel.sent.length, before, "nothing once the call is over");
 	});
 
 	it("fix round: keeps the voice's own words of the last 15 seconds, and says when it is speaking or has pieces to say", async () => {

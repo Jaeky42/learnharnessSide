@@ -34,6 +34,18 @@ const diagLine = (steps: readonly DiagStep[]): string => steps.map((s) => `${s.b
 
 /** One event as one compact line. */
 export function formatVoiceTrace(event: VoiceTrace): string {
+	if (event.t === "dlg") {
+		// A delegation: its own number first, then the utterance it is bound to.
+		const head = `dlg #${event.d}`;
+		const on = event.n ? `#${event.n}` : event.to ?? "-";
+		switch (event.step) {
+			case "claim": return `${head} claim`;
+			case "held": return `${head} held ->${on}`;
+			case "bound": return `${head} ->${on}`;
+			case "tutor": return `${head} tutor`;
+			case "closed": return `${head} closed (${event.why ?? "-"})`;
+		}
+	}
 	const head = `#${event.n} ${event.t}`;
 	switch (event.t) {
 		case "heard": return `${head} ${event.words}w ${event.settle} ${event.mode}`;

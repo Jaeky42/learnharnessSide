@@ -15,7 +15,8 @@
  *     (src/core/voice/speak.ts) through `handOver`, and goes out one
  *     commentary at a time through the pacer;
  *   - a delegation is answered at once, bound to its id, with Phase 1's
- *     sentence (no look-up by voice yet);
+ *     sentence, unless the page takes it (onDelegation): then it is answered
+ *     (answerDelegation) or closed silently (closeDelegation), bound to its id;
  *   - the silence rule: a call that has stayed paused VOICE_PAUSED_END_MS
  *     is ended; "Carry on" wakes a paused one;
  *   - leaving the page silences the voice's output and holds everything
@@ -28,6 +29,7 @@
 import {
 	addCaption,
 	type CaptionLine,
+	DELEGATION_NOT_A_QUESTION_NOTE,
 	DELEGATION_NOT_YET,
 	EMPTY_CALL_METER,
 	HandoverPacer,
@@ -285,6 +287,17 @@ export class LessonCall {
 			if (this.send({ type: "session.commentary.append", content, delegation_id: id })) this.tutorTurnEnded = true;
 		}
 		this.pacer.sentOutside({ event: "commentary", content: parts.join(" "), what: "delegation" }, this.deps.now());
+	}
+
+	/**
+	 * A delegation the voice made with a question open whose words were the
+	 * learner's answer or thinking: closed, bound to its id, with silent
+	 * context (session.thinking.append), so the voice says nothing of it. It
+	 * goes at once and doesn't count as a commentary for the pacer.
+	 */
+	closeDelegation(id: string): void {
+		if (this.state.phase !== "live") return;
+		this.send({ type: "session.thinking.append", content: DELEGATION_NOT_A_QUESTION_NOTE, delegation_id: id });
 	}
 
 	private pump(): void {

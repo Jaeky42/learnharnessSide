@@ -31,7 +31,11 @@
  *     answer"; it is sent only by "submit" (or a tap). The model is asked only
  *     to catch a question for the tutor, words to the voice and "submit";
  *   - a question for the tutor: the voice's own delegation takes it, or,
- *     after DELEGATION_WAIT_MS, the page asks the Tutor itself (askTutor);
+ *     after DELEGATION_WAIT_MS, the page asks the Tutor itself (askTutor).
+ *     With a question open a delegation never takes the words: it is held,
+ *     bound to one utterance, and the interpreter's reading decides; a
+ *     question for the tutor (or words to the voice) is asked bound to it,
+ *     anything else closes it silently (holdDelegation);
  *   - no question, and the lesson waiting for the learner: what they said is
  *     their message to the teacher, sent as typing it would be, once the
  *     voice is quiet (so an echo of what it is saying isn't sent);
@@ -42,8 +46,8 @@
  * one that didn't is sent again within VOICE_SUBMIT_RETRY_MS.
  *
  * One use per utterance: an utterance sent as an answer or a message can't
- * also become a delegation's question, and one a delegation took is not
- * sent. One answer per question. A newer utterance supersedes an older one
+ * also become a delegation's question, and one a delegation took (with no
+ * question open) is not sent. One answer per question. A newer utterance supersedes an older one
  * still being worked out (its request is aborted); when the newer one goes to
  * the model too, the older words are joined onto it. While an utterance is
  * worked out the lesson's hand-overs are held.
@@ -140,7 +144,24 @@ export type VoiceTrace =
 	}
 	| { t: "net"; n: number; net: "choice" | "confidence"; result: string | number | null }
 	| { t: "did"; n: number; did: "marked" | "bar" | "sent" | "said" | "silent" | "tutor" | "message"; detail?: string; note?: string }
-	| { t: "send"; n: number; step: "try" | "refused" | "sent" | "left" | "again" | "gave-up" };
+	| { t: "send"; n: number; step: "try" | "refused" | "sent" | "left" | "again" | "gave-up" }
+	/**
+	 * A delegation (the voice handed something over). `d` is its number in this
+	 * view, `n` the utterance it is bound to (0 while none is known). With no
+	 * question open it is `claim`ed as before; with one open it is `held` (bound
+	 * to the utterance under way, `now`; the last one, `last`; or the next,
+	 * `next`), `bound` once that utterance has its number, and ends as `tutor`
+	 * (its words asked of the Tutor) or `closed`, with why.
+	 */
+	| { t: "dlg"; n: number; d: number; step: "claim" | "held" | "bound" | "tutor" | "closed"; to?: "now" | "last" | "next"; why?: DelegationCloseWhy };
+
+/** Why a held delegation was closed: what the ear did with its words instead, or that there were none. */
+export type DelegationCloseWhy =
+	| "answer" | "confidence" | "submit" | "dont-know" | "thinking" | "unclear" | "failed" | "message" | "other"
+	| VoiceDropWhy | "done" | "none" | "timeout" | "duplicate";
+
+/** How a held delegation ended: its utterance was a question for the Tutor (or words to the voice), or it is closed silently. */
+export type HeldDelegationEnd = { kind: "tutor"; text: string } | { kind: "closed"; why: DelegationCloseWhy };
 
 // ─── The learner's spoken words in the box ───────────────────────────────────
 
@@ -226,6 +247,8 @@ export interface VoiceEarDeps {
 export const DELEGATION_UTTERANCE_MS = 15_000;
 /** A delegation that came before its words waits this long for them to start; a question for the tutor waits this long for a delegation before the page asks itself. */
 export const DELEGATION_WAIT_MS = 4000;
+/** A delegation held with a question open is closed silently if nothing has ended it after this long. */
+export const DELEGATION_HOLD_MAX_MS = 30_000;
 /** An answer the box couldn't send, or that didn't leave, is tried again for this long, every VOICE_SUBMIT_RETRY_EVERY_MS. */
 export const VOICE_SUBMIT_RETRY_MS = 10_000;
 export const VOICE_SUBMIT_RETRY_EVERY_MS = 500;
@@ -240,12 +263,34 @@ interface Awaiting { toolCallId: string; tries: number; bar: number }
 interface Reading { utterance: Heard; controller: AbortController; scope: string }
 interface Waiter { resolve: (text: string | null) => void; timer: unknown }
 interface Chosen { options?: number[]; dontKnow?: boolean; confidence?: number | null; text?: string }
+/**
+ * A delegation that came with a question open: it takes no words. It waits
+ * for its utterance's handling (`to`: that utterance's number, "now" for the
+ * one under way, "next" for one not begun) and then ends, once, by `onEnd`.
+ */
+interface HeldDelegation {
+	d: number;
+	to: number | "now" | "next";
+	onEnd: (end: HeldDelegationEnd) => void;
+	timer: unknown;
+	wait: unknown;
+}
 
 const heardOf = (utterance: Utterance): Heard => ({ ...utterance, ids: [utterance.id] });
 
 /** FORK (voice debug): option numbers as the letters the box shows (the number itself when the question is unknown). */
 const lettersOf = (question: VoiceQuestion | undefined, indexes: readonly number[]): string[] =>
 	indexes.map((i) => question?.options[i]?.letter ?? String(i));
+
+/** Why a held delegation closes, from the reading of its words. */
+function closeWhy(result: EarReading): DelegationCloseWhy {
+	if (result.failure || result.unread) return "failed";
+	switch (result.kind) {
+		case "answer": return result.dontKnow ? "dont-know" : "answer";
+		case "thinking": case "submit": case "unclear": case "message": return result.kind;
+		default: return "other";
+	}
+}
 
 export class VoiceEar {
 	private readonly deps: VoiceEarDeps;
@@ -270,6 +315,19 @@ export class VoiceEar {
 	private startedTail = false;
 	/** Phase 3: a stop phrase holds the hand-overs; until the follow-up is dealt with, or a delegation is answered. */
 	private stop: { timer: unknown; forDelegation: boolean } | null = null;
+	/** Delegations that came with a question open, waiting for their utterance's handling. */
+	private held: HeldDelegation[] = [];
+	private delegations = 0;
+	/** The last utterance taken from the collector, whatever became of it. */
+	private lastTaken: { utterance: Heard; at: number } | null = null;
+	/** Utterances whose handling has ended. */
+	private readonly done = new Set<number>();
+	/** Utterances read as a question for the tutor, in the page's own wait for a delegation (forTutor). */
+	private readonly tutorWait = new Set<number>();
+	/** Utterances taken while a question was open: a delegation about them is held, also once the question has closed. */
+	private readonly withQuestion = new Set<number>();
+	/** Why each utterance was dropped, for a held delegation's close. */
+	private readonly dropWhy = new Map<number, VoiceDropWhy>();
 
 	/** FORK (voice debug): temporary. The trace sink, which can't throw into the ear; undefined when no trace is on. */
 	private readonly trace?: (event: VoiceTrace) => void;
@@ -278,6 +336,12 @@ export class VoiceEar {
 		this.deps = deps;
 		const sink = deps.trace;
 		if (sink) this.trace = (event) => { try { sink(event); } catch { /* a diagnostic never disturbs the ear */ } };
+	}
+
+	/** Every trace event goes through here; a drop's reason is kept for a held delegation (whether or not a trace is on). */
+	private emit(event: VoiceTrace): void {
+		if (event.t === "dropped") this.dropWhy.set(event.n, event.why);
+		this.trace?.(event);
 	}
 
 	/** FORK (voice debug): the mode an utterance heard now will be read in. */
@@ -291,7 +355,7 @@ export class VoiceEar {
 
 	/** A note for the voice, traced by its constant's name. */
 	private say(note: string, name: string, n: number): void {
-		this.trace?.({ t: "did", n, did: "said", note: name });
+		this.emit({ t: "did", n, did: "said", note: name });
 		this.deps.say(note);
 	}
 
@@ -302,6 +366,8 @@ export class VoiceEar {
 		if (!this.collector.pending && delta.trim()) {
 			this.startedBusy = this.deps.noInterrupt?.() === true && this.deps.voiceBusy();
 			this.startedTail = this.startedBusy && this.deps.voiceTail?.() === true;
+			// A held delegation waiting for the next utterance: this is it.
+			for (const held of this.held) if (held.to === "next") { held.to = "now"; this.cancel(held.wait); held.wait = null; }
 		}
 		this.collector.hear(delta, now);
 		// After a stop phrase, the hold lasts while the learner keeps talking.
@@ -410,10 +476,119 @@ export class VoiceEar {
 		}
 		const utterance = this.collector.takeNow();
 		if (!utterance) return;
-		this.trace?.({ t: "heard", n: utterance.id, words: utterance.text.split(/\s+/u).filter(Boolean).length, chars: utterance.text.length, settle: now - lastAt < VOICE_LONG_SETTLE_MS ? "1s" : "2s", mode: this.modeNow() });
+		this.emit({ t: "heard", n: utterance.id, words: utterance.text.split(/\s+/u).filter(Boolean).length, chars: utterance.text.length, settle: now - lastAt < VOICE_LONG_SETTLE_MS ? "1s" : "2s", mode: this.modeNow() });
 		const started = this.takeStartedBusy();
-		if (this.waiter) { this.giveToWaiter(heardOf(utterance)); return; }
-		void this.read(heardOf(utterance), started);
+		const heard = heardOf(utterance);
+		this.taken(heard);
+		if (this.waiter) { this.giveToWaiter(heard); this.closeFor(heard, "delegation"); return; }
+		void this.handle(heard, started);
+	}
+
+	/** An utterance read, and when its handling ends, any held delegation still bound to it closed. */
+	private async handle(heard: Heard, started: { busy: boolean; tail: boolean }): Promise<void> {
+		try { await this.read(heard, started); } finally { this.ended(heard); }
+	}
+
+	/** An utterance was taken from the collector: held delegations on the one under way are bound to it. */
+	private taken(heard: Heard): void {
+		this.lastTaken = { utterance: heard, at: this.deps.now() };
+		if (this.deps.context().kind === "question") this.withQuestion.add(heard.id);
+		for (const held of this.held) {
+			if (held.to !== "now") continue;
+			held.to = heard.id;
+			this.emit({ t: "dlg", n: heard.id, d: held.d, step: "bound" });
+		}
+	}
+
+	/**
+	 * An utterance's handling ended. Its words carried on in a newer reading
+	 * (superseded and joined): the delegation follows that one. Otherwise any
+	 * delegation still bound to it is closed, with why it was dropped.
+	 */
+	private ended(heard: Heard): void {
+		if (this.disposed) return;
+		const carried = this.reading?.utterance.ids ?? [];
+		for (const id of heard.ids) if (!carried.includes(id)) this.done.add(id);
+		const why = heard.ids.map((id) => this.dropWhy.get(id)).find((w) => w !== undefined) ?? "done";
+		for (const held of [...this.held]) {
+			if (typeof held.to === "number" && heard.ids.includes(held.to) && !carried.includes(held.to)) this.endHeld(held, { kind: "closed", why });
+		}
+	}
+
+	/** Held delegations bound to this utterance closed: what it was is known, and it is not a question for the tutor. */
+	private closeFor(heard: Heard, why: DelegationCloseWhy): void {
+		for (const held of [...this.held]) {
+			if (typeof held.to === "number" && heard.ids.includes(held.to)) this.endHeld(held, { kind: "closed", why });
+		}
+	}
+
+	/** A held delegation bound to this utterance takes it to the Tutor (the first one; any other is closed). True when one did. */
+	private tutorFor(heard: Heard): boolean {
+		const bound = this.held.filter((held) => typeof held.to === "number" && heard.ids.includes(held.to));
+		if (bound.length === 0) return false;
+		this.use(heard);
+		for (const id of heard.ids) this.tutorWait.delete(id);
+		if (this.stop) this.stop.forDelegation = true; // the hold waits for the answer
+		this.endHeld(bound[0]!, { kind: "tutor", text: heard.text });
+		for (const other of bound.slice(1)) this.endHeld(other, { kind: "closed", why: "duplicate" });
+		return true;
+	}
+
+	private endHeld(held: HeldDelegation, end: HeldDelegationEnd): void {
+		const at = this.held.indexOf(held);
+		if (at < 0) return;
+		this.held.splice(at, 1);
+		this.cancel(held.timer);
+		this.cancel(held.wait);
+		const n = typeof held.to === "number" ? held.to : 0;
+		this.emit(end.kind === "tutor" ? { t: "dlg", n, d: held.d, step: "tutor" } : { t: "dlg", n, d: held.d, step: "closed", why: end.why });
+		try { held.onEnd(end); } catch { /* the page's handling never disturbs the ear */ }
+	}
+
+	/**
+	 * A delegation (the voice handed something over). With a question open
+	 * (one with options or one answered in words) it never takes the learner's
+	 * words: it is held, bound to one utterance (the one under way; else the
+	 * last, if it ended within DELEGATION_UTTERANCE_MS; else the next, if it
+	 * begins within DELEGATION_WAIT_MS), and ends once that utterance's
+	 * handling is known: `tutor` when it is read as a question for the tutor
+	 * (or words to the voice), `closed` for anything else, after
+	 * DELEGATION_HOLD_MAX_MS, or with no utterance. `onEnd` may be called at
+	 * once. A second delegation for the same utterance is closed. False, and
+	 * nothing done, with no question open: the caller claims the words as
+	 * before (claimForDelegation).
+	 */
+	holdDelegation(onEnd: (end: HeldDelegationEnd) => void): boolean {
+		if (this.disposed) return false;
+		const d = ++this.delegations;
+		const now = this.deps.now();
+		const last = this.lastTaken;
+		const recent = last && now - last.at <= DELEGATION_UTTERANCE_MS ? last.utterance : null;
+		// Held with a question open, and also for words said while one was open (an answer just sent closed it).
+		const open = this.deps.context().kind === "question"
+			|| (!this.collector.pending && recent !== null && recent.ids.some((id) => this.withQuestion.has(id)));
+		if (!open) { this.emit({ t: "dlg", n: 0, d, step: "claim" }); return false; }
+		const held: HeldDelegation = { d, to: "next", onEnd, timer: null, wait: null };
+		let to: "now" | "last" | "next" = "next";
+		if (this.collector.pending) { held.to = "now"; to = "now"; }
+		else if (recent) { held.to = recent.id; to = "last"; }
+		this.held.push(held);
+		held.timer = this.later(() => this.endHeld(held, { kind: "closed", why: "timeout" }), DELEGATION_HOLD_MAX_MS);
+		this.emit({ t: "dlg", n: typeof held.to === "number" ? held.to : 0, d, step: "held", to });
+		// One Tutor question per utterance: another delegation already waits for it.
+		if (this.held.some((other) => other !== held && other.to === held.to)) { this.endHeld(held, { kind: "closed", why: "duplicate" }); return true; }
+		if (to === "next") {
+			held.wait = this.later(() => { held.wait = null; if (held.to === "next") this.endHeld(held, { kind: "closed", why: "none" }); }, DELEGATION_WAIT_MS);
+			return true;
+		}
+		if (to === "last") {
+			const utterance = recent!;
+			// Read as a question for the tutor, in the page's own wait: this delegation asks it.
+			if (utterance.ids.some((id) => this.tutorWait.has(id)) && !this.isUsed(utterance)) { this.tutorFor(utterance); return true; }
+			// Already handled as something else.
+			if (this.isUsed(utterance) || utterance.ids.every((id) => this.done.has(id))) this.endHeld(held, { kind: "closed", why: "done" });
+		}
+		return true;
 	}
 
 	private giveToWaiter(utterance: Heard): void {
@@ -435,23 +610,26 @@ export class VoiceEar {
 	}
 
 	/**
-	 * A delegation (the voice handed a question over): the learner's words it
-	 * is about. The words under way, or the last utterance if it ended in the
-	 * last DELEGATION_UTTERANCE_MS and wasn't used; otherwise (the delegation
-	 * came before its words) the next utterance, waited for DELEGATION_WAIT_MS.
-	 * The words taken are no longer read as an answer or a message, and come
-	 * out of the question box again. Null: nothing to ask.
+	 * A delegation (the voice handed a question over) with no question open
+	 * (holdDelegation said no): the learner's words it is about. The words
+	 * under way, or the last utterance if it ended in the last
+	 * DELEGATION_UTTERANCE_MS and wasn't used; otherwise (the delegation came
+	 * before its words) the next utterance, waited for DELEGATION_WAIT_MS. The
+	 * words taken are no longer read as an answer or a message, and come out of
+	 * the question box again. Null: nothing to ask.
 	 */
 	claimForDelegation(): Promise<string | null> {
 		if (this.disposed) return Promise.resolve(null);
 		const now = this.collector.takeNow();
 		this.takeStartedBusy();
-		if (now) this.trace?.({ t: "heard", n: now.id, words: now.text.split(/\s+/u).filter(Boolean).length, chars: now.text.length, settle: "claim", mode: this.modeNow() });
+		if (now) this.emit({ t: "heard", n: now.id, words: now.text.split(/\s+/u).filter(Boolean).length, chars: now.text.length, settle: "claim", mode: this.modeNow() });
 		if (now) {
 			if (this.stop) this.stop.forDelegation = true;
 			this.cancel(this.timer);
 			this.timer = null;
 			const heard = heardOf(now);
+			this.taken(heard);
+			this.closeFor(heard, "delegation");
 			this.use(heard);
 			this.last = { utterance: heard, at: this.deps.now() };
 			return Promise.resolve(now.text);
@@ -469,8 +647,8 @@ export class VoiceEar {
 				if (this.waiter?.timer !== timer) return;
 				const words = this.collector.takeNow();
 				this.takeStartedBusy();
-				if (words) this.trace?.({ t: "heard", n: words.id, words: words.text.split(/\s+/u).filter(Boolean).length, chars: words.text.length, settle: "claim", mode: this.modeNow() });
-				if (words) { this.cancel(this.timer); this.timer = null; this.giveToWaiter(heardOf(words)); return; }
+				if (words) this.emit({ t: "heard", n: words.id, words: words.text.split(/\s+/u).filter(Boolean).length, chars: words.text.length, settle: "claim", mode: this.modeNow() });
+				if (words) { this.cancel(this.timer); this.timer = null; const heard = heardOf(words); this.taken(heard); this.giveToWaiter(heard); this.closeFor(heard, "delegation"); return; }
 				this.waiter = null;
 				resolve(null);
 			}, DELEGATION_WAIT_MS);
@@ -495,6 +673,10 @@ export class VoiceEar {
 		this.submitting.clear();
 		if (this.waiter) { const waiter = this.waiter; this.waiter = null; waiter.resolve(null); }
 		if (this.stop) { this.stop = null; this.deps.holdForStop?.(false); }
+		// Held delegations are dropped: the call is over, nothing is sent for them.
+		this.held = [];
+		this.tutorWait.clear();
+		this.withQuestion.clear();
 	}
 
 	/** One reading at a time: a newer one aborts the older (whose words it may take over). */
@@ -532,10 +714,10 @@ export class VoiceEar {
 				...(meta?.diag ? { diag: meta.diag } : {}),
 			});
 		}
-		if (controller.signal.aborted) { trace?.({ t: "dropped", n, why: this.disposed ? "disposed" : "superseded" }); return null; } // superseded, or the call ended
-		if (id !== this.latest || this.disposed) { trace?.({ t: "dropped", n, why: this.disposed ? "disposed" : "not-latest" }); return null; }
-		if (this.isUsed(utterance)) { trace?.({ t: "dropped", n, why: "delegation" }); return null; } // a delegation took these words
-		if (result === null) trace?.({ t: "dropped", n, why: "refused" }); // the page dropped it (the server said no)
+		if (controller.signal.aborted) { this.emit({ t: "dropped", n, why: this.disposed ? "disposed" : "superseded" }); return null; } // superseded, or the call ended
+		if (id !== this.latest || this.disposed) { this.emit({ t: "dropped", n, why: this.disposed ? "disposed" : "not-latest" }); return null; }
+		if (this.isUsed(utterance)) { this.emit({ t: "dropped", n, why: "delegation" }); return null; } // a delegation took these words
+		if (result === null) this.emit({ t: "dropped", n, why: "refused" }); // the page dropped it (the server said no)
 		return result;
 	}
 
@@ -546,7 +728,11 @@ export class VoiceEar {
 		if (!older) return utterance;
 		older.controller.abort();
 		this.reading = null;
-		if (!join || older.scope !== scope || this.isUsed(older.utterance)) return utterance;
+		if (!join || older.scope !== scope || this.isUsed(older.utterance)) {
+			// Its words go no further: a delegation that waited for them closes.
+			this.closeFor(older.utterance, "superseded");
+			return utterance;
+		}
 		const joined: Heard = { id: utterance.id, ids: [...older.utterance.ids, ...utterance.ids], text: `${older.utterance.text} ${utterance.text}` };
 		this.last = { utterance: joined, at: this.deps.now() };
 		return joined;
@@ -567,9 +753,9 @@ export class VoiceEar {
 		if (this.disposed || this.deps.noInterrupt?.() !== true) return this.readNow(heard);
 		const following = this.stop !== null;
 		const said = findStopPhrase(heard.text);
-		if (started.busy && !following && !said.found && !(started.tail && this.tailTakes(heard.text))) { this.trace?.({ t: "dropped", n: heard.id, why: "no-interrupt" }); return; } // talked over the voice: let go
+		if (started.busy && !following && !said.found && !(started.tail && this.tailTakes(heard.text))) { this.emit({ t: "dropped", n: heard.id, why: "no-interrupt" }); return; } // talked over the voice: let go
 		if (said.found && started.busy && !following) this.startStop();
-		if (said.found && !said.rest) { this.trace?.({ t: "dropped", n: heard.id, why: "stop-phrase" }); return; } // the phrase alone: the next utterance is the learner's
+		if (said.found && !said.rest) { this.emit({ t: "dropped", n: heard.id, why: "stop-phrase" }); return; } // the phrase alone: the next utterance is the learner's
 		const words: Heard = said.found ? { ...heard, text: said.rest } : heard;
 		const stopping = this.stop !== null;
 		await this.readNow(words);
@@ -589,7 +775,7 @@ export class VoiceEar {
 	private async readNow(heard: Heard): Promise<void> {
 		if (this.disposed) return;
 		this.last = { utterance: heard, at: this.deps.now() };
-		if (this.isUsed(heard)) { this.trace?.({ t: "dropped", n: heard.id, why: "delegation" }); return; }
+		if (this.isUsed(heard)) { this.emit({ t: "dropped", n: heard.id, why: "delegation" }); return; }
 		const context = this.deps.context();
 		// The voice's own words, heard back: in every mode, before anything else;
 		// but with a question open, never an answer the fixed rules take, an
@@ -597,19 +783,21 @@ export class VoiceEar {
 		// repeats what the voice just read).
 		const answerLike = context.kind === "question" && (recogniseAnswer(heard.text, context.question) !== null
 			|| isOptionWords(heard.text, context.question) || isLetterWithOptionWords(heard.text, context.question));
-		if (!answerLike && isVoiceEcho(heard.text, this.deps.recentVoice())) { this.trace?.({ t: "dropped", n: heard.id, why: "echo" }); return; }
-		if (context.kind === "none") { this.trace?.({ t: "dropped", n: heard.id, why: "not-listening" }); return; }
+		if (!answerLike && isVoiceEcho(heard.text, this.deps.recentVoice())) { this.emit({ t: "dropped", n: heard.id, why: "echo" }); return; }
+		if (context.kind === "none") { this.emit({ t: "dropped", n: heard.id, why: "not-listening" }); return; }
 		if (context.kind === "idle") {
 			const utterance = this.supersede(heard, "idle", true);
 			const result = await this.interpret(utterance, "idle", "idle");
 			if (!result) return;
 			if (result.kind === "question") return this.forTutor(utterance);
-			if (result.kind !== "message" || !result.text) { this.trace?.({ t: "did", n: utterance.id, did: "silent" }); return; }
+			if (result.kind === "to-voice" && this.tutorFor(utterance)) return;
+			this.closeFor(utterance, closeWhy(result));
+			if (result.kind !== "message" || !result.text) { this.emit({ t: "did", n: utterance.id, did: "silent" }); return; }
 			this.sendWhenQuiet(utterance, result.text, this.deps.now());
 			return;
 		}
 		const { toolCallId } = context;
-		if (this.sent.has(toolCallId) || this.submitting.has(toolCallId)) { this.trace?.({ t: "dropped", n: heard.id, why: "sending" }); return; }
+		if (this.sent.has(toolCallId) || this.submitting.has(toolCallId)) { this.emit({ t: "dropped", n: heard.id, why: "sending" }); return; }
 		if (this.awaiting && this.awaiting.toolCallId !== toolCallId) this.awaiting = null;
 		if (context.question.options.length === 0) return this.hearWords(context, heard);
 		return this.hearChoice(context, heard);
@@ -629,22 +817,24 @@ export class VoiceEar {
 		if (this.wantsConfidence(toolCallId, question)) {
 			const confidence = recogniseConfidence(text);
 			if (confidence !== null) {
-				this.trace?.({ t: "rule", n: heard.id, rule: "confidence", confidence });
-				this.supersede(heard, toolCallId, false); this.use(heard); return this.sendConfidence(toolCallId, confidence, heard.id);
+				this.emit({ t: "rule", n: heard.id, rule: "confidence", confidence });
+				this.supersede(heard, toolCallId, false); this.use(heard); this.closeFor(heard, "confidence"); return this.sendConfidence(toolCallId, confidence, heard.id);
 			}
 		}
 		const said = recogniseAnswer(text, question);
 		if (said) {
-			this.trace?.({ t: "rule", n: heard.id, rule: said.dontKnow ? "dont-know" : "answer", letters: lettersOf(question, said.options ?? []), ...(said.confidence != null ? { confidence: said.confidence } : {}) });
+			this.emit({ t: "rule", n: heard.id, rule: said.dontKnow ? "dont-know" : "answer", letters: lettersOf(question, said.options ?? []), ...(said.confidence != null ? { confidence: said.confidence } : {}) });
 			this.supersede(heard, toolCallId, false);
 			this.use(heard);
+			this.closeFor(heard, said.dontKnow ? "dont-know" : "answer");
 			return this.choose(context, { options: said.options, dontKnow: said.dontKnow, confidence: said.confidence }, heard.id);
 		}
 		const command = findSubmitCommand(text);
 		if (command) {
-			this.trace?.({ t: "rule", n: heard.id, rule: "submit" });
+			this.emit({ t: "rule", n: heard.id, rule: "submit" });
 			this.supersede(heard, toolCallId, false);
 			this.use(heard);
+			this.closeFor(heard, "submit");
 			if (command.rest) this.append(toolCallId, heard.id, command.rest);
 			return this.submitMarked(context, heard.id);
 		}
@@ -654,8 +844,10 @@ export class VoiceEar {
 		const confidenceMode = this.awaiting?.toolCallId === toolCallId;
 		const result = await this.interpret(utterance, confidenceMode ? "confidence" : "answer", toolCallId, toolCallId, question);
 		if (!result) return;
-		if (!this.stillOpen(toolCallId)) { this.trace?.({ t: "dropped", n: utterance.id, why: "closed" }); return; }
+		if (!this.stillOpen(toolCallId)) { this.emit({ t: "dropped", n: utterance.id, why: "closed" }); return; }
 		const awaiting = this.awaiting?.toolCallId === toolCallId ? this.awaiting : null;
+		// A delegation the voice made for these words is closed before anything is said, unless they are for the tutor.
+		if (result.kind !== "question" && result.kind !== "to-voice") this.closeFor(utterance, closeWhy(result));
 		switch (result.kind) {
 			case "answer": {
 				const chosen: Chosen = { options: result.options ?? [], dontKnow: result.dontKnow === true, confidence: result.confidence ?? null, ...(result.text ? { text: result.text } : {}) };
@@ -685,22 +877,24 @@ export class VoiceEar {
 				return this.forTutor(utterance);
 			case "to-voice":
 				this.takeOut(utterance);
-				this.trace?.({ t: "did", n: utterance.id, did: "silent" });
+				// The voice handed these words over: the Tutor is asked them.
+				if (this.tutorFor(utterance)) return;
+				this.emit({ t: "did", n: utterance.id, did: "silent" });
 				return;
 			case "unclear": {
 				if (result.failure || result.unread) {
 					// The model couldn't read the words: the safety nets, which never guess.
 					if (awaiting) {
 						const confidence = looseConfidence(utterance.text);
-						this.trace?.({ t: "net", n: utterance.id, net: "confidence", result: confidence });
+						this.emit({ t: "net", n: utterance.id, net: "confidence", result: confidence });
 						// The table takes only an utterance that is one of its phrases whole: a bare confidence, so it comes out of the box.
 						if (confidence !== null) { this.takeOut(utterance); this.use(utterance); return this.sendConfidence(toolCallId, confidence, utterance.id); }
 					}
 					const loose = looseChoice(utterance.text, question);
-					this.trace?.({ t: "net", n: utterance.id, net: "choice", result: loose === null ? null : lettersOf(question, [loose])[0]! });
+					this.emit({ t: "net", n: utterance.id, net: "choice", result: loose === null ? null : lettersOf(question, [loose])[0]! });
 					if (loose !== null) { this.use(utterance); return this.choose(context, { options: [loose], confidence: null }, utterance.id); }
 					if (awaiting) return this.confidenceUnclear(awaiting, utterance.id);
-					this.trace?.({ t: "did", n: utterance.id, did: "silent" });
+					this.emit({ t: "did", n: utterance.id, did: "silent" });
 					return; // the words stay in the box, in silence
 				}
 				if (awaiting) return this.confidenceUnclear(awaiting, utterance.id);
@@ -708,7 +902,7 @@ export class VoiceEar {
 				return;
 			}
 			default:
-				this.trace?.({ t: "did", n: utterance.id, did: "silent" });
+				this.emit({ t: "did", n: utterance.id, did: "silent" });
 				return; // thinking aloud (or anything else): the words stay in the box, in silence
 		}
 	}
@@ -718,9 +912,10 @@ export class VoiceEar {
 		const { toolCallId } = context;
 		const command = findSubmitCommand(heard.text);
 		if (command) {
-			this.trace?.({ t: "rule", n: heard.id, rule: "submit" });
+			this.emit({ t: "rule", n: heard.id, rule: "submit" });
 			this.supersede(heard, toolCallId, false);
 			this.use(heard);
+			this.closeFor(heard, "submit");
 			if (command.rest) this.append(toolCallId, heard.id, command.rest);
 			return this.submitMarked(context, heard.id);
 		}
@@ -728,19 +923,20 @@ export class VoiceEar {
 		const utterance = this.supersede(heard, toolCallId, true);
 		const result = await this.interpret(utterance, "answer", toolCallId, toolCallId);
 		if (!result) return;
-		if (!this.stillOpen(toolCallId)) { this.trace?.({ t: "dropped", n: utterance.id, why: "closed" }); return; }
+		if (!this.stillOpen(toolCallId)) { this.emit({ t: "dropped", n: utterance.id, why: "closed" }); return; }
 		if (result.kind === "question") { this.takeOut(utterance); return this.forTutor(utterance); }
-		if (result.kind === "to-voice") { this.takeOut(utterance); this.trace?.({ t: "did", n: utterance.id, did: "silent" }); return; }
+		if (result.kind === "to-voice") { this.takeOut(utterance); if (this.tutorFor(utterance)) return; this.emit({ t: "did", n: utterance.id, did: "silent" }); return; }
+		this.closeFor(utterance, closeWhy(result));
 		if (result.kind === "submit") { this.takeOut(utterance); this.use(utterance); return this.submitMarked(context, utterance.id); }
 		// Anything else, a failure included: the words stay in the box, in silence.
-		this.trace?.({ t: "did", n: utterance.id, did: "silent" });
+		this.emit({ t: "did", n: utterance.id, did: "silent" });
 	}
 
 	/** The learner's words appended to the open question's visible field. */
 	private append(toolCallId: string, id: number, words: string): void {
 		const mark = this.deps.dock()?.appendSpoken(words);
 		if (mark) this.box.set(id, { toolCallId, mark });
-		this.trace?.({ t: "box", n: id, op: mark ? "+" : "none" });
+		this.emit({ t: "box", n: id, op: mark ? "+" : "none" });
 	}
 
 	/** The utterance's words taken out of the box again, if still there unchanged (newest first). */
@@ -752,21 +948,25 @@ export class VoiceEar {
 			if (!entry) continue;
 			this.box.delete(id);
 			const removed = dock && context.kind === "question" && context.toolCallId === entry.toolCallId ? dock.removeSpoken(entry.mark) : false;
-			this.trace?.({ t: "box", n: id, op: removed ? "-" : "none" });
+			this.emit({ t: "box", n: id, op: removed ? "-" : "none" });
 		}
 	}
 
 	/**
-	 * A question for the tutor: the voice's own delegation may take the words
-	 * (claimForDelegation) for DELEGATION_WAIT_MS; if none does, the page asks
-	 * the Tutor itself. Used once either way.
+	 * A question for the tutor: a delegation held for these words takes them
+	 * now; otherwise the voice's own delegation may take them (holdDelegation,
+	 * or claimForDelegation with no question open) for DELEGATION_WAIT_MS; if
+	 * none does, the page asks the Tutor itself. Used once either way.
 	 */
 	private forTutor(utterance: Heard): void {
 		if (this.stop) this.stop.forDelegation = true; // the hold waits for the answer
+		if (this.tutorFor(utterance)) return;
+		for (const id of utterance.ids) this.tutorWait.add(id);
 		this.later(() => {
-			if (this.isUsed(utterance)) { this.trace?.({ t: "dropped", n: utterance.id, why: "delegation" }); return; } // a delegation took it
+			for (const id of utterance.ids) this.tutorWait.delete(id);
+			if (this.isUsed(utterance)) { this.emit({ t: "dropped", n: utterance.id, why: "delegation" }); return; } // a delegation took it
 			this.use(utterance);
-			this.trace?.({ t: "did", n: utterance.id, did: "tutor" });
+			this.emit({ t: "did", n: utterance.id, did: "tutor" });
 			this.deps.askTutor?.(utterance.text);
 		}, DELEGATION_WAIT_MS);
 	}
@@ -777,12 +977,12 @@ export class VoiceEar {
 		if (this.deps.context().kind !== "idle") return;
 		// A learner who stopped the voice ("hold on, …") is not made to wait for it.
 		if (this.deps.voiceBusy() && !this.stop) {
-			if (this.deps.now() - since >= VOICE_MESSAGE_HOLD_MAX_MS) { this.trace?.({ t: "dropped", n: utterance.id, why: "held-too-long" }); return; }
+			if (this.deps.now() - since >= VOICE_MESSAGE_HOLD_MAX_MS) { this.emit({ t: "dropped", n: utterance.id, why: "held-too-long" }); return; }
 			this.later(() => this.sendWhenQuiet(utterance, text, since), QUIET_CHECK_MS);
 			return;
 		}
 		this.use(utterance);
-		this.trace?.({ t: "did", n: utterance.id, did: "message" });
+		this.emit({ t: "did", n: utterance.id, did: "message" });
 		this.deps.sendMessage(text);
 		this.deps.expectTeacher();
 	}
@@ -812,14 +1012,14 @@ export class VoiceEar {
 		const attempt = (d: QuestionVoiceDraft) => {
 			const box = this.deps.dock();
 			if (!box) { this.submitting.delete(toolCallId); return; }
-			this.trace?.({ t: "send", n, step: tries++ === 0 ? "try" : "again" });
+			this.emit({ t: "send", n, step: tries++ === 0 ? "try" : "again" });
 			void box.apply(d, true).then(settled, () => settled(false));
 		};
 		const retry = () => {
 			if (left()) { this.submitting.delete(toolCallId); return; } // answered by tap, or replaced
 			if (this.deps.now() - started >= VOICE_SUBMIT_RETRY_MS) {
 				this.submitting.delete(toolCallId);
-				this.trace?.({ t: "send", n, step: "gave-up" });
+				this.emit({ t: "send", n, step: "gave-up" });
 				this.say(CONFIDENCE_ON_SCREEN_NOTE, "CONFIDENCE_ON_SCREEN_NOTE", n); // left marked
 				return;
 			}
@@ -827,13 +1027,13 @@ export class VoiceEar {
 		};
 		const settled = (ok: boolean) => {
 			if (this.disposed) { this.submitting.delete(toolCallId); return; }
-			if (!ok) { this.trace?.({ t: "send", n, step: "refused" }); this.later(retry, VOICE_SUBMIT_RETRY_EVERY_MS); return; }
-			this.trace?.({ t: "send", n, step: "sent" });
-			if (left()) { this.trace?.({ t: "send", n, step: "left" }); done(); return; }
+			if (!ok) { this.emit({ t: "send", n, step: "refused" }); this.later(retry, VOICE_SUBMIT_RETRY_EVERY_MS); return; }
+			this.emit({ t: "send", n, step: "sent" });
+			if (left()) { this.emit({ t: "send", n, step: "left" }); done(); return; }
 			// The box said it sent: watch that the question really leaves.
 			const sentAt = this.deps.now();
 			const watch = () => {
-				if (left()) { this.trace?.({ t: "send", n, step: "left" }); done(); return; }
+				if (left()) { this.emit({ t: "send", n, step: "left" }); done(); return; }
 				if (this.deps.now() - sentAt < VOICE_SUBMIT_CONFIRM_MS) { this.later(watch, VOICE_SUBMIT_RETRY_EVERY_MS); return; }
 				retry();
 			};
@@ -847,9 +1047,9 @@ export class VoiceEar {
 		const { toolCallId, question } = context;
 		const dock = this.deps.dock();
 		if (!dock || this.sent.has(toolCallId)) return;
-		if (this.awaiting?.toolCallId === toolCallId || dock.hasAnswer()) { this.trace?.({ t: "did", n, did: "sent", detail: "marked" }); return this.submit(toolCallId, {}, n); }
+		if (this.awaiting?.toolCallId === toolCallId || dock.hasAnswer()) { this.emit({ t: "did", n, did: "sent", detail: "marked" }); return this.submit(toolCallId, {}, n); }
 		if (question.options.length > 0) this.say(ASK_BACK_NOTE, "ASK_BACK_NOTE", n);
-		else this.trace?.({ t: "did", n, did: "silent" });
+		else this.emit({ t: "did", n, did: "silent" });
 	}
 
 	/** A choice: marked, and sent when nothing more is needed. */
@@ -859,20 +1059,20 @@ export class VoiceEar {
 		if (!dock || this.sent.has(toolCallId)) return;
 		const options = chosen.options ?? [];
 		const letters = lettersOf(question, options).join("");
-		if (chosen.dontKnow) { this.trace?.({ t: "did", n, did: "sent", detail: "dont-know" }); return this.submit(toolCallId, { dontKnow: true }, n); }
+		if (chosen.dontKnow) { this.emit({ t: "did", n, did: "sent", detail: "dont-know" }); return this.submit(toolCallId, { dontKnow: true }, n); }
 		if (question.kind === "quiz" && options.length > 0) {
-			if (chosen.confidence != null) { this.trace?.({ t: "did", n, did: "sent", detail: `${letters} ${chosen.confidence}` }); return this.submit(toolCallId, { options, confidence: chosen.confidence }, n); }
+			if (chosen.confidence != null) { this.emit({ t: "did", n, did: "sent", detail: `${letters} ${chosen.confidence}` }); return this.submit(toolCallId, { options, confidence: chosen.confidence }, n); }
 			void dock.apply({ options }, false);
 			// A new choice while a confidence is awaited changes the marked option; it is still awaited.
-			if (this.awaiting?.toolCallId === toolCallId) { this.trace?.({ t: "did", n, did: "marked", detail: letters }); return; }
+			if (this.awaiting?.toolCallId === toolCallId) { this.emit({ t: "did", n, did: "marked", detail: letters }); return; }
 			// Decision 11b: marked, and the voice asks how sure before it is sent.
 			this.awaiting = { toolCallId, tries: 0, bar: dock.confidence() };
-			this.trace?.({ t: "did", n, did: "marked", detail: letters, note: "ASK_CONFIDENCE_NOTE" });
+			this.emit({ t: "did", n, did: "marked", detail: letters, note: "ASK_CONFIDENCE_NOTE" });
 			this.deps.say(ASK_CONFIDENCE_NOTE);
 			return;
 		}
-		if (options.length > 0) { this.trace?.({ t: "did", n, did: "sent", detail: letters }); return this.submit(toolCallId, { options }, n); }
-		if (chosen.text) { this.trace?.({ t: "did", n, did: "sent", detail: "words" }); return this.submit(toolCallId, { other: chosen.text }, n); }
+		if (options.length > 0) { this.emit({ t: "did", n, did: "sent", detail: letters }); return this.submit(toolCallId, { options }, n); }
+		if (chosen.text) { this.emit({ t: "did", n, did: "sent", detail: "words" }); return this.submit(toolCallId, { other: chosen.text }, n); }
 		this.say(ASK_BACK_NOTE, "ASK_BACK_NOTE", n);
 	}
 
@@ -882,7 +1082,7 @@ export class VoiceEar {
 		if (!dock) return;
 		const awaiting = this.awaiting?.toolCallId === toolCallId ? this.awaiting : null;
 		const tapped = awaiting !== null && dock.confidence() !== awaiting.bar;
-		this.trace?.({ t: "did", n, did: "bar", detail: tapped ? "tapped" : String(confidence) });
+		this.emit({ t: "did", n, did: "bar", detail: tapped ? "tapped" : String(confidence) });
 		this.submit(toolCallId, tapped ? {} : { confidence }, n);
 	}
 
@@ -891,6 +1091,6 @@ export class VoiceEar {
 		const tries = awaiting.tries++;
 		if (tries === 0) this.say(ASK_CONFIDENCE_AGAIN_NOTE, "ASK_CONFIDENCE_AGAIN_NOTE", n);
 		else if (tries === 1) this.say(CONFIDENCE_ON_SCREEN_NOTE, "CONFIDENCE_ON_SCREEN_NOTE", n);
-		else this.trace?.({ t: "did", n, did: "silent" });
+		else this.emit({ t: "did", n, did: "silent" });
 	}
 }

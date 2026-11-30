@@ -721,6 +721,42 @@ describe("Phase 2: answering and asking by voice, through the real question box"
 		assert.equal(chatPosts(server).length, 0);
 	});
 
+	it("a delegation mid-answer, a question open: the words aren't taken; read as \"I don't know\", sent; the delegation closed silently, bound to its id", async () => {
+		interpretReplies = [{ kind: "answer", options: [], dontKnow: true, text: null, confidence: null, thinking: null }];
+		const { server, say, channel, commentaries } = await openVoice(true);
+		const before = commentaries().length;
+		await say("I really have no idea", 300);
+		await act(async () => { channel.deliver({ type: "session.delegation.created", delegation: { id: "del_7" } }); });
+		await say(" about this one", core.VOICE_LONG_SETTLE_MS + 400);
+		const interpret = server.posts.filter((p) => p.url.endsWith("/voice/interpret"));
+		assert.equal(interpret.length, 1);
+		assert.equal((interpret[0]!.body as { text: string }).text, "I really have no idea about this one", "the whole utterance, not cut");
+		assert.equal((chatPosts(server)[0]!.answer as Answer).dontKnow, true);
+		await settle(4300);
+		assert.ok(!server.posts.some((p) => p.url === "/api/chats/c1/side-chats"), "no side question");
+		const bound = channel.sent.filter((e) => e.delegation_id === "del_7");
+		assert.deepEqual(bound, [{ type: "session.thinking.append", content: core.DELEGATION_NOT_A_QUESTION_NOTE, delegation_id: "del_7" }], "closed with the silent note, nothing said for it");
+		assert.equal(commentaries().length, before, "the voice is told nothing to say");
+	});
+
+	it("a delegation held, a question open, the words read as a question for the tutor: one side question, answered bound to the delegation, the words out of the box", async () => {
+		interpretReplies = [{ kind: "question" }];
+		sideReply = "Resistance is how much a material opposes current.";
+		const { server, say, channel, view } = await openVoice(true);
+		await say("what does resistance", 300);
+		await act(async () => { channel.deliver({ type: "session.delegation.created", delegation: { id: "del_8" } }); });
+		await say(" even mean", core.VOICE_LONG_SETTLE_MS + 400);
+		const side = server.posts.filter((p) => p.url === "/api/chats/c1/side-chats");
+		assert.equal(side.length, 1);
+		assert.equal((side[0]!.body as { text: string }).text, "what does resistance even mean");
+		const bound = channel.sent.filter((e) => e.delegation_id === "del_8");
+		assert.deepEqual(bound.map((e) => [e.type, e.content]), [["session.commentary.append", core.delegationAnswer("Resistance is how much a material opposes current.")]]);
+		assert.equal(fieldText(view, "thinking-field") ?? "", "", "out of Your thinking");
+		await settle(4300);
+		assert.equal(server.posts.filter((p) => p.url === "/api/chats/c1/side-chats").length, 1, "the page doesn't ask it again");
+		assert.equal(chatPosts(server).length, 0);
+	});
+
 	it("'I don't know' is sent at once", async () => {
 		const { server, say } = await openVoice(true);
 		await say("I don't know", core.VOICE_ANSWER_SETTLE_MS + 300);

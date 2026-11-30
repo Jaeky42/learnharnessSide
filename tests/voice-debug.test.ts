@@ -57,6 +57,15 @@ describe("formatVoiceTrace: one compact line for each kind of event", () => {
 		[{ t: "send", n: 5, step: "try" }, "#5 send try"],
 		[{ t: "send", n: 5, step: "refused" }, "#5 send refused"],
 		[{ t: "send", n: 5, step: "gave-up" }, "#5 send gave-up"],
+		// A delegation's life: its own number first, then the utterance it is bound to.
+		[{ t: "dlg", n: 0, d: 2, step: "claim" }, "dlg #2 claim"],
+		[{ t: "dlg", n: 8, d: 3, step: "held", to: "last" }, "dlg #3 held ->#8"],
+		[{ t: "dlg", n: 0, d: 3, step: "held", to: "now" }, "dlg #3 held ->now"],
+		[{ t: "dlg", n: 0, d: 3, step: "held", to: "next" }, "dlg #3 held ->next"],
+		[{ t: "dlg", n: 8, d: 3, step: "bound" }, "dlg #3 ->#8"],
+		[{ t: "dlg", n: 8, d: 3, step: "tutor" }, "dlg #3 tutor"],
+		[{ t: "dlg", n: 8, d: 3, step: "closed", why: "answer" }, "dlg #3 closed (answer)"],
+		[{ t: "dlg", n: 0, d: 4, step: "closed", why: "none" }, "dlg #4 closed (none)"],
 	];
 	for (const [event, line] of cases) it(`${event.t}: ${line}`, () => assert.equal(formatVoiceTrace(event), line));
 
