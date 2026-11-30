@@ -63,7 +63,7 @@ export interface VoiceQuestion {
 
 /** Ask the open question. */
 export function askQuestion(question: VoiceQuestion): string {
-	const parts = ["Ask the learner this question, then wait. Don't hint at the answer. The learner answers aloud or on the screen. They may think aloud first: while they do, stay silent. Don't reply, comment, repeat the question or prompt them. Speak only when you are handed something to say, or when they ask you something directly. Don't react to their answer; you will be told the result."];
+	const parts = ["Ask the learner this question, then wait. Don't hint at the answer. The learner answers aloud or on the screen. They may think aloud first: while they do, stay silent. Don't reply, comment, repeat the question or prompt them. Speak only when you are handed something to say, or when they ask you something directly. Anything they say about this question, in any wording, including that they don't know or aren't sure, is their answer or their thinking: never hand it over, and never tell them what you can or can't do with it. Don't react to their answer; you will be told the result."];
 	parts.push(`Question: ${question.prompt}`);
 	if (question.details) parts.push(question.details);
 	if (question.options.length > 0) {
@@ -168,6 +168,14 @@ export function delegationAnswer(text: string): string {
 
 /** Approved by the owner with Phase 2. The side question failed or was refused. */
 export const DELEGATION_FAILED_NOTE = "That couldn't be looked up just now. Tell the learner so in a sentence.";
+
+/**
+ * Approved by the owner. Silent (session.thinking.append, bound to the
+ * delegation's id): closes a hand-over the voice made with a question open
+ * when the learner's words turned out to be their answer or their thinking,
+ * not a question for the tutor.
+ */
+export const DELEGATION_NOT_A_QUESTION_NOTE = "That was not a question to look up. It was the learner's answer, or their thinking about the open question, and the app has taken it. Say nothing about it and wait.";
 
 /**
  * Approved by the owner with Phase 3 (decision 21: "Approve, build it"); change

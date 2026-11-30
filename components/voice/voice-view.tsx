@@ -312,7 +312,7 @@ export function VoiceView(props: VoiceViewProps) {
 		askTutor: (text) => askTutorRef.current?.(text),
 		trace: traceLog.push, // FORK (voice debug): temporary
 	}));
-	// Phase 2: a delegation is put to the side-question route, one at a time, in order.
+	// Phase 2: a delegation's question is put to the side-question route, one at a time, in order.
 	// The chain stops when the view closes or the call ends: no side question
 	// (and no move of the session to this device) after that.
 	const delegations = useRef<Promise<void>>(Promise.resolve());
@@ -330,6 +330,23 @@ export function VoiceView(props: VoiceViewProps) {
 		};
 		call.onDelegation = (id) => {
 			const mine = epoch.current;
+			// With a question open the delegation takes no words: the ear holds it until
+			// the interpreter's reading says what they were. A question for the tutor (or
+			// words to the voice) is asked of the Tutor, bound to the delegation; anything
+			// else closes it with silent context, bound to it.
+			const held = ear.holdDelegation((end) => {
+				if (over(mine)) return;
+				if (end.kind === "closed") { call.closeDelegation(id); return; }
+				delegations.current = delegations.current.then(async () => {
+					if (over(mine)) return;
+					const parts = await askAbout(end.text);
+					if (over(mine)) return;
+					call.answerDelegation(id, parts);
+					ear.noteDelegationAnswered();
+				}).catch(() => undefined);
+			});
+			if (held) return;
+			// No question open: the words under way (or the last, or the next) are its question.
 			const words = ear.claimForDelegation();
 			delegations.current = delegations.current.then(async () => {
 				const text = await words;
