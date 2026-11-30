@@ -325,3 +325,13 @@ Status: **Phases 1–4 done (server mode, sign-in on the server, phone layouts, 
 - **Never tried:** the real OpenAI service: whether the server's key may use `gpt-6-luna`, how fast it answers, whether it keeps to the JSON shape. A refusal (a 404) falls to the teaching model at once and logs one line.
 - **The way back:** the server image tagged for `cb247f2`; `git revert` of the range.
 - **The owner's word:** decisions 28 to 28c; GPT-6 Luna chosen after asking "is there no cheap gpt 6 model that could do it?"; the model's role confirmed ("this small model isnt doing the teaching correct? only interpreting"); the push approved in advance for a build that passes verification ("Approve, push when verified").
+
+### Voice in a lesson: the hidden readout (the server's branch only, no release)
+
+- **What went:** a temporary diagnostic. Three taps on the voice view's status line show, for each thing the learner says, what happened to it: heard, a fixed rule or not, the words into the box, the interpreter's answer (HTTP status, code, the reading's kind, milliseconds, and which model did what on the server), what the page then did. No words of the learner's, the teacher's or the question's. The interpreter's answers carry the server's steps as `diag`. Everything is marked `FORK (voice debug)`.
+- **Why:** after the fast listener went, the owner reported "now speaking to the model isn't selecting answers": the captions showed the words and they reached "Your thinking", but nothing was selected and the voice said nothing. A read of the code left three causes that end in that silence (both models failing, each reading cancelled by the next fragment, the fast model answering "thinking" for an answer); the route answered correctly in a production build with a stand-in for OpenAI (every step, 14 to 32 ms, no `gone`), so the cause is in what the real services answer. The server's log lines were asked for three times and not seen.
+- **Where:** `claude/pensive-goldberg-7dty2m` only, a fast-forward from `f5db7c3`. `side-tutor` was not pushed; no release.
+- **Commits:** `b7af90f` (the readout and `diag`), with docs commits.
+- **Checked before it went:** the builder's tests; an independent browser verification at 390 x 844 ("The hidden readout (temporary)" in `voice.md`). Its one finding is left as it is: with the readout on and a long "Your thinking" text, Submit answer has to be scrolled to.
+- **The way back:** the server image tagged for `f5db7c3`; `git revert b7af90f`.
+- **The owner's word:** "push", after seeing a screenshot of the readout and being told it is hidden unless tapped three times and is removed once voice works.
