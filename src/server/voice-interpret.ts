@@ -209,6 +209,7 @@ export function interpretModelLabel(chatId: string): string {
 }
 
 export type InterpretOutcome =
+	| { kind: "ok" } // FORK (voice debug): temporary; only for `diag`, never logged
 	| { kind: "model failed"; detail: string }
 	| { kind: "timeout"; seconds: number }
 	| { kind: "no model" }
@@ -226,12 +227,26 @@ export type InterpretOutcome =
  * listener failed and the session's model is asked next, names that model.
  */
 export function interpretLogLine(model: string, mode: InterpretMode, outcome: InterpretOutcome, asking?: string): string {
-	const what = outcome.kind === "model failed" ? (outcome.detail ? `model failed: ${outcome.detail}` : "model failed")
+	return `[LearnHarness] Voice interpret: ${model}; mode ${mode}; ${interpretWhat(outcome)}${asking === undefined ? "" : `; asking ${asking}`}`;
+}
+
+/** What an outcome says, as the log line words it: the one classifier, also for `diag`. Never the learner's words or a provider's text. */
+export function interpretWhat(outcome: InterpretOutcome): string {
+	return outcome.kind === "model failed" ? (outcome.detail ? `model failed: ${outcome.detail}` : "model failed")
 		: outcome.kind === "timeout" ? `timeout after ${outcome.seconds} s`
 		: outcome.kind === "reply not understood" ? `reply not understood (length ${outcome.length}, ${outcome.brace ? "has" : "no"} "{")`
 		: outcome.kind;
-	return `[LearnHarness] Voice interpret: ${model}; mode ${mode}; ${what}${asking === undefined ? "" : `; asking ${asking}`}`;
 }
+
+/**
+ * FORK (voice debug): temporary, to be removed once voice works on the
+ * owner's server. One model call of a request, for the page's hidden
+ * readout: whose, what it came to (the log line's own words) and how long it
+ * took. At most 3 to an answer (the fast listener, the session's model, its
+ * retry).
+ */
+export interface InterpretDiagStep { by: string; what: string; ms: number }
+export const INTERPRET_DIAG_MAX = 3;
 
 /** The fast listener: its name for the log and the meter (provider:id), and its one call. */
 export interface InterpretListener { label: string; model: InterpretModel }
@@ -407,9 +422,17 @@ export async function voiceLessonInterpretResponse(request: Request, chatId: str
 	// Whose call is under way: a timeout of the one limit is logged under its name.
 	let current: string | null = null;
 	const log = (outcome: InterpretOutcome) => writeLine(interpretLogLine(current ?? sessionLabel(), mode as InterpretMode, outcome));
+	// FORK (voice debug): temporary. What each model call came to, for `diag` on every answer past the checks above.
+	const diag: InterpretDiagStep[] = [];
+	let callStart: number | null = null;
+	const note = (by: string, outcome: InterpretOutcome, startedAt: number | null) => {
+		if (diag.length < INTERPRET_DIAG_MAX) diag.push({ by, what: interpretWhat(outcome), ms: Math.max(0, Date.now() - (startedAt ?? Date.now())) });
+	};
+	const answer = (payload: Record<string, unknown>, status?: number) => json(diag.length ? { ...payload, diag: diag.map((d) => ({ ...d })) } : payload, status);
 	try {
 		if (listener) {
 			current = listener.label;
+			callStart = Date.now();
 			const fastMs = deps.listenerTimeoutMs ?? VOICE_LISTENER_TIMEOUT_MS;
 			const fast = new AbortController();
 			const stopFast = () => fast.abort();
@@ -429,9 +452,11 @@ export async function voiceLessonInterpretResponse(request: Request, chatId: str
 						// The fast listener's reading that fits is the answer, unclear included.
 						if (interpretation.kind === "unclear") {
 							log({ kind: "unclear" });
-							return json({ interpretation, outcome: "unclear" });
+							note(listener.label, { kind: "unclear" }, callStart);
+							return answer({ interpretation, outcome: "unclear" });
 						}
-						return json({ interpretation });
+						note(listener.label, { kind: "ok" }, callStart);
+						return answer({ interpretation });
 					}
 					failed = { kind: "reply not understood", length: raw.length, brace: raw.includes("{") };
 				}
@@ -446,8 +471,10 @@ export async function voiceLessonInterpretResponse(request: Request, chatId: str
 			}
 			current = null;
 			writeLine(interpretLogLine(listener.label, mode as InterpretMode, failed, sessionLabel()));
+			note(listener.label, failed, callStart);
 		}
 		const model = deps.model ?? productionModel;
+		callStart = Date.now();
 		let raw = await model({ chatId, system, user, signal: controller.signal });
 		if (controller.signal.aborted) throw new Error("aborted");
 		// A reply with no text at all (a reasoning model that answered only in its
@@ -456,36 +483,48 @@ export async function voiceLessonInterpretResponse(request: Request, chatId: str
 		// the page going away and the timeout stop it as they stop the first call.
 		if (!raw.trim() && deadline - Date.now() >= VOICE_INTERPRET_RETRY_MIN_MS) {
 			log({ kind: "empty reply, asked again" });
+			note(sessionLabel(), { kind: "empty reply, asked again" }, callStart);
+			callStart = Date.now();
 			raw = await model({ chatId, system, user, retryNote: INTERPRET_RETRY_NOTE, signal: controller.signal });
 			if (controller.signal.aborted) throw new Error("aborted");
 		}
 		// Still no text: the model failing, not the learner.
 		if (!raw.trim()) {
 			log({ kind: "model failed", detail: "the reply had no text" });
-			return json({ code: "empty_reply", error: "The words couldn't be worked out." }, 502);
+			note(sessionLabel(), { kind: "model failed", detail: "the reply had no text" }, callStart);
+			return answer({ code: "empty_reply", error: "The words couldn't be worked out." }, 502);
 		}
 		const { interpretation, understood } = readInterpretation(raw, mode as InterpretMode, question);
 		if (!understood) {
-			log({ kind: "reply not understood", length: raw.length, brace: raw.includes("{") });
-			return json({ interpretation, outcome: "not_understood" });
+			const outcome: InterpretOutcome = { kind: "reply not understood", length: raw.length, brace: raw.includes("{") };
+			log(outcome);
+			note(sessionLabel(), outcome, callStart);
+			return answer({ interpretation, outcome: "not_understood" });
 		}
 		if (interpretation.kind === "unclear") {
 			log({ kind: "unclear" });
-			return json({ interpretation, outcome: "unclear" });
+			note(sessionLabel(), { kind: "unclear" }, callStart);
+			return answer({ interpretation, outcome: "unclear" });
 		}
-		return json({ interpretation });
+		note(sessionLabel(), { kind: "ok" }, callStart);
+		return answer({ interpretation });
 	} catch (err) {
 		if (calls.get(chatId) !== entry) return json({ code: "superseded", error: "A newer utterance came." }, 409);
 		if (gone) return json({ code: "gone", error: "The page went away." }, 409);
+		// FORK (voice debug): the call that was under way, under the name the log line uses.
+		const failedBy = current ?? sessionLabel();
 		if (controller.signal.aborted) {
-			log({ kind: "timeout", seconds: Math.round(timeoutMs / 100) / 10 });
-			return json({ code: "timeout", error: "The words couldn't be worked out." }, 504);
+			const outcome: InterpretOutcome = { kind: "timeout", seconds: Math.round(timeoutMs / 100) / 10 };
+			log(outcome);
+			note(failedBy, outcome, callStart);
+			return answer({ code: "timeout", error: "The words couldn't be worked out." }, 504);
 		}
 		const failure = err instanceof InterpretFailure ? err : new InterpretFailure("model_failed", err);
-		if (failure.kind === "no_model") { log({ kind: "no model" }); return json({ code: "no_model", error: "No model is set up for this session." }, 503); }
-		if (failure.kind === "no_key") { log({ kind: "no key" }); return json({ code: "no_key", error: "The session's model has no key or sign-in." }, 503); }
+		if (failure.kind === "no_model") { log({ kind: "no model" }); note(failedBy, { kind: "no model" }, callStart); return answer({ code: "no_model", error: "No model is set up for this session." }, 503); }
+		if (failure.kind === "no_key") { log({ kind: "no key" }); note(failedBy, { kind: "no key" }, callStart); return answer({ code: "no_key", error: "The session's model has no key or sign-in." }, 503); }
 		log({ kind: "model failed", detail: failure.classification });
-		return json({ code: "model_failed", error: "The words couldn't be worked out." }, 502);
+		note(failedBy, { kind: "model failed", detail: failure.classification }, callStart);
+		return answer({ code: "model_failed", error: "The words couldn't be worked out." }, 502);
 	} finally {
 		clearTimeout(timer);
 		request.signal.removeEventListener("abort", leave);

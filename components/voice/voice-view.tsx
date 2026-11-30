@@ -48,6 +48,9 @@ import { useSessionHeld } from "@/components/cloud/cloud-state";
 import { useInteractionLayer } from "@/components/interaction-layers";
 import { VoiceBoard } from "./voice-board";
 import { READING_FAILURES, VoiceEar, type EarContext, type EarReading, type InterpretRequest, type ReadingFailure } from "./voice-ear";
+// FORK (voice debug): temporary, to be removed once voice works on the owner's server.
+import { formatVoiceDebugHeader, noteDebugTap, readDiag, VoiceTraceLog } from "./voice-debug";
+import { VoiceDebugReadout } from "./voice-debug-readout";
 import { askSideQuestion, sideAnswerProse, type SideQuestion } from "./voice-side";
 import type { QuestionVoiceHandle } from "@/components/question-dock";
 import { LessonCall, type LessonCallDeps, type LessonCallState } from "./lesson-call";
@@ -115,6 +118,11 @@ function browserInterpret(chatId: string, onOutcome: (code: string) => void) {
 		const controller = new AbortController();
 		let timedOut = false;
 		const stop = () => controller.abort();
+		// FORK (voice debug): temporary. How the request ended, for the hidden readout; changes nothing below.
+		const startedAt = Date.now();
+		const report = (meta: { status?: number; code?: string; how?: "aborted" | "network" | "page timeout"; diag?: ReturnType<typeof readDiag> }) => {
+			try { request.report?.({ ms: Date.now() - startedAt, ...(meta.status !== undefined ? { status: meta.status } : {}), ...(meta.code !== undefined ? { code: meta.code } : {}), ...(meta.how ? { how: meta.how } : {}), ...(meta.diag ? { diag: meta.diag } : {}) }); } catch { /* a diagnostic never disturbs the request */ }
+		};
 		request.signal.addEventListener("abort", stop, { once: true });
 		const timer = window.setTimeout(() => { timedOut = true; controller.abort(); }, VOICE_INTERPRET_CLIENT_TIMEOUT_MS);
 		const failed = (code: string): EarReading => {
@@ -127,7 +135,8 @@ function browserInterpret(chatId: string, onOutcome: (code: string) => void) {
 				headers: { "content-type": "application/json", "x-learnharness-voice": "1" },
 				body: JSON.stringify({ text, mode, ...(request.toolCallId ? { toolCallId: request.toolCallId } : {}) }),
 			});
-			const body = (await response.json().catch(() => ({}))) as { code?: unknown; outcome?: unknown; interpretation?: { kind?: unknown } };
+			const body = (await response.json().catch(() => ({}))) as { code?: unknown; outcome?: unknown; interpretation?: { kind?: unknown }; diag?: unknown };
+			report({ status: response.status, ...(typeof body.code === "string" ? { code: body.code } : {}), diag: readDiag(body.diag) });
 			const code = typeof body.code === "string" ? body.code : `http_${response.status}`;
 			// The server has no call for this lesson: a failure of the service, counted like the others.
 			if (response.status === 409 && code === "no_call") return failed(code);
@@ -139,8 +148,9 @@ function browserInterpret(chatId: string, onOutcome: (code: string) => void) {
 			if (kind === "answer" || kind === "question" || kind === "message" || kind === "to-voice" || kind === "thinking" || kind === "submit") return body.interpretation as VoiceInterpretation;
 			return body.outcome === "not_understood" ? { kind: "unclear", unread: true } : UNCLEAR;
 		} catch {
-			if (timedOut) return failed("timeout");
-			if (request.signal.aborted) return null;
+			if (timedOut) { report({ how: "page timeout" }); return failed("timeout"); }
+			if (request.signal.aborted) { report({ how: "aborted" }); return null; }
+			report({ how: "network" });
 			return failed("network");
 		} finally {
 			window.clearTimeout(timer);
@@ -267,6 +277,10 @@ export function VoiceView(props: VoiceViewProps) {
 	const [lastInterpret, setLastInterpret] = useState<string | null>(null);
 	const live = useRef(props);
 	live.current = props;
+	// FORK (voice debug): temporary. The last events of the ear, in memory only, kept from the moment the view opens; the readout shows them once switched on.
+	const [traceLog] = useState(() => new VoiceTraceLog());
+	const [debugOn, setDebugOn] = useState(false);
+	const debugTaps = useRef<number[]>([]);
 	/** A question for the tutor no delegation took: asked by the page itself (set while the call's listeners are). */
 	const askTutorRef = useRef<((text: string) => void) | null>(null);
 	const [ear] = useState(() => new VoiceEar({
@@ -296,6 +310,7 @@ export function VoiceView(props: VoiceViewProps) {
 		noInterrupt: () => noInterruptRef.current,
 		holdForStop: (held) => call.setStopHeld(held),
 		askTutor: (text) => askTutorRef.current?.(text),
+		trace: traceLog.push, // FORK (voice debug): temporary
 	}));
 	// Phase 2: a delegation is put to the side-question route, one at a time, in order.
 	// The chain stops when the view closes or the call ends: no side question
@@ -473,7 +488,18 @@ export function VoiceView(props: VoiceViewProps) {
 			}}
 		>
 			<div className="flex items-center gap-2 px-4 pb-1.5">
-				<p role="status" data-testid="voice-status" className={`min-w-0 flex-1 font-ui ${failed || state.phase === "ended" ? "text-sm text-error [overflow-wrap:anywhere]" : "truncate text-xs uppercase tracking-wide text-muted-foreground"}`}>
+				{/* FORK (voice debug): temporary. Three taps within 1.5 s show or hide the readout; plain text otherwise. */}
+				<p
+					role="status"
+					data-testid="voice-status"
+					onClick={() => {
+						const tap = noteDebugTap(debugTaps.current, Date.now());
+						debugTaps.current = tap.taps;
+						if (tap.fire) setDebugOn((on) => !on);
+					}}
+					style={{ touchAction: "manipulation", userSelect: "none", WebkitUserSelect: "none", WebkitTouchCallout: "none" }}
+					className={`min-w-0 flex-1 font-ui ${failed || state.phase === "ended" ? "text-sm text-error [overflow-wrap:anywhere]" : "truncate text-xs uppercase tracking-wide text-muted-foreground"}`}
+				>
 					{voiceStatusLine(state)}
 				</p>
 				<VoiceChoiceControl choice={choice} onPick={pick} />
@@ -529,6 +555,17 @@ export function VoiceView(props: VoiceViewProps) {
 					</p>
 				))}
 			</div>
+
+			{/* FORK (voice debug): temporary. In the flow, above the bottom row, so it covers neither the question box's Submit nor the row. */}
+			{debugOn && (
+				<VoiceDebugReadout
+					log={traceLog}
+					header={formatVoiceDebugHeader({
+						phase: state.phase, model: choice.model, voice: choice.voice, noInterrupt,
+						question: !pending ? "none" : (() => { const q = voiceQuestionOf(pending.tool, pending.toolCallId, pending.input); return !q ? "none" : q.options.length === 0 ? "words" : q.kind === "quiz" ? "quiz" : "ask"; })(),
+					})}
+				/>
+			)}
 
 			<div className="flex shrink-0 flex-wrap items-center justify-center gap-x-3 gap-y-1.5 px-4 pt-1.5 [&_button]:py-1.5">
 				<CallCost meter={state.meter} running={state.phase === "live"} clock={() => call.now()} />

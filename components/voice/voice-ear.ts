@@ -99,7 +99,48 @@ export interface InterpretRequest {
 	signal: AbortSignal;
 	/** The open question the words are read for (the server checks it is still the one open). */
 	toolCallId?: string;
+	/** FORK (voice debug): temporary, to be removed once voice works on the owner's server. Called once with how the request ended (also when it returns null). Only given while a trace is on. */
+	report?: (meta: ReadingMeta) => void;
 }
+
+// FORK (voice debug): temporary, to be removed once voice works on the owner's server.
+// ─── The trace: what the ear did with an utterance, with no words in it ───────
+
+/** One model call the server made for a request (the interpret route's `diag`): never words. */
+export interface DiagStep { by: string; what: string; ms: number }
+
+/** How one interpret request ended, as the page saw it. */
+export interface ReadingMeta {
+	/** The HTTP status, when an answer came. */
+	status?: number;
+	/** The answer's `code`, when it had one. */
+	code?: string;
+	/** The page-side round trip. */
+	ms: number;
+	/** No answer came: the page aborted it, the network failed, or the page's own wait ran out. */
+	how?: "aborted" | "network" | "page timeout";
+	/** The server's own account of its model calls, passed through untouched. */
+	diag?: DiagStep[];
+}
+
+export type VoiceDropWhy =
+	| "echo" | "no-interrupt" | "stop-phrase" | "sending" | "superseded" | "not-latest"
+	| "closed" | "delegation" | "refused" | "disposed" | "not-listening" | "held-too-long";
+
+export type VoiceTrace =
+	| { t: "heard"; n: number; words: number; chars: number; settle: "1s" | "2s" | "claim"; mode: "answer" | "confidence" | "words" | "idle" | "none" }
+	| { t: "dropped"; n: number; why: VoiceDropWhy }
+	| { t: "rule"; n: number; rule: "answer" | "confidence" | "submit" | "dont-know"; letters?: string[]; confidence?: number | null }
+	| { t: "box"; n: number; op: "+" | "-" | "none" }
+	| { t: "asked"; n: number; mode: InterpretMode }
+	| {
+		t: "reading"; n: number; kind: string; ms: number; reason: boolean;
+		status?: number; code?: string; letters?: string[]; confidence?: number | null;
+		failure?: ReadingFailure; unread?: boolean; how?: ReadingMeta["how"]; diag?: DiagStep[];
+	}
+	| { t: "net"; n: number; net: "choice" | "confidence"; result: string | number | null }
+	| { t: "did"; n: number; did: "marked" | "bar" | "sent" | "said" | "silent" | "tutor" | "message"; detail?: string; note?: string }
+	| { t: "send"; n: number; step: "try" | "refused" | "sent" | "left" | "again" | "gave-up" };
 
 // ─── The learner's spoken words in the box ───────────────────────────────────
 
@@ -177,6 +218,8 @@ export interface VoiceEarDeps {
 	holdForStop?(held: boolean): void;
 	/** A question for the tutor no delegation took: the page asks the Tutor itself and hands the answer to the voice. */
 	askTutor?(text: string): void;
+	/** FORK (voice debug): temporary, to be removed once voice works on the owner's server. Told what the ear does at each step of an utterance (numbers and names, never words). Absent: nothing is done for it. */
+	trace?(event: VoiceTrace): void;
 }
 
 /** A delegation takes the learner's last utterance as its question when it ended this recently. */
@@ -199,6 +242,10 @@ interface Waiter { resolve: (text: string | null) => void; timer: unknown }
 interface Chosen { options?: number[]; dontKnow?: boolean; confidence?: number | null; text?: string }
 
 const heardOf = (utterance: Utterance): Heard => ({ ...utterance, ids: [utterance.id] });
+
+/** FORK (voice debug): option numbers as the letters the box shows (the number itself when the question is unknown). */
+const lettersOf = (question: VoiceQuestion | undefined, indexes: readonly number[]): string[] =>
+	indexes.map((i) => question?.options[i]?.letter ?? String(i));
 
 export class VoiceEar {
 	private readonly deps: VoiceEarDeps;
@@ -224,8 +271,28 @@ export class VoiceEar {
 	/** Phase 3: a stop phrase holds the hand-overs; until the follow-up is dealt with, or a delegation is answered. */
 	private stop: { timer: unknown; forDelegation: boolean } | null = null;
 
+	/** FORK (voice debug): temporary. The trace sink, which can't throw into the ear; undefined when no trace is on. */
+	private readonly trace?: (event: VoiceTrace) => void;
+
 	constructor(deps: VoiceEarDeps) {
 		this.deps = deps;
+		const sink = deps.trace;
+		if (sink) this.trace = (event) => { try { sink(event); } catch { /* a diagnostic never disturbs the ear */ } };
+	}
+
+	/** FORK (voice debug): the mode an utterance heard now will be read in. */
+	private modeNow(): "answer" | "confidence" | "words" | "idle" | "none" {
+		const context = this.deps.context();
+		if (context.kind === "none") return "none";
+		if (context.kind === "idle") return "idle";
+		if (context.question.options.length === 0) return "words";
+		return this.awaiting?.toolCallId === context.toolCallId ? "confidence" : "answer";
+	}
+
+	/** A note for the voice, traced by its constant's name. */
+	private say(note: string, name: string, n: number): void {
+		this.trace?.({ t: "did", n, did: "said", note: name });
+		this.deps.say(note);
 	}
 
 	/** One of the learner's transcript fragments. */
@@ -343,6 +410,7 @@ export class VoiceEar {
 		}
 		const utterance = this.collector.takeNow();
 		if (!utterance) return;
+		this.trace?.({ t: "heard", n: utterance.id, words: utterance.text.split(/\s+/u).filter(Boolean).length, chars: utterance.text.length, settle: now - lastAt < VOICE_LONG_SETTLE_MS ? "1s" : "2s", mode: this.modeNow() });
 		const started = this.takeStartedBusy();
 		if (this.waiter) { this.giveToWaiter(heardOf(utterance)); return; }
 		void this.read(heardOf(utterance), started);
@@ -378,6 +446,7 @@ export class VoiceEar {
 		if (this.disposed) return Promise.resolve(null);
 		const now = this.collector.takeNow();
 		this.takeStartedBusy();
+		if (now) this.trace?.({ t: "heard", n: now.id, words: now.text.split(/\s+/u).filter(Boolean).length, chars: now.text.length, settle: "claim", mode: this.modeNow() });
 		if (now) {
 			if (this.stop) this.stop.forDelegation = true;
 			this.cancel(this.timer);
@@ -400,6 +469,7 @@ export class VoiceEar {
 				if (this.waiter?.timer !== timer) return;
 				const words = this.collector.takeNow();
 				this.takeStartedBusy();
+				if (words) this.trace?.({ t: "heard", n: words.id, words: words.text.split(/\s+/u).filter(Boolean).length, chars: words.text.length, settle: "claim", mode: this.modeNow() });
 				if (words) { this.cancel(this.timer); this.timer = null; this.giveToWaiter(heardOf(words)); return; }
 				this.waiter = null;
 				resolve(null);
@@ -428,22 +498,44 @@ export class VoiceEar {
 	}
 
 	/** One reading at a time: a newer one aborts the older (whose words it may take over). */
-	private async interpret(utterance: Heard, mode: InterpretMode, scope: string, toolCallId?: string): Promise<EarReading | null> {
+	private async interpret(utterance: Heard, mode: InterpretMode, scope: string, toolCallId?: string, question?: VoiceQuestion): Promise<EarReading | null> {
 		const id = ++this.latest;
 		const controller = new AbortController();
 		this.reading = { utterance, controller, scope };
 		this.inflight++;
 		this.deps.setHeld(true);
 		let result: EarReading | null;
-		try { result = await this.deps.interpret(utterance.text, mode, { signal: controller.signal, ...(toolCallId ? { toolCallId } : {}) }); }
-		catch { result = UNCLEAR; }
+		const n = utterance.id;
+		let meta: ReadingMeta | undefined;
+		const trace = this.trace;
+		const startedAt = trace ? this.deps.now() : 0;
+		trace?.({ t: "asked", n, mode });
+		let threw = false;
+		try { result = await this.deps.interpret(utterance.text, mode, { signal: controller.signal, ...(toolCallId ? { toolCallId } : {}), ...(trace ? { report: (m: ReadingMeta) => { meta = m; } } : {}) }); }
+		catch { result = UNCLEAR; threw = true; }
 		finally {
 			this.inflight--;
 			if (this.inflight === 0 && !this.disposed) this.deps.setHeld(false);
 			if (this.reading?.controller === controller) this.reading = null;
 		}
-		if (id !== this.latest || this.disposed || controller.signal.aborted) return null; // superseded, or the call ended
-		if (this.isUsed(utterance)) return null; // a delegation took these words
+		if (trace) {
+			trace({
+				t: "reading", n, kind: threw ? "threw" : result ? result.kind : "none", ms: meta?.ms ?? Math.max(0, this.deps.now() - startedAt),
+				reason: !!(result && "thinking" in result && result.thinking),
+				...(meta?.status !== undefined ? { status: meta.status } : {}),
+				...(meta?.code !== undefined ? { code: meta.code } : {}),
+				...(result && "options" in result && result.options?.length ? { letters: lettersOf(question, result.options) } : {}),
+				...(result && "confidence" in result && result.confidence !== undefined ? { confidence: result.confidence } : {}),
+				...(result?.failure ? { failure: result.failure } : {}),
+				...(result?.unread ? { unread: true } : {}),
+				...(meta?.how ? { how: meta.how } : {}),
+				...(meta?.diag ? { diag: meta.diag } : {}),
+			});
+		}
+		if (controller.signal.aborted) { trace?.({ t: "dropped", n, why: this.disposed ? "disposed" : "superseded" }); return null; } // superseded, or the call ended
+		if (id !== this.latest || this.disposed) { trace?.({ t: "dropped", n, why: this.disposed ? "disposed" : "not-latest" }); return null; }
+		if (this.isUsed(utterance)) { trace?.({ t: "dropped", n, why: "delegation" }); return null; } // a delegation took these words
+		if (result === null) trace?.({ t: "dropped", n, why: "refused" }); // the page dropped it (the server said no)
 		return result;
 	}
 
@@ -475,9 +567,9 @@ export class VoiceEar {
 		if (this.disposed || this.deps.noInterrupt?.() !== true) return this.readNow(heard);
 		const following = this.stop !== null;
 		const said = findStopPhrase(heard.text);
-		if (started.busy && !following && !said.found && !(started.tail && this.tailTakes(heard.text))) return; // talked over the voice: let go
+		if (started.busy && !following && !said.found && !(started.tail && this.tailTakes(heard.text))) { this.trace?.({ t: "dropped", n: heard.id, why: "no-interrupt" }); return; } // talked over the voice: let go
 		if (said.found && started.busy && !following) this.startStop();
-		if (said.found && !said.rest) return; // the phrase alone: the next utterance is the learner's
+		if (said.found && !said.rest) { this.trace?.({ t: "dropped", n: heard.id, why: "stop-phrase" }); return; } // the phrase alone: the next utterance is the learner's
 		const words: Heard = said.found ? { ...heard, text: said.rest } : heard;
 		const stopping = this.stop !== null;
 		await this.readNow(words);
@@ -497,7 +589,7 @@ export class VoiceEar {
 	private async readNow(heard: Heard): Promise<void> {
 		if (this.disposed) return;
 		this.last = { utterance: heard, at: this.deps.now() };
-		if (this.isUsed(heard)) return;
+		if (this.isUsed(heard)) { this.trace?.({ t: "dropped", n: heard.id, why: "delegation" }); return; }
 		const context = this.deps.context();
 		// The voice's own words, heard back: in every mode, before anything else;
 		// but with a question open, never an answer the fixed rules take, an
@@ -505,19 +597,19 @@ export class VoiceEar {
 		// repeats what the voice just read).
 		const answerLike = context.kind === "question" && (recogniseAnswer(heard.text, context.question) !== null
 			|| isOptionWords(heard.text, context.question) || isLetterWithOptionWords(heard.text, context.question));
-		if (!answerLike && isVoiceEcho(heard.text, this.deps.recentVoice())) return;
-		if (context.kind === "none") return;
+		if (!answerLike && isVoiceEcho(heard.text, this.deps.recentVoice())) { this.trace?.({ t: "dropped", n: heard.id, why: "echo" }); return; }
+		if (context.kind === "none") { this.trace?.({ t: "dropped", n: heard.id, why: "not-listening" }); return; }
 		if (context.kind === "idle") {
 			const utterance = this.supersede(heard, "idle", true);
 			const result = await this.interpret(utterance, "idle", "idle");
 			if (!result) return;
 			if (result.kind === "question") return this.forTutor(utterance);
-			if (result.kind !== "message" || !result.text) return;
+			if (result.kind !== "message" || !result.text) { this.trace?.({ t: "did", n: utterance.id, did: "silent" }); return; }
 			this.sendWhenQuiet(utterance, result.text, this.deps.now());
 			return;
 		}
 		const { toolCallId } = context;
-		if (this.sent.has(toolCallId) || this.submitting.has(toolCallId)) return;
+		if (this.sent.has(toolCallId) || this.submitting.has(toolCallId)) { this.trace?.({ t: "dropped", n: heard.id, why: "sending" }); return; }
 		if (this.awaiting && this.awaiting.toolCallId !== toolCallId) this.awaiting = null;
 		if (context.question.options.length === 0) return this.hearWords(context, heard);
 		return this.hearChoice(context, heard);
@@ -536,27 +628,33 @@ export class VoiceEar {
 		// The fixed rules first: none of these goes into the box.
 		if (this.wantsConfidence(toolCallId, question)) {
 			const confidence = recogniseConfidence(text);
-			if (confidence !== null) { this.supersede(heard, toolCallId, false); this.use(heard); return this.sendConfidence(toolCallId, confidence); }
+			if (confidence !== null) {
+				this.trace?.({ t: "rule", n: heard.id, rule: "confidence", confidence });
+				this.supersede(heard, toolCallId, false); this.use(heard); return this.sendConfidence(toolCallId, confidence, heard.id);
+			}
 		}
 		const said = recogniseAnswer(text, question);
 		if (said) {
+			this.trace?.({ t: "rule", n: heard.id, rule: said.dontKnow ? "dont-know" : "answer", letters: lettersOf(question, said.options ?? []), ...(said.confidence != null ? { confidence: said.confidence } : {}) });
 			this.supersede(heard, toolCallId, false);
 			this.use(heard);
-			return this.choose(context, { options: said.options, dontKnow: said.dontKnow, confidence: said.confidence });
+			return this.choose(context, { options: said.options, dontKnow: said.dontKnow, confidence: said.confidence }, heard.id);
 		}
 		const command = findSubmitCommand(text);
 		if (command) {
+			this.trace?.({ t: "rule", n: heard.id, rule: "submit" });
 			this.supersede(heard, toolCallId, false);
 			this.use(heard);
 			if (command.rest) this.append(toolCallId, heard.id, command.rest);
-			return this.submitMarked(context);
+			return this.submitMarked(context, heard.id);
 		}
 		// Everything else is the learner's thinking, word for word, before any model call.
 		this.append(toolCallId, heard.id, text);
 		const utterance = this.supersede(heard, toolCallId, true);
 		const confidenceMode = this.awaiting?.toolCallId === toolCallId;
-		const result = await this.interpret(utterance, confidenceMode ? "confidence" : "answer", toolCallId, toolCallId);
-		if (!result || !this.stillOpen(toolCallId)) return;
+		const result = await this.interpret(utterance, confidenceMode ? "confidence" : "answer", toolCallId, toolCallId, question);
+		if (!result) return;
+		if (!this.stillOpen(toolCallId)) { this.trace?.({ t: "dropped", n: utterance.id, why: "closed" }); return; }
 		const awaiting = this.awaiting?.toolCallId === toolCallId ? this.awaiting : null;
 		switch (result.kind) {
 			case "answer": {
@@ -564,48 +662,53 @@ export class VoiceEar {
 				const choice = (chosen.options?.length ?? 0) > 0 || chosen.dontKnow || !!chosen.text;
 				if (!choice && chosen.confidence == null) {
 					// An answer with nothing in it: the learner tried to answer, and it isn't clear.
-					if (awaiting) return this.confidenceUnclear(awaiting);
-					this.deps.say(ASK_BACK_NOTE);
+					if (awaiting) return this.confidenceUnclear(awaiting, utterance.id);
+					this.say(ASK_BACK_NOTE, "ASK_BACK_NOTE", utterance.id);
 					return;
 				}
 				// A bare answer or confidence in other words comes out of the box; one with a reason stays whole.
 				if (!result.thinking) this.takeOut(utterance);
 				this.use(utterance);
 				if (!choice) {
-					if (awaiting || this.deps.dock()?.hasAnswer()) return this.sendConfidence(toolCallId, chosen.confidence!);
-					this.deps.say(ASK_BACK_NOTE);
+					if (awaiting || this.deps.dock()?.hasAnswer()) return this.sendConfidence(toolCallId, chosen.confidence!, utterance.id);
+					this.say(ASK_BACK_NOTE, "ASK_BACK_NOTE", utterance.id);
 					return;
 				}
-				return this.choose(context, chosen);
+				return this.choose(context, chosen, utterance.id);
 			}
 			case "submit":
 				this.takeOut(utterance);
 				this.use(utterance);
-				return this.submitMarked(context);
+				return this.submitMarked(context, utterance.id);
 			case "question":
 				this.takeOut(utterance);
 				return this.forTutor(utterance);
 			case "to-voice":
 				this.takeOut(utterance);
+				this.trace?.({ t: "did", n: utterance.id, did: "silent" });
 				return;
 			case "unclear": {
 				if (result.failure || result.unread) {
 					// The model couldn't read the words: the safety nets, which never guess.
 					if (awaiting) {
 						const confidence = looseConfidence(utterance.text);
+						this.trace?.({ t: "net", n: utterance.id, net: "confidence", result: confidence });
 						// The table takes only an utterance that is one of its phrases whole: a bare confidence, so it comes out of the box.
-						if (confidence !== null) { this.takeOut(utterance); this.use(utterance); return this.sendConfidence(toolCallId, confidence); }
+						if (confidence !== null) { this.takeOut(utterance); this.use(utterance); return this.sendConfidence(toolCallId, confidence, utterance.id); }
 					}
 					const loose = looseChoice(utterance.text, question);
-					if (loose !== null) { this.use(utterance); return this.choose(context, { options: [loose], confidence: null }); }
-					if (awaiting) return this.confidenceUnclear(awaiting);
+					this.trace?.({ t: "net", n: utterance.id, net: "choice", result: loose === null ? null : lettersOf(question, [loose])[0]! });
+					if (loose !== null) { this.use(utterance); return this.choose(context, { options: [loose], confidence: null }, utterance.id); }
+					if (awaiting) return this.confidenceUnclear(awaiting, utterance.id);
+					this.trace?.({ t: "did", n: utterance.id, did: "silent" });
 					return; // the words stay in the box, in silence
 				}
-				if (awaiting) return this.confidenceUnclear(awaiting);
-				this.deps.say(ASK_BACK_NOTE);
+				if (awaiting) return this.confidenceUnclear(awaiting, utterance.id);
+				this.say(ASK_BACK_NOTE, "ASK_BACK_NOTE", utterance.id);
 				return;
 			}
 			default:
+				this.trace?.({ t: "did", n: utterance.id, did: "silent" });
 				return; // thinking aloud (or anything else): the words stay in the box, in silence
 		}
 	}
@@ -615,25 +718,29 @@ export class VoiceEar {
 		const { toolCallId } = context;
 		const command = findSubmitCommand(heard.text);
 		if (command) {
+			this.trace?.({ t: "rule", n: heard.id, rule: "submit" });
 			this.supersede(heard, toolCallId, false);
 			this.use(heard);
 			if (command.rest) this.append(toolCallId, heard.id, command.rest);
-			return this.submitMarked(context);
+			return this.submitMarked(context, heard.id);
 		}
 		this.append(toolCallId, heard.id, heard.text);
 		const utterance = this.supersede(heard, toolCallId, true);
 		const result = await this.interpret(utterance, "answer", toolCallId, toolCallId);
-		if (!result || !this.stillOpen(toolCallId)) return;
+		if (!result) return;
+		if (!this.stillOpen(toolCallId)) { this.trace?.({ t: "dropped", n: utterance.id, why: "closed" }); return; }
 		if (result.kind === "question") { this.takeOut(utterance); return this.forTutor(utterance); }
-		if (result.kind === "to-voice") { this.takeOut(utterance); return; }
-		if (result.kind === "submit") { this.takeOut(utterance); this.use(utterance); return this.submitMarked(context); }
+		if (result.kind === "to-voice") { this.takeOut(utterance); this.trace?.({ t: "did", n: utterance.id, did: "silent" }); return; }
+		if (result.kind === "submit") { this.takeOut(utterance); this.use(utterance); return this.submitMarked(context, utterance.id); }
 		// Anything else, a failure included: the words stay in the box, in silence.
+		this.trace?.({ t: "did", n: utterance.id, did: "silent" });
 	}
 
 	/** The learner's words appended to the open question's visible field. */
 	private append(toolCallId: string, id: number, words: string): void {
 		const mark = this.deps.dock()?.appendSpoken(words);
 		if (mark) this.box.set(id, { toolCallId, mark });
+		this.trace?.({ t: "box", n: id, op: mark ? "+" : "none" });
 	}
 
 	/** The utterance's words taken out of the box again, if still there unchanged (newest first). */
@@ -644,7 +751,8 @@ export class VoiceEar {
 			const entry = this.box.get(id);
 			if (!entry) continue;
 			this.box.delete(id);
-			if (dock && context.kind === "question" && context.toolCallId === entry.toolCallId) dock.removeSpoken(entry.mark);
+			const removed = dock && context.kind === "question" && context.toolCallId === entry.toolCallId ? dock.removeSpoken(entry.mark) : false;
+			this.trace?.({ t: "box", n: id, op: removed ? "-" : "none" });
 		}
 	}
 
@@ -656,8 +764,9 @@ export class VoiceEar {
 	private forTutor(utterance: Heard): void {
 		if (this.stop) this.stop.forDelegation = true; // the hold waits for the answer
 		this.later(() => {
-			if (this.isUsed(utterance)) return; // a delegation took it
+			if (this.isUsed(utterance)) { this.trace?.({ t: "dropped", n: utterance.id, why: "delegation" }); return; } // a delegation took it
 			this.use(utterance);
+			this.trace?.({ t: "did", n: utterance.id, did: "tutor" });
 			this.deps.askTutor?.(utterance.text);
 		}, DELEGATION_WAIT_MS);
 	}
@@ -668,11 +777,12 @@ export class VoiceEar {
 		if (this.deps.context().kind !== "idle") return;
 		// A learner who stopped the voice ("hold on, …") is not made to wait for it.
 		if (this.deps.voiceBusy() && !this.stop) {
-			if (this.deps.now() - since >= VOICE_MESSAGE_HOLD_MAX_MS) return;
+			if (this.deps.now() - since >= VOICE_MESSAGE_HOLD_MAX_MS) { this.trace?.({ t: "dropped", n: utterance.id, why: "held-too-long" }); return; }
 			this.later(() => this.sendWhenQuiet(utterance, text, since), QUIET_CHECK_MS);
 			return;
 		}
 		this.use(utterance);
+		this.trace?.({ t: "did", n: utterance.id, did: "message" });
 		this.deps.sendMessage(text);
 		this.deps.expectTeacher();
 	}
@@ -685,7 +795,7 @@ export class VoiceEar {
 	 * the answer stays marked for a tap, or a later confidence or "submit",
 	 * and the voice says so.
 	 */
-	private submit(toolCallId: string, draft: QuestionVoiceDraft): void {
+	private submit(toolCallId: string, draft: QuestionVoiceDraft, n: number): void {
 		const dock = this.deps.dock();
 		if (!dock || this.sent.has(toolCallId) || this.submitting.has(toolCallId)) return;
 		this.submitting.add(toolCallId);
@@ -698,28 +808,32 @@ export class VoiceEar {
 			for (const [id, entry] of this.box) if (entry.toolCallId === toolCallId) this.box.delete(id);
 			this.deps.expectTeacher();
 		};
+		let tries = 0;
 		const attempt = (d: QuestionVoiceDraft) => {
 			const box = this.deps.dock();
 			if (!box) { this.submitting.delete(toolCallId); return; }
+			this.trace?.({ t: "send", n, step: tries++ === 0 ? "try" : "again" });
 			void box.apply(d, true).then(settled, () => settled(false));
 		};
 		const retry = () => {
 			if (left()) { this.submitting.delete(toolCallId); return; } // answered by tap, or replaced
 			if (this.deps.now() - started >= VOICE_SUBMIT_RETRY_MS) {
 				this.submitting.delete(toolCallId);
-				this.deps.say(CONFIDENCE_ON_SCREEN_NOTE); // left marked
+				this.trace?.({ t: "send", n, step: "gave-up" });
+				this.say(CONFIDENCE_ON_SCREEN_NOTE, "CONFIDENCE_ON_SCREEN_NOTE", n); // left marked
 				return;
 			}
 			attempt({});
 		};
 		const settled = (ok: boolean) => {
 			if (this.disposed) { this.submitting.delete(toolCallId); return; }
-			if (!ok) { this.later(retry, VOICE_SUBMIT_RETRY_EVERY_MS); return; }
-			if (left()) { done(); return; }
+			if (!ok) { this.trace?.({ t: "send", n, step: "refused" }); this.later(retry, VOICE_SUBMIT_RETRY_EVERY_MS); return; }
+			this.trace?.({ t: "send", n, step: "sent" });
+			if (left()) { this.trace?.({ t: "send", n, step: "left" }); done(); return; }
 			// The box said it sent: watch that the question really leaves.
 			const sentAt = this.deps.now();
 			const watch = () => {
-				if (left()) { done(); return; }
+				if (left()) { this.trace?.({ t: "send", n, step: "left" }); done(); return; }
 				if (this.deps.now() - sentAt < VOICE_SUBMIT_CONFIRM_MS) { this.later(watch, VOICE_SUBMIT_RETRY_EVERY_MS); return; }
 				retry();
 			};
@@ -729,49 +843,54 @@ export class VoiceEar {
 	}
 
 	/** "Submit": the marked answer as it stands, the bar where it is; with nothing marked, the voice asks which option (a question answered in words: nothing). */
-	private submitMarked(context: Extract<EarContext, { kind: "question" }>): void {
+	private submitMarked(context: Extract<EarContext, { kind: "question" }>, n: number): void {
 		const { toolCallId, question } = context;
 		const dock = this.deps.dock();
 		if (!dock || this.sent.has(toolCallId)) return;
-		if (this.awaiting?.toolCallId === toolCallId || dock.hasAnswer()) return this.submit(toolCallId, {});
-		if (question.options.length > 0) this.deps.say(ASK_BACK_NOTE);
+		if (this.awaiting?.toolCallId === toolCallId || dock.hasAnswer()) { this.trace?.({ t: "did", n, did: "sent", detail: "marked" }); return this.submit(toolCallId, {}, n); }
+		if (question.options.length > 0) this.say(ASK_BACK_NOTE, "ASK_BACK_NOTE", n);
+		else this.trace?.({ t: "did", n, did: "silent" });
 	}
 
 	/** A choice: marked, and sent when nothing more is needed. */
-	private choose(context: Extract<EarContext, { kind: "question" }>, chosen: Chosen): void {
+	private choose(context: Extract<EarContext, { kind: "question" }>, chosen: Chosen, n: number): void {
 		const { toolCallId, question } = context;
 		const dock = this.deps.dock();
 		if (!dock || this.sent.has(toolCallId)) return;
 		const options = chosen.options ?? [];
-		if (chosen.dontKnow) return this.submit(toolCallId, { dontKnow: true });
+		const letters = lettersOf(question, options).join("");
+		if (chosen.dontKnow) { this.trace?.({ t: "did", n, did: "sent", detail: "dont-know" }); return this.submit(toolCallId, { dontKnow: true }, n); }
 		if (question.kind === "quiz" && options.length > 0) {
-			if (chosen.confidence != null) return this.submit(toolCallId, { options, confidence: chosen.confidence });
+			if (chosen.confidence != null) { this.trace?.({ t: "did", n, did: "sent", detail: `${letters} ${chosen.confidence}` }); return this.submit(toolCallId, { options, confidence: chosen.confidence }, n); }
 			void dock.apply({ options }, false);
 			// A new choice while a confidence is awaited changes the marked option; it is still awaited.
-			if (this.awaiting?.toolCallId === toolCallId) return;
+			if (this.awaiting?.toolCallId === toolCallId) { this.trace?.({ t: "did", n, did: "marked", detail: letters }); return; }
 			// Decision 11b: marked, and the voice asks how sure before it is sent.
 			this.awaiting = { toolCallId, tries: 0, bar: dock.confidence() };
+			this.trace?.({ t: "did", n, did: "marked", detail: letters, note: "ASK_CONFIDENCE_NOTE" });
 			this.deps.say(ASK_CONFIDENCE_NOTE);
 			return;
 		}
-		if (options.length > 0) return this.submit(toolCallId, { options });
-		if (chosen.text) return this.submit(toolCallId, { other: chosen.text });
-		this.deps.say(ASK_BACK_NOTE);
+		if (options.length > 0) { this.trace?.({ t: "did", n, did: "sent", detail: letters }); return this.submit(toolCallId, { options }, n); }
+		if (chosen.text) { this.trace?.({ t: "did", n, did: "sent", detail: "words" }); return this.submit(toolCallId, { other: chosen.text }, n); }
+		this.say(ASK_BACK_NOTE, "ASK_BACK_NOTE", n);
 	}
 
 	/** A confidence for the marked answer: moves the bar and sends it; a bar the learner moved by hand while it waited wins. */
-	private sendConfidence(toolCallId: string, confidence: number): void {
+	private sendConfidence(toolCallId: string, confidence: number, n: number): void {
 		const dock = this.deps.dock();
 		if (!dock) return;
 		const awaiting = this.awaiting?.toolCallId === toolCallId ? this.awaiting : null;
 		const tapped = awaiting !== null && dock.confidence() !== awaiting.bar;
-		this.submit(toolCallId, tapped ? {} : { confidence });
+		this.trace?.({ t: "did", n, did: "bar", detail: tapped ? "tapped" : String(confidence) });
+		this.submit(toolCallId, tapped ? {} : { confidence }, n);
 	}
 
 	/** A confidence not understood: asked once more, then told the screen, then silence; still listening. */
-	private confidenceUnclear(awaiting: Awaiting): void {
+	private confidenceUnclear(awaiting: Awaiting, n: number): void {
 		const tries = awaiting.tries++;
-		if (tries === 0) this.deps.say(ASK_CONFIDENCE_AGAIN_NOTE);
-		else if (tries === 1) this.deps.say(CONFIDENCE_ON_SCREEN_NOTE);
+		if (tries === 0) this.say(ASK_CONFIDENCE_AGAIN_NOTE, "ASK_CONFIDENCE_AGAIN_NOTE", n);
+		else if (tries === 1) this.say(CONFIDENCE_ON_SCREEN_NOTE, "CONFIDENCE_ON_SCREEN_NOTE", n);
+		else this.trace?.({ t: "did", n, did: "silent" });
 	}
 }

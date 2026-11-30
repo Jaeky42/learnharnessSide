@@ -6,7 +6,7 @@
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { appendSpokenText, DELEGATION_WAIT_MS, removeSpokenText, VOICE_SUBMIT_CONFIRM_MS, VOICE_SUBMIT_RETRY_MS, VoiceEar, type EarContext, type EarReading } from "../components/voice/voice-ear.ts";
+import { appendSpokenText, DELEGATION_WAIT_MS, removeSpokenText, VOICE_SUBMIT_CONFIRM_MS, VOICE_SUBMIT_RETRY_MS, VoiceEar, type EarContext, type EarReading, type ReadingMeta, type VoiceTrace } from "../components/voice/voice-ear.ts";
 import type { QuestionVoiceDraft } from "../components/question-dock.tsx";
 import {
 	ASK_BACK_NOTE,
@@ -34,7 +34,7 @@ type Reply = EarReading | null | ((signal: AbortSignal) => Promise<VoiceInterpre
  * A submission the box accepts leaves (the question is no longer the open
  * one) unless `stays` is set, as the lesson taking the answer does.
  */
-function harness(start: EarContext, replies: Reply[] = [], options: { noInterrupt?: boolean; stays?: boolean } = {}) {
+function harness(start: EarContext, replies: Reply[] = [], options: { noInterrupt?: boolean; stays?: boolean; trace?: (event: VoiceTrace) => void; report?: ReadingMeta } = {}) {
 	let noInterrupt = options.noInterrupt;
 	const stopHolds: boolean[] = [];
 	let clock = 0;
@@ -64,6 +64,7 @@ function harness(start: EarContext, replies: Reply[] = [], options: { noInterrup
 		context: () => context,
 		interpret: async (text, mode, request) => {
 			asked.push({ text, mode, signal: request.signal, ...(request.toolCallId ? { toolCallId: request.toolCallId } : {}) });
+			if (options.report) request.report?.(options.report); // FORK (voice debug): temporary
 			const reply = replies.length ? replies.shift()! : UNCLEAR;
 			return typeof reply === "function" ? reply(request.signal) : reply;
 		},
@@ -89,6 +90,7 @@ function harness(start: EarContext, replies: Reply[] = [], options: { noInterrup
 		voiceBusy: () => voiceBusy,
 		voiceTail: () => voiceTail,
 		askTutor: (text) => tutor.push(text),
+		...(options.trace ? { trace: options.trace } : {}), // FORK (voice debug): temporary
 		...(noInterrupt === undefined ? {} : { noInterrupt: () => noInterrupt === true, holdForStop: (h: boolean) => stopHolds.push(h) }),
 	});
 	const advance = async (ms: number) => {
@@ -864,5 +866,172 @@ describe("Phase 3: the \"Don't interrupt\" mode (decision 21)", () => {
 		assert.deepEqual(h.stopHolds, [true]);
 		h.ear.noteDelegationAnswered();
 		assert.deepEqual(h.stopHolds, [true, false]);
+	});
+});
+
+// FORK (voice debug): temporary, to be removed once voice works on the owner's server.
+describe("the ear's trace (the hidden readout's events): what it did, never what was said", () => {
+	const MARK = "zebramarker";
+	const traced = (start: EarContext, replies: Reply[] = [], options: { noInterrupt?: boolean; stays?: boolean } = {}) => {
+		const events: VoiceTrace[] = [];
+		const h = harness(start, replies, { ...options, trace: (e) => events.push(e) });
+		return { h, events, kinds: (n?: number) => events.filter((e) => n === undefined || e.n === n).map((e) => e.t) };
+	};
+	/** The events as `t:what` for a short, readable comparison. */
+	const brief = (events: VoiceTrace[]) => events.map((e) => {
+		switch (e.t) {
+			case "heard": return `heard:${e.settle}:${e.mode}`;
+			case "dropped": return `dropped:${e.why}`;
+			case "rule": return `rule:${e.rule}:${(e.letters ?? []).join("")}:${e.confidence ?? ""}`;
+			case "box": return `box:${e.op}`;
+			case "asked": return `asked:${e.mode}`;
+			case "reading": return `reading:${e.kind}`;
+			case "net": return `net:${e.net}:${e.result}`;
+			case "did": return `did:${e.did}${e.detail ? `:${e.detail}` : ""}${e.note ? `:${e.note}` : ""}`;
+			case "send": return `send:${e.step}`;
+		}
+	});
+
+	it("a rule-taken answer: heard (1 s), the rule, what it did, then the send's steps; no model asked", async () => {
+		const { h, events } = traced(open());
+		await h.speak("B, ninety percent", VOICE_ANSWER_SETTLE_MS);
+		assert.deepEqual(brief(events), ["heard:1s:answer", "rule:answer:B:90", "did:sent:B 90", "send:try", "send:sent", "send:left"]);
+		const heard = events[0]! as Extract<VoiceTrace, { t: "heard" }>;
+		assert.equal(heard.words, 3);
+		assert.equal(heard.chars, "B, ninety percent".length);
+		assert.ok(events.every((e) => e.n === heard.n), "one utterance number");
+	});
+
+	it("a sentence the model reads as an answer with a confidence: box +, asked, reading, box -, did sent", async () => {
+		const { h, events } = traced(open(), [{ kind: "answer", options: [1], confidence: 90, thinking: null }]);
+		await h.speak(`it is more collisions I think around ninety ${MARK}`, VOICE_LONG_SETTLE_MS);
+		assert.deepEqual(brief(events), ["heard:2s:answer", "box:+", "asked:answer", "reading:answer", "box:-", "did:sent:B 90", "send:try", "send:sent", "send:left"]);
+		const reading = events.find((e) => e.t === "reading")! as Extract<VoiceTrace, { t: "reading" }>;
+		assert.deepEqual(reading.letters, ["B"]);
+		assert.equal(reading.confidence, 90);
+		assert.equal(reading.reason, false);
+	});
+
+	it("a model failure in answer mode: the words stay in the box, the nets find nothing, the ear is silent", async () => {
+		const { h, events } = traced(open(), [fail("model_failed")]);
+		await h.speak(`hmm let me think about the wire ${MARK}`, VOICE_LONG_SETTLE_MS);
+		assert.deepEqual(brief(events), ["heard:2s:answer", "box:+", "asked:answer", "reading:unclear", "net:choice:null", "did:silent"]);
+		const reading = events.find((e) => e.t === "reading")! as Extract<VoiceTrace, { t: "reading" }>;
+		assert.equal(reading.failure, "model_failed");
+	});
+
+	it("a request the page dropped (a 409): the reading says none, and the drop says refused", async () => {
+		const { h, events } = traced(open(), [null]);
+		await h.speak(`the second thing ${MARK} maybe`, VOICE_LONG_SETTLE_MS);
+		assert.deepEqual(brief(events), ["heard:2s:answer", "box:+", "asked:answer", "reading:none", "dropped:refused"]);
+	});
+
+	it("the page's own report (status, code, how long, the server's diag) is passed through untouched", async () => {
+		const diag = [{ by: "openai:gpt-6-luna", what: "timeout after 6 s", ms: 6002 }, { by: "chatgpt:gpt-6.2-astra", what: "no key", ms: 2 }];
+		const events: VoiceTrace[] = [];
+		const h = harness(open(), [fail("no_key")], { trace: (e) => events.push(e), report: { status: 503, code: "no_key", ms: 6031, diag } });
+		await h.speak(`some words ${MARK} here`, VOICE_LONG_SETTLE_MS);
+		const event = events.find((e) => e.t === "reading")! as Extract<VoiceTrace, { t: "reading" }>;
+		assert.equal(event.status, 503);
+		assert.equal(event.code, "no_key");
+		assert.equal(event.ms, 6031);
+		assert.deepEqual(event.diag, diag);
+		assert.equal(event.failure, "no_key");
+		// What a page-side failure with no answer reports.
+		const other: VoiceTrace[] = [];
+		const g = harness(open(), [fail("timeout")], { trace: (e) => other.push(e), report: { how: "page timeout", ms: 25_000 } });
+		await g.speak("some other words here", VOICE_LONG_SETTLE_MS);
+		const late = other.find((e) => e.t === "reading")! as Extract<VoiceTrace, { t: "reading" }>;
+		assert.equal(late.how, "page timeout");
+		assert.equal(late.status, undefined);
+	});
+
+	it("a superseded utterance: the older reading is dropped as superseded", async () => {
+		let release: (v: VoiceInterpretation) => void = () => {};
+		const slow = () => new Promise<VoiceInterpretation>((r) => { release = r; });
+		const { h, events } = traced(open(), [slow]);
+		await h.speak("the one where it gets warmer", VOICE_LONG_SETTLE_MS);
+		await h.speak("C, 50 percent", VOICE_ANSWER_SETTLE_MS);
+		release({ kind: "answer", options: [0], confidence: 90, thinking: null });
+		await h.advance(0);
+		const first = brief(events.filter((e) => e.n === 1));
+		assert.ok(first.includes("asked:answer") && first.includes("dropped:superseded"), first.join(","));
+		const second = brief(events.filter((e) => e.n === 2));
+		assert.deepEqual(second.slice(0, 2), ["heard:1s:answer", "rule:answer:C:50"]);
+	});
+
+	it("a don't-interrupt discard, and a stop phrase alone", async () => {
+		const { h, events } = traced(open(), [], { noInterrupt: true });
+		h.setVoiceBusy(true);
+		await h.speak("blah blah blah something loud", VOICE_LONG_SETTLE_MS);
+		await h.speak("wait", VOICE_LONG_SETTLE_MS);
+		assert.deepEqual(brief(events.filter((e) => e.t === "dropped")), ["dropped:no-interrupt", "dropped:stop-phrase"]);
+	});
+
+	it("the voice's own echo is dropped as echo", async () => {
+		const { h, events } = traced({ kind: "idle" });
+		h.setVoice("Exactly: more length means more collisions. The same holds for the area.");
+		await h.speak("more length means more collisions the same holds", VOICE_LONG_SETTLE_MS);
+		assert.deepEqual(brief(events), ["heard:2s:idle", "dropped:echo"]);
+	});
+
+	it("a send the box refuses, then sends: try, refused, again, sent, left", async () => {
+		const { h, events } = traced(open());
+		h.setDockAble(false);
+		await h.speak("B, 90 percent", VOICE_ANSWER_SETTLE_MS);
+		await h.advance(1200);
+		h.setDockAble(true);
+		await h.advance(600);
+		const steps = events.filter((e) => e.t === "send").map((e) => (e as Extract<VoiceTrace, { t: "send" }>).step);
+		assert.deepEqual(steps.slice(0, 2), ["try", "refused"]);
+		assert.deepEqual(steps.slice(-3), ["again", "sent", "left"]);
+	});
+
+	it("a note for the voice is named by its constant, with a marked answer", async () => {
+		const { h, events } = traced(open());
+		await h.speak("B", VOICE_ANSWER_SETTLE_MS);
+		assert.ok(brief(events).includes("did:marked:B:ASK_CONFIDENCE_NOTE"), brief(events).join(","));
+		assert.deepEqual(h.said, [ASK_CONFIDENCE_NOTE]);
+	});
+
+	it("a thinking-aloud reading ends in silence; a reading with no answer asks back, by name", async () => {
+		const a = traced(open(), [thinking]);
+		await a.h.speak(`so the wire ${MARK}`, VOICE_LONG_SETTLE_MS);
+		assert.equal(brief(a.events).at(-1), "did:silent");
+		const b = traced(open(), [{ kind: "unclear" }]);
+		await b.h.speak(`the one the one ${MARK}`, VOICE_LONG_SETTLE_MS);
+		assert.equal(brief(b.events).at(-1), "did:said:ASK_BACK_NOTE");
+		assert.deepEqual(b.h.said, [ASK_BACK_NOTE]);
+	});
+
+	it("no event ever holds the words that were spoken", async () => {
+		const all: VoiceTrace[] = [];
+		const run = async (start: EarContext, replies: Reply[], speak: string[], options: { noInterrupt?: boolean } = {}) => {
+			const h = harness(start, replies, { ...options, trace: (e) => all.push(e) });
+			for (const text of speak) await h.speak(`${text} ${MARK}`, VOICE_LONG_SETTLE_MS);
+			await h.advance(DELEGATION_WAIT_MS + 1000);
+		};
+		await run(open(), [{ kind: "answer", options: [1], confidence: null, thinking: `${MARK} because` }, fail("timeout"), { kind: "question" }, thinking], ["I would go with B", "something else entirely", "why is that so", "hm"]);
+		await run(open(explain), [{ kind: "submit" }], ["a long explanation of the wire", "and now submit it"]);
+		await run({ kind: "idle" }, [{ kind: "message", text: `${MARK} go on` }], ["go on please"]);
+		assert.ok(all.length > 10, "a good many events were scanned");
+		assert.ok(!JSON.stringify(all).toLowerCase().includes(MARK), "no marker in any event");
+		for (const word of ["wire", "explanation", "entirely"]) assert.ok(!JSON.stringify(all).includes(word), word);
+	});
+
+	it("without a trace the ear behaves as before (the same asks and sends)", async () => {
+		const a = harness(open(), [{ kind: "answer", options: [1], confidence: 90, thinking: null }]);
+		const b = traced(open(), [{ kind: "answer", options: [1], confidence: 90, thinking: null }]);
+		await a.speak("it is more collisions I think", VOICE_LONG_SETTLE_MS);
+		await b.h.speak("it is more collisions I think", VOICE_LONG_SETTLE_MS);
+		assert.deepEqual(a.applied, b.h.applied);
+		assert.deepEqual(a.said, b.h.said);
+		assert.equal(a.box, b.h.box);
+	});
+
+	it("a trace that throws never disturbs the ear", async () => {
+		const h = harness(open(), [], { trace: () => { throw new Error("boom"); } });
+		await h.speak("B, 90 percent", VOICE_ANSWER_SETTLE_MS);
+		assert.equal(sends(h), 1);
 	});
 });
