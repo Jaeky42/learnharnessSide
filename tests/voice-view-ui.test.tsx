@@ -147,8 +147,8 @@ function scriptServer(initial: unknown[] = []): Scripted {
 		if (url.endsWith("/voice/hangup") || url.endsWith("/voice/alive")) return Response.json({ ok: true });
 		if (url.endsWith("/voice/interpret")) {
 			const next = interpretReplies.shift() ?? { kind: "unclear" };
-			const failing = next as { status?: number; code?: string };
-			if (failing.status) return Response.json({ code: failing.code, error: "x" }, { status: failing.status });
+			const failing = next as { status?: number; code?: string; diag?: unknown };
+			if (failing.status) return Response.json({ code: failing.code, error: "x", ...(failing.diag ? { diag: failing.diag } : {}) }, { status: failing.status });
 			return Response.json({ interpretation: next });
 		}
 		if (url === "/api/chats/c1/side-chats" && (init?.method ?? "GET") === "POST") {
@@ -753,5 +753,91 @@ describe("Phase 2: answering and asking by voice, through the real question box"
 		assert.equal(bound[0]!.content, core.delegationAnswer("A volt measures how hard the charge is pushed."), "the prose only; the formula stays on the board's side");
 		await settle(core.VOICE_LONG_SETTLE_MS + 200);
 		assert.equal(chatPosts(server).length, 0, "the delegated words are not also a message");
+	});
+});
+
+// FORK (voice debug): temporary, to be removed once voice works on the owner's server.
+describe("the hidden readout (three taps on the status line)", () => {
+	const MARK = "zebramarker";
+	async function openVoice() {
+		const messages = lesson(true);
+		scriptServer(messages);
+		const host = await mountChat("teach", messages);
+		await click(byTest(host, "voice-talk"));
+		const channel = peers[0]!.channels[0]!;
+		await act(async () => { channel.deliver({ type: "session.started" }); });
+		await settle();
+		let at = 1000;
+		const say = async (words: string, wait: number) => {
+			await act(async () => { channel.deliver({ type: "session.input_transcript.delta", delta: words, start_ms: at, end_ms: at + 300 }); });
+			at += 400;
+			await settle(wait);
+		};
+		const status = () => byTest(document.body, "voice-status")!;
+		const tap = async (times: number, gap = 0) => { for (let i = 0; i < times; i++) { if (i && gap) await settle(gap); await act(async () => { status().click(); }); } };
+		const readout = () => document.body.querySelector("[data-voice='debug']") as HTMLElement | null;
+		return { say, status, tap, readout };
+	}
+	const lines = (el: HTMLElement | null) => [...(el?.querySelectorAll("p") ?? [])].map((p) => p.textContent ?? "");
+
+	it("hidden by default; the status line is plain text; nothing is written to storage", async () => {
+		const local = globalThis.localStorage as Storage;
+		local.clear();
+		(globalThis.sessionStorage as Storage).clear();
+		const { readout, status, say } = await openVoice();
+		await say(`B, 90 percent ${MARK}`, core.VOICE_ANSWER_SETTLE_MS + 300);
+		assert.ok(readout() === null, "off until asked for");
+		assert.equal(status().tagName, "P");
+		assert.equal(status().getAttribute("aria-label"), null, "no new label");
+		assert.equal(status().getAttribute("role"), "status", "still a status line, not a button");
+		assert.equal(local.length, 0);
+		assert.equal((globalThis.sessionStorage as Storage).length, 0);
+	});
+
+	it("three quick taps show it, with the events from before; three more hide it; two taps or three slow ones do nothing", async () => {
+		interpretReplies = [{ status: 503, code: "no_key", diag: [{ by: "openai:gpt-6-luna", what: "timeout after 6 s", ms: 6002 }, { by: "chatgpt:gpt-6.2-astra", what: "no key", ms: 2 }] }];
+		const { say, tap, readout } = await openVoice();
+		await say(`so the wire is longer ${MARK} so there is more stuff`, core.VOICE_LONG_SETTLE_MS + 300);
+		await tap(2);
+		assert.ok(readout() === null, "two taps are not enough");
+		await settle(1600);
+		await tap(3, 800);
+		assert.ok(readout() === null, "three taps spread over more than 1.5 s do nothing");
+		await settle(1600);
+		await tap(3);
+		const block = readout();
+		assert.ok(block, "three quick taps show it");
+		const shown = lines(block);
+		assert.match(shown[0]!, /^live gpt-live\S* \S+ ni:off q:quiz$/, shown[0]);
+		assert.ok(shown.some((l) => /^#1 heard \d+w 2s answer$/.test(l)), shown.join("\n"));
+		assert.ok(shown.includes("#1 box +"), shown.join("\n"));
+		assert.ok(shown.includes("#1 asked answer"));
+		assert.ok(shown.some((l) => /^#1 reading 503 no_key \d+ms \| openai:gpt-6-luna timeout after 6 s 6002ms > chatgpt:gpt-6\.2-astra no key 2ms$/.test(l)), shown.join("\n"));
+		assert.ok(shown.includes("#1 did silent"), shown.join("\n"));
+		assert.ok(!block!.textContent!.includes(MARK), "none of the words");
+		assert.ok(!block!.textContent!.includes("longer"), "none of the words");
+		assert.equal(block!.getAttribute("data-voice"), "debug");
+		await tap(3);
+		assert.ok(readout() === null, "three more hide it");
+		await tap(3);
+		assert.ok(readout(), "and three more show it again");
+	});
+
+	it("a new event shows as it happens, the newest at the bottom; it sits above the bottom row and not over the question box", async () => {
+		const { say, tap, readout } = await openVoice();
+		await tap(3);
+		assert.ok(readout());
+		assert.deepEqual(lines(readout()).slice(1), []);
+		await say("B, 90 percent", core.VOICE_ANSWER_SETTLE_MS + 300);
+		const shown = lines(readout()).slice(1);
+		assert.deepEqual(shown.slice(0, 3), ["#1 heard 3w 1s answer", "#1 rule answer B 90", "#1 did sent B 90"], shown.join("\n"));
+		assert.ok(["#1 send sent", "#1 send left"].includes(shown.at(-1)!), `the newest is last: ${shown.join(" / ")}`);
+		assert.deepEqual(shown.slice(3, 5), ["#1 send try", "#1 send sent"]);
+		const root = byTest(document.body, "voice-view")!;
+		const children = [...root.children];
+		const at = children.indexOf(readout()!);
+		assert.ok(at > children.findIndex((c) => c.getAttribute("data-testid") === "voice-captions"), "below the captions");
+		assert.ok(at < children.findIndex((c) => c.querySelector("[data-testid='voice-end']")), "above the bottom row");
+		assert.ok(!byTest(root, "voice-question")?.contains(readout()), "not inside the question box");
 	});
 });

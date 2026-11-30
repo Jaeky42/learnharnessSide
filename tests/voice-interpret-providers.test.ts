@@ -446,7 +446,9 @@ describe("the fast listener, on the real openai stream (the server's API key) be
 		const unclear = make();
 		script = ["unclear"];
 		const second = await ask(unclear);
-		assert.deepEqual(second.body, { interpretation: { kind: "unclear" }, outcome: "unclear" });
+		// FORK (voice debug): the answer also carries the temporary `diag` steps; the reading itself is what is pinned here.
+		const { diag: _diag, ...reading } = second.body as Record<string, unknown>;
+		assert.deepEqual(reading, { interpretation: { kind: "unclear" }, outcome: "unclear" });
 		assert.equal(second.sent.length, 1, "no backup for a reading that fits");
 		assert.deepEqual(second.lines, [`${FAST}unclear`]);
 	});

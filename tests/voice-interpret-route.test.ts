@@ -65,7 +65,9 @@ function scriptedModel(reply: (call: Parameters<Model>[0]) => string | Promise<s
 }
 
 const liveCall = () => true;
-const read = async (response: Response) => ({ status: response.status, body: (await response.json()) as Record<string, unknown> });
+// FORK (voice debug): temporary. `diag` (the server's account of its model calls, for the page's hidden readout) is on every answer that got past the checks; the older tests compare the reading and the code, so `read` leaves it out and `readRaw` keeps it.
+const readRaw = async (response: Response) => ({ status: response.status, body: (await response.json()) as Record<string, unknown> });
+const read = async (response: Response) => { const { status, body } = await readRaw(response); const { diag: _diag, ...rest } = body; return { status, body: rest }; };
 
 describe("the interpreter route", () => {
 	it("answers with the model's reading, from the question in the stored record", async () => {
@@ -194,7 +196,7 @@ describe("the live fix round: one log line for a request with no usable reading"
 	const run = async (model: Model, extra: Record<string, unknown> = {}) => {
 		const lines: string[] = [];
 		const response = await voiceLessonInterpretResponse(req(teach.id, { text: said, mode: "answer" }), teach.id, { model, liveCall, log: (line) => lines.push(line), modelLabel: () => "chatgpt:gpt-6.2-astra", ...extra });
-		return { response, body: (await response.json()) as Record<string, unknown>, lines };
+		return { response, body: (await read(response)).body, lines };
 	};
 	it("the formats, word for word", async () => {
 		const failed = await run(async () => { throw new InterpretFailure("model_failed", 'OpenAI API error (400): {"message":"Unsupported parameter: max_output_tokens (key sk-proj-ABCDEF)","type":"invalid_request_error"}'); });
@@ -359,7 +361,7 @@ describe("thinking aloud, asking to submit, and the retry after an empty reply",
 	const run = async (model: Model, extra: Record<string, unknown> = {}) => {
 		const lines: string[] = [];
 		const response = await voiceLessonInterpretResponse(req(teach.id, { text: "SECRET-SAID the second", mode: "answer" }), teach.id, { model, liveCall, log: (line) => lines.push(line), modelLabel: () => "chatgpt:gpt-6.2-astra", ...extra });
-		return { response, body: (await response.json()) as Record<string, unknown>, lines };
+		return { response, body: (await read(response)).body, lines };
 	};
 	const ASKED_AGAIN = "[LearnHarness] Voice interpret: chatgpt:gpt-6.2-astra; mode answer; empty reply, asked again";
 
@@ -463,7 +465,7 @@ describe("the fast listener first, the session's model as the backup (scripted)"
 	const run = async (listener: Model, backup: Model, extra: Record<string, unknown> = {}) => {
 		const lines: string[] = [];
 		const response = await voiceLessonInterpretResponse(req(teach.id, { text: "SECRET-SAID the second", mode: "answer" }), teach.id, { listener: { label: LISTENER, model: listener }, model: backup, liveCall, log: (line) => lines.push(line), modelLabel: () => "chatgpt:gpt-6.2-astra", ...extra });
-		const body = (await response.json()) as Record<string, unknown>;
+		const body = (await read(response)).body;
 		for (const line of lines) assert.ok(!/SECRET|second/.test(line), line);
 		return { response, body, lines };
 	};
@@ -660,6 +662,161 @@ describe("the fast listener first, the session's model as the backup (scripted)"
 			assert.equal(lines.length, 2);
 		} finally {
 			if (saved === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = saved;
+		}
+	});
+});
+
+// FORK (voice debug): temporary, to be removed once voice works on the owner's server.
+describe("`diag`: what each model call came to, for the page's hidden readout", () => {
+	const LISTENER = "openai:gpt-6-luna";
+	const SESSION = "chatgpt:gpt-6.2-astra";
+	const ANSWER = '{"kind":"answer","options":[1],"confidence":null}';
+	const SAID = "SECRET-SAID the second one";
+	const run = async (listener: Model | null, backup: Model, extra: Record<string, unknown> = {}, chat = teach.id, body: Record<string, unknown> = { text: SAID, mode: "answer" }) => {
+		const lines: string[] = [];
+		const response = await voiceLessonInterpretResponse(req(chat, body), chat, { listener: listener ? { label: LISTENER, model: listener } : null, model: backup, liveCall, log: (line) => lines.push(line), modelLabel: () => SESSION, ...extra });
+		const { status, body: answer } = await readRaw(response);
+		return { status, body: answer, lines, diag: answer.diag as Array<{ by: string; what: string; ms: number }> | undefined };
+	};
+	const shape = (diag: Array<{ by: string; what: string; ms: number }> | undefined) => (diag ?? []).map((d) => `${d.by} ${d.what}`);
+	const noTime = (diag: Array<{ ms: unknown }> | undefined) => (diag ?? []).every((d) => typeof d.ms === "number" && d.ms >= 0);
+
+	it("the fast listener answers: one step, ok", async () => {
+		const { status, body, diag } = await run(async () => ANSWER, scriptedModel(() => "never").model);
+		assert.equal(status, 200);
+		assert.deepEqual(shape(diag), [`${LISTENER} ok`]);
+		assert.ok(noTime(diag));
+		assert.deepEqual(Object.keys(body).sort(), ["diag", "interpretation"]);
+	});
+
+	it("the fast listener's own unclear is a step too", async () => {
+		const { body, diag } = await run(async () => '{"kind":"unclear"}', scriptedModel(() => "never").model);
+		assert.equal(body.outcome, "unclear");
+		assert.deepEqual(shape(diag), [`${LISTENER} unclear`]);
+	});
+
+	it("the listener fails and the backup answers: both steps, in order, in the log line's words", async () => {
+		for (const [error, what] of [
+			[new InterpretFailure("model_failed", '404 {"error":{"type":"invalid_request_error","code":"model_not_found"}}'), "model failed: 404 invalid_request_error model_not_found"],
+			[Object.assign(new TypeError("fetch failed SECRET-SAID"), { code: "ECONNRESET" }), "model failed: ECONNRESET TypeError"],
+		] as const) {
+			const { status, diag, lines } = await run(async () => { throw error; }, scriptedModel(() => ANSWER).model);
+			assert.equal(status, 200);
+			assert.deepEqual(shape(diag), [`${LISTENER} ${what}`, `${SESSION} ok`]);
+			assert.ok(lines[0]!.includes(what), "the log line carries the same classification");
+		}
+		const empty = await run(async () => "  ", scriptedModel(() => ANSWER).model);
+		assert.deepEqual(shape(empty.diag), [`${LISTENER} empty reply`, `${SESSION} ok`]);
+		const unread = await run(async () => "no braces at all", scriptedModel(() => ANSWER).model);
+		assert.deepEqual(shape(unread.diag), [`${LISTENER} reply not understood (length 16, no "{")`, `${SESSION} ok`]);
+	});
+
+	it("the listener's 6 seconds pass: a timeout step, then the backup", async (t: TestContext) => {
+		t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+		const hang: Model = ({ signal }) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("aborted"))));
+		const pending = run(hang, scriptedModel(() => ANSWER).model);
+		await new Promise((r) => setImmediate(r));
+		t.mock.timers.tick(VOICE_LISTENER_TIMEOUT_MS);
+		const { status, diag } = await pending;
+		assert.equal(status, 200);
+		assert.deepEqual(shape(diag), [`${LISTENER} timeout after 6 s`, `${SESSION} ok`]);
+		assert.equal(diag![0]!.ms, VOICE_LISTENER_TIMEOUT_MS, "the time that call took");
+	});
+
+	it("both fail: the listener's failure and the backup's, with the route's own code", async () => {
+		const failing = async () => { throw new InterpretFailure("model_failed", "503"); };
+		const both = await run(failing, failing);
+		assert.equal(both.status, 502);
+		assert.equal(both.body.code, "model_failed");
+		assert.deepEqual(shape(both.diag), [`${LISTENER} model failed: 503`, `${SESSION} model failed: 503`]);
+		const noKey = await run(failing, async () => { throw new InterpretFailure("no_key"); });
+		assert.equal(noKey.status, 503);
+		assert.deepEqual(shape(noKey.diag), [`${LISTENER} model failed: 503`, `${SESSION} no key`]);
+		const noModel = await run(null, async () => { throw new InterpretFailure("no_model"); });
+		assert.deepEqual(shape(noModel.diag), [`${SESSION} no model`]);
+	});
+
+	it("an empty reply asked again: three steps at most (the listener, the backup's first reply, its retry)", async () => {
+		let n = 0;
+		const retried = await run(async () => { throw new InterpretFailure("model_failed", "500"); }, scriptedModel(() => (n++ === 0 ? "" : ANSWER)).model);
+		assert.deepEqual(shape(retried.diag), [`${LISTENER} model failed: 500`, `${SESSION} empty reply, asked again`, `${SESSION} ok`]);
+		assert.equal(retried.diag!.length, 3);
+		const dead = await run(async () => { throw new InterpretFailure("model_failed", "500"); }, scriptedModel(() => "").model);
+		assert.equal(dead.status, 502);
+		assert.equal(dead.body.code, "empty_reply");
+		assert.deepEqual(shape(dead.diag), [`${LISTENER} model failed: 500`, `${SESSION} empty reply, asked again`, `${SESSION} model failed: the reply had no text`]);
+		assert.ok(dead.diag!.length <= 3);
+	});
+
+	it("the backup alone (no listener): its reading's classification", async () => {
+		assert.deepEqual(shape((await run(null, scriptedModel(() => "not json").model)).diag), [`${SESSION} reply not understood (length 8, no "{")`]);
+		assert.deepEqual(shape((await run(null, scriptedModel(() => '{"kind":"unclear"}').model)).diag), [`${SESSION} unclear`]);
+		assert.deepEqual(shape((await run(null, scriptedModel(() => ANSWER).model)).diag), [`${SESSION} ok`]);
+		const keep = setTimeout(() => undefined, 1000); // the route's own timer doesn't keep the process up
+		const timeout = await run(null, ({ signal }) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("aborted")))), { timeoutMs: 200 });
+		clearTimeout(keep);
+		assert.equal(timeout.status, 504);
+		assert.deepEqual(shape(timeout.diag), [`${SESSION} timeout after 0.2 s`]);
+	});
+
+	it("an idle lesson's answer carries it too", async () => {
+		const { diag } = await run(null, scriptedModel(() => '{"kind":"message","text":"go on"}').model, {}, idle.id, { text: "go on please", mode: "idle" });
+		assert.deepEqual(shape(diag), [`${SESSION} ok`]);
+	});
+
+	it("the 409 answers carry no diag, and neither do the refusals before the checks", async () => {
+		const model = scriptedModel(() => ANSWER).model;
+		const noCall = await readRaw(await voiceLessonInterpretResponse(req(teach.id, { text: "A", mode: "answer" }), teach.id, { model, liveCall: () => false }));
+		assert.equal(noCall.status, 409);
+		assert.equal(noCall.body.code, "no_call");
+		const noQuestion = await readRaw(await voiceLessonInterpretResponse(req(idle.id, { text: "A", mode: "answer" }), idle.id, { model, liveCall }));
+		const questionOpen = await readRaw(await voiceLessonInterpretResponse(req(teach.id, { text: "go on", mode: "idle" }), teach.id, { model, liveCall }));
+		const changed = await readRaw(await voiceLessonInterpretResponse(req(teach.id, { text: "A", mode: "answer", toolCallId: "call_other" }), teach.id, { model, liveCall }));
+		const bad = await readRaw(await voiceLessonInterpretResponse(req(teach.id, { text: "A", mode: "grade" }), teach.id, { model, liveCall }));
+		for (const [answer, code] of [[noQuestion, "no_question"], [questionOpen, "question_open"], [changed, "question_changed"]] as const) {
+			assert.equal(answer.status, 409);
+			assert.equal(answer.body.code, code);
+			assert.ok(!("diag" in answer.body), code);
+		}
+		assert.ok(!("diag" in bad.body));
+		// superseded and gone: the older request's 409.
+		let release: (v: string) => void = () => {};
+		const slow: Model = ({ signal }) => new Promise<string>((resolve, reject) => { release = resolve; signal.addEventListener("abort", () => reject(new Error("aborted"))); });
+		const first = voiceLessonInterpretResponse(req(teach.id, { text: "one", mode: "answer" }), teach.id, { model: slow, liveCall, log: () => {} });
+		await new Promise((r) => setImmediate(r));
+		const second = voiceLessonInterpretResponse(req(teach.id, { text: "two", mode: "answer" }), teach.id, { model: async () => ANSWER, liveCall, log: () => {} });
+		const older = await readRaw(await first);
+		assert.equal(older.status, 409);
+		assert.equal(older.body.code, "superseded");
+		assert.ok(!("diag" in older.body));
+		release(ANSWER);
+		await second;
+		const aborter = new AbortController();
+		const pending = voiceLessonInterpretResponse(new Request(`http://localhost/api/chats/${teach.id}/voice/interpret`, { method: "POST", headers: APP, body: JSON.stringify({ text: "x", mode: "answer" }), signal: aborter.signal }), teach.id, { model: ({ signal }) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("aborted")))), liveCall, log: () => {} });
+		await new Promise((r) => setImmediate(r));
+		aborter.abort();
+		const gone = await readRaw(await pending);
+		assert.equal(gone.body.code, "gone");
+		assert.ok(!("diag" in gone.body));
+	});
+
+	it("never the learner's words, the question, its options, the model's reply, a provider's text or a key", async () => {
+		const KEY = "sk-DIAG-MARKER-key-123456";
+		const failing = async () => { throw new InterpretFailure("model_failed", `401 Incorrect API key provided: ${KEY} SECRET-PROVIDER-TEXT "type":"invalid_request_error" the second one`); };
+		const runs = [
+			await run(failing, scriptedModel(() => `SECRET-REPLY not json ${KEY}`).model),
+			await run(async () => `SECRET-REPLY {"kind":"answer","options":[1],"confidence":null,"thinking":"SECRET-REPLY"}`, scriptedModel(() => "x").model),
+			await run(failing, async () => { throw Object.assign(new Error(`SECRET-PROVIDER-TEXT ${KEY}`), { code: "ECONNRESET" }); }),
+			await run(failing, scriptedModel(() => "").model),
+		];
+		for (const { diag, body, lines } of runs) {
+			const text = JSON.stringify(diag);
+			for (const secret of ["SECRET-SAID", "SECRET-REPLY", "SECRET-PROVIDER-TEXT", "DIAG-MARKER", "the second one", "Why does a longer wire", "More collisions", "Voltage drops", "collide", "SECRET-EXPLANATION"]) {
+				assert.ok(!text.includes(secret), `${secret} in diag`);
+			}
+			assert.ok(Array.isArray(diag) && diag.length >= 1 && diag.length <= 3);
+			for (const step of diag!) assert.deepEqual(Object.keys(step).sort(), ["by", "ms", "what"]);
+			void body; void lines;
 		}
 	});
 });
