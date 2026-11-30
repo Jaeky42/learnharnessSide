@@ -286,7 +286,7 @@ What was built, in short:
 
 ## The voice's delegation with a question open, as built
 
-Commit `47b1e1d`, on the working branch `claude/brave-knuth-kt24vk`; **not yet on the server's branch, not tried on the real service.** The owner's decision is row 29 of the table above; the plan and both texts were approved ("Approve, push when verified"). The detail of how it works now is in `docs/fork/voice.md`, "Hearing the learner".
+Commit `47b1e1d`. **On the server's branch; not tried on the real service.** The owner's decision is row 29 of the table above; the plan and both texts were approved ("Approve, push when verified"). The detail of how it works now is in `docs/fork/voice.md`, "Hearing the learner".
 
 **What the readout showed.** The owner's screenshot of the hidden readout from a real call:
 
@@ -326,7 +326,8 @@ What was built, in short:
 ### Checked, and not
 
 - **Checked by the builder:** `tests/voice-ear.test.ts` 92 pass, `voice-view-ui` 32, `voice-lesson-call` 23, `voice-speak` 20, `voice-debug` 50; the other voice test files and `sign-out-storage` passing; lint 0 errors; typecheck clean from a clean cache. A stale `tsconfig.tsbuildinfo` gave a false TS2589 in `src/core/plugin-view-context.ts` until it was removed; delete it before reading that error as real.
-- **An independent verification is under way.**
+- **Independent verification (a test-verifier that wrote none of the code): pass, no defects.** Typecheck clean from a clean cache, lint 0 errors, every voice test file passing, and the full suite without `tests/safe-fetch.test.ts` (a known hang): 8,108 of 8,117 pass, the 4 failures all on the known list in `development.md`. In a real browser at 390 x 844 with a scripted call that raises `session.delegation.created`: the owner's case (a delegation while the learner is still saying they have no idea: the utterance not cut, one interpret request with the whole sentence, sent as "I don't know", no side question, one silent close bound to the delegation's id with the exact text); a delegation just after the reading, 1.5 seconds after it, and before an utterance that begins 2 seconds later; a `thinking` reading and a model failure (the words stay in the box, nothing said, closed silently); a fixed-rule answer with a delegation 300 ms later; a `question` reading with a delegation (exactly one side question, its answer bound to the delegation's id, the words out of the box) and with none (the page asks after about 4.3 seconds); two delegations for one utterance; a delegation with nobody speaking; a question answered in words (nothing cut, both sentences in "Your answer"); no question open (the delegation takes the words, as before); and a marker phrase in every utterance that appears in no readout line and no close.
+- **Not run by it:** the 30-second limit and the 15 and 4 second windows at their exact boundaries.
 - **Not checked:** the real voice service (the voice obeying the new sentence and the silent note, the owner's two failed phrasings now read), a real call on the iPhone.
 
 ## The two texts, approved by the owner
