@@ -336,3 +336,14 @@ Status: **Phases 1–4 done (server mode, sign-in on the server, phone layouts, 
 - **The image workflow's run for the pushed commit** (run 138, `04363b9`) succeeded at its second attempt: the first failed at the registry's push with "unknown blob", after the build and every test had passed, and its failed job was run again.
 - **The way back:** the server image tagged for `f5db7c3`; `git revert b7af90f`.
 - **The owner's word:** "push", after seeing a screenshot of the readout and being told it is hidden unless tapped three times and is removed once voice works.
+
+### Voice in a lesson: the listener decides what is a question for the tutor (the server's branch only, no release)
+
+- **What the readout showed.** The owner's screenshot from a real call, with the hidden readout on: `#7 reading 200 thinking 1083ms | openai:gpt-6-luna ok 979ms`, then `#8 heard 8w claim answer` and `#9 heard 6w claim answer`. So GPT-6 Luna works on the owner's key in about a second (the fast listener's first confirmation on the real service), and the two attempts to answer in other words never reached it: the voice raised a delegation, the page took the utterance under way and asked the Tutor, and the Tutor said it couldn't select an option ("if i phrased it in any other way then she'd just say that she can't select it for me"). "I don't know" said exactly had been taken by a fixed rule. "Don't interrupt" was on in that call. The code read and the production build with a stand-in for OpenAI had not found this: the stand-in never raised a delegation.
+- **What went:** with a question open a delegation takes no words. It is held, bound to one utterance, and ends by that utterance's handling: the Tutor for a reading of "question", a silent note bound to its id otherwise. The question note gained a sentence telling the voice not to hand over what the learner says about the question. With no question open, nothing changed.
+- **Where:** `claude/pensive-goldberg-7dty2m` only, a fast-forward from `04363b9`. `side-tutor` was not pushed; no release.
+- **Commits:** `47b1e1d`, with docs commits.
+- **Checked before it went:** the builder's tests, and an independent verification that passed with no defects ("The voice's delegation with a question open, as built", "Checked, and not" in `plans/voice-session-plan.md`).
+- **Never tried:** the real voice service: whether the voice still raises delegations for answers, whether the silent note keeps it quiet, and what it says while a delegation is held.
+- **The way back:** the server image tagged for `04363b9`; `git revert 47b1e1d`.
+- **The owner's word:** decision 29 with its two texts, and the push approved in advance for a build that passes independent verification ("Approve, push when verified").
