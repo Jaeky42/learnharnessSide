@@ -76,6 +76,7 @@ Newest first. "Not recorded": the docs give none.
 **Left in the code until the owner answers**
 
 - The temporary keyboard readout, `components/phone/keyboard-debug.ts` (typing `kbdebug`), still in the code: to be removed once the iPhone confirms the keyboard-up marker. `phone-and-tablet.md`, "Screens", the bullet "With the keyboard up the question gets the room".
+- The voice view's hidden readout (three taps on its status line) and the `diag` field of the interpreter's answers, marked `FORK (voice debug)`: to be removed once voice works on the owner's server. `voice.md`, "The hidden readout (temporary)".
 - `ACCOUNTS_FILE_DAMAGED_PLACEHOLDER` in `src/core/account-screens.ts`, marked `TODO(owner wording)`: the page shown while the accounts file is damaged has no approved sentence. `server.md`, "Rulings made while building (for the owner to review)".
 
 **Not confirmed, or only the owner's devices or the real server can show**
