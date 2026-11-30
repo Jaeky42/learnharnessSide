@@ -333,5 +333,6 @@ Status: **Phases 1–4 done (server mode, sign-in on the server, phone layouts, 
 - **Where:** `claude/pensive-goldberg-7dty2m` only, a fast-forward from `f5db7c3`. `side-tutor` was not pushed; no release.
 - **Commits:** `b7af90f` (the readout and `diag`), with docs commits.
 - **Checked before it went:** the builder's tests; an independent browser verification at 390 x 844 ("The hidden readout (temporary)" in `voice.md`). Its one finding is left as it is: with the readout on and a long "Your thinking" text, Submit answer has to be scrolled to.
+- **The image workflow's run for the pushed commit** (run 138, `04363b9`) succeeded at its second attempt: the first failed at the registry's push with "unknown blob", after the build and every test had passed, and its failed job was run again.
 - **The way back:** the server image tagged for `f5db7c3`; `git revert b7af90f`.
 - **The owner's word:** "push", after seeing a screenshot of the readout and being told it is hidden unless tapped three times and is removed once voice works.
