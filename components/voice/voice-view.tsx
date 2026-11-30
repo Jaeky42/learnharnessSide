@@ -16,7 +16,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { HandIcon, MicIcon, MicOffIcon } from "lucide-react";
+import { EarOffIcon, MicIcon, MicOffIcon } from "lucide-react";
 import {
 	callFigure,
 	DELEGATION_FAILED_NOTE,
@@ -607,7 +607,7 @@ export function VoiceView(props: VoiceViewProps) {
 					data-testid="voice-no-interrupt"
 					data-voice="no-interrupt"
 				>
-					<HandIcon className="size-4" aria-hidden />
+					<EarOffIcon className="size-4" aria-hidden />
 					{/* On a narrow phone the icon alone; the words stay for screen readers and the tooltip. */}
 					<span className="max-[480px]:sr-only">{VOICE_NO_INTERRUPT_LABEL}</span>
 				</button>
