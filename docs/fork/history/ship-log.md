@@ -348,3 +348,13 @@ Status: **Phases 1–4 done (server mode, sign-in on the server, phone layouts, 
 - **Never tried:** the real voice service: whether the voice still raises delegations for answers, whether the silent note keeps it quiet, and what it says while a delegation is held.
 - **The way back:** the server image tagged for `04363b9`; `git revert 47b1e1d`.
 - **The owner's word:** decision 29 with its two texts, and the push approved in advance for a build that passes independent verification ("Approve, push when verified").
+
+### Voice in a lesson: the "Don't interrupt" icon (the server's branch only, no release)
+
+- **What went:** the button's icon is a crossed-out ear (lucide's `EarOffIcon`) in place of the hand. Nothing else changed.
+- **Why:** the owner, after a call on which the delegation fix held ("it seems to be working"): "is there another icon we can use for the don't interrupt mode? it doesn't really make sense. draft 5 icons". Five drafts were shown in the button row, off and on (a crossed-out ear, a shield, a moon, a no-entry sign, a crossed-out speech bubble); the owner: "i think the ear is best".
+- **Where:** `claude/pensive-goldberg-7dty2m` only, a fast-forward from `3a2ae76`. `side-tutor` was not pushed; no release.
+- **Commits:** `3f1298c`.
+- **Checked before it went:** `tests/voice-view-ui.test.tsx` (32 pass), typecheck from a clean cache, lint on the file.
+- **The way back:** `git revert 3f1298c`.
+- **The owner's word:** "Yes, push it".
