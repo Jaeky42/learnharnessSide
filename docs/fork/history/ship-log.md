@@ -357,4 +357,5 @@ Status: **Phases 1–4 done (server mode, sign-in on the server, phone layouts, 
 - **Commits:** `3f1298c`.
 - **Checked before it went:** `tests/voice-view-ui.test.tsx` (32 pass), typecheck from a clean cache, lint on the file.
 - **The way back:** `git revert 3f1298c`.
+- **The image workflow:** run 140, for the pushed commit `b08bd30`, succeeded at its first attempt: the tests, the image built and published as `:dev`, and the `deploy` job.
 - **The owner's word:** "Yes, push it".
