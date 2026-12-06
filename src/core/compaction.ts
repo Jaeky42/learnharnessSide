@@ -38,7 +38,7 @@ import type { PlanTree } from "./contracts/plan.ts";
 import { derivePlanStatusesLh, derivedNodeStatus } from "./contracts/plan.ts";
 import { COMPACTED_HISTORY_HEADER } from "./contracts/chat.ts";
 import type { LhMessage, LhMarkerMessage } from "./native-messages.ts";
-import { newMessageId, userFacingTextOf } from "./native-messages.ts";
+import { newMessageId } from "./native-messages.ts";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { Api, AssistantMessage, Model, ToolResultMessage, SystemMessage } from "@earendil-works/pi-ai";
 
@@ -324,12 +324,20 @@ export function keptIndexFor(messages: readonly LhMessage[], marker: LhMarkerMes
 
 // ─── the summarizer input (pi's mirror: labeled text, truncated results) ─────
 
-const DRAWING_MARKER = "[drawing attached]";
-
-/** One marker per image block of an array content. */
-function imageMarkers(content: unknown): string[] {
-	if (!Array.isArray(content)) return [];
-	return content.filter((b) => b && typeof b === "object" && (b as { type?: unknown }).type === "image").map(() => DRAWING_MARKER);
+function userContentToSummaryText(content: unknown): string {
+	if (typeof content === "string") return citationsToReadableText(content);
+	if (!Array.isArray(content)) return "";
+	const parts: string[] = [];
+	for (const block of content as Array<string | { type?: string; text?: string }>) {
+		if (typeof block === "string") {
+			if (block) parts.push(citationsToReadableText(block));
+		} else if (block?.type === "text" && typeof block.text === "string" && block.text) {
+			parts.push(citationsToReadableText(block.text));
+		} else if (block?.type === "image") {
+			parts.push("[image]");
+		}
+	}
+	return parts.join("\n");
 }
 
 /** Serialize a message span as labeled text for the summarizer. Tool
@@ -340,14 +348,7 @@ export function serializeForSummary(messages: readonly LhMessage[]): string {
 	for (const m of messages) {
 		const role = (m as { role?: string }).role;
 		if (role === "user") {
-			// Array content (a message sent with a Drawing Pad picture) is not a string: read its text
-			// array-safely and mark each picture, so serialization never throws and no base64 leaks.
-			const content = (m as { content: unknown }).content;
-			if (typeof content === "string") lines.push(`[LEARNER] ${citationsToReadableText(content)}`);
-			else {
-				const parts = [citationsToReadableText(userFacingTextOf(content).join("\n")), ...imageMarkers(content)].filter((p) => p !== "");
-				lines.push(`[LEARNER] ${parts.join(" ")}`);
-			}
+			lines.push(`[LEARNER] ${userContentToSummaryText((m as { content?: unknown }).content)}`);
 		} else if (role === "assistant") {
 			const assistant = m as AssistantMessage;
 			const blocks: string[] = [];
@@ -361,7 +362,7 @@ export function serializeForSummary(messages: readonly LhMessage[]): string {
 		} else if (role === "toolResult") {
 			const result = m as ToolResultMessage;
 			const text = result.content
-				.map((c) => (c.type === "text" ? c.text : c.type === "image" ? DRAWING_MARKER : JSON.stringify(c)))
+				.map((c) => (c.type === "text" ? c.text : JSON.stringify(c)))
 				.join("\n");
 			lines.push(
 				`[RESULT for ${result.toolName}${result.isError ? " (error)" : ""}] ${

@@ -119,7 +119,7 @@ describe("the guard: the names the phone rules rely on", () => {
 		const names = new Set([...css.matchAll(/\.([a-z][\w-]*)|\[([a-z-]+)/g)].map((m) => m[1] ?? m[2]!).filter((n) => n !== "lh-electron"));
 		assert.ok(names.size >= 6);
 		for (const name of names) assert.ok(pluginSource.includes(name) || host.includes(name), `${name} is no longer in the plugin or the host`);
-		assert.match(read("components/md-blocks.tsx"), /data-testid="md-code" data-lh-rich-fence=\{!displayOnly && isRichDrawingLanguage\(language\) \? "" : undefined\}/);
+		assert.match(read("components/md-blocks.tsx"), /data-testid="md-code" data-lh-rich-fence=\{!displayOnly && !passive && isRichDrawingLanguage\(language\) \? "" : undefined\}/);
 		assert.match(read("app/layout.tsx"), /<body className="min-h-dvh antialiased" data-lh-rich-code-blocks=\{richCodeBlocks \? "on" : undefined\}>/);
 		assert.match(read("components/phone/rich-drawing-frame.tsx"), /data-lh-rich-state=\{state\}/);
 	});
