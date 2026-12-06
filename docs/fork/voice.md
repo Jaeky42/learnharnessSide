@@ -401,7 +401,7 @@ A toggle in the voice view for noise in a public place. With it on, the voice ke
 ### Rulings, limits and open items
 
 - **Rulings made while building (for the owner to review):** the note goes to the teacher agent only (not the prober, never practice), on the first request of a turn.
-- **Known limits:** the note is a trailing user message after a tool result, which Anthropic's and OpenAI's own APIs take; other compatible endpoints were not tried. The teacher may still mention it, although the note asks it not to. Whether a model keeps a step to three to five sentences with a formula-heavy topic is untried.
+- **Known limits:** a teacher step that follows the prober's hand-over during a voice call has no note, because the hand-over wakes the teacher without the per-turn flag (found by a review at the merge with the 0.8.0 round; the 0.8.0 round did not cause it). The note is a trailing user message after a tool result, which Anthropic's and OpenAI's own APIs take; other compatible endpoints were not tried. The teacher may still mention it, although the note asks it not to. Whether a model keeps a step to three to five sentences with a formula-heavy topic is untried.
 - **Not checked:** a real model given the note; the lesson's text view after a turn written under it.
 - Checked: `tests/voice-teacher-note.test.ts`.
 
