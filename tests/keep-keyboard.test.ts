@@ -33,6 +33,9 @@ const dom = parseHTML(`<html><body>
 		<input id="range-off" type="range" min="0" max="100" step="1" value="50" disabled />
 		<div id="bubble" data-phone="tutor-bubble"><span id="bubble-icon"></span></div>
 		<div class="cm-editor"><div id="cm" contenteditable="true"></div></div>
+		<div id="code-question" data-lh-code-question=""><p id="code-question-text">Write square.</p></div>
+		<div class="lh-coding-question"><div class="cm-editor"><div id="code" class="cm-content" contenteditable="true"><div id="code-line" class="cm-line">x</div></div></div></div>
+		<div id="code-indent" data-phone="code-indent"><button id="indent" aria-label="Indent"><svg id="indent-icon"></svg></button></div>
 	</div>
 	<div data-phone="tutor-sheet" id="sheet">
 		<div id="sheet-bar"><button id="sheet-minimize">Minimize</button></div>
@@ -131,6 +134,19 @@ describe("which presses keep the keyboard", () => {
 		assert.equal(keepsKeyboard(el("ask"), el("ask")), false);
 		assert.equal(keepsKeyboard(el("ask"), el("sheet-minimize")), false);
 		assert.equal(keepsKeyboard(el("ask"), el("send")), false, "the lesson's dock is another block");
+	});
+	it("Coding questions on a phone: the indent row and the one-line question beside the code editor keep it; the editor itself is native", () => {
+		// The code editor is CodeMirror's content element (contenteditable).
+		Object.defineProperty(el("code"), "isContentEditable", { configurable: true, value: true });
+		assert.equal(keepsKeyboard(el("code"), el("indent")), true, "the row is inside the dock (coding-questions-touch.tsx)");
+		assert.equal(keepsKeyboard(el("code"), el("indent-icon")), true);
+		assert.equal(keepsKeyboard(el("code"), el("code-question-text")), true, "a tap on the one-line question");
+		assert.equal(keepsKeyboard(el("code"), el("send")), true, "Submit");
+		assert.equal(keepsKeyboard(el("code"), el("code-line")), false, "a press in the editor moves its cursor natively");
+		assert.equal(keepsKeyboard(el("code"), el("top-button")), false);
+		const row = readFileSync(path.resolve(import.meta.dirname, "../components/phone/coding-questions-touch.tsx"), "utf8");
+		assert.match(row, /createPortal\(\s*<div data-phone="code-indent"/);
+		assert.match(row, /CODE_DOCK = '\[data-phone="dock"\]'/, "portalled into the dock block, a kept block");
 	});
 	it("names its blocks as the code and the Tutor's markup do", () => {
 		assert.equal(KEEP_BLOCKS, '[data-phone="dock"], [data-phone="tutor-typing"]');

@@ -1,0 +1,150 @@
+/*
+ * CODING QUESTIONS ON A PHONE (fork-owned, like phone.css; the owner's
+ * decisions 12-14 at the upstream 0.8.0 merge).
+ *
+ * The phone layout of upstream's Coding questions plugin
+ * (plugins/coding-questions/src): its code editor in the dock, for a
+ * teaching question and a practice problem, and its answered cards in the
+ * lesson.
+ *
+ * The law, pinned by tests/phone-layout.test.ts: EVERY rule in this file
+ * sits inside @media (max-width: 639.98px) AND under html:not(.lh-electron),
+ * so nothing here can apply on a computer, a tablet or in the desktop app.
+ * Unlayered, like phone.css. Loaded by app/layout.tsx. Every rule is more
+ * specific than the plugin's own (html:not(...) plus the plugin's selector).
+ *
+ * These rules hang on upstream's markup: the plugin's class names and the
+ * host's docks (components/plugin-question-dock.tsx, practice-dock.tsx,
+ * chat.tsx's dock block). tests/phone-coding-questions.test.tsx fails when
+ * one of them disappears upstream, or when this file grows a hook it
+ * doesn't list.
+ *
+ * The typing state (body[data-lh-code-typing], [data-lh-code-question]) and
+ * the indent row ([data-phone="code-indent"]) are set by
+ * components/phone/coding-questions-touch.tsx, on a touch phone only.
+ *
+ * The numbers to tune are the custom properties in the first rule.
+ */
+
+@media (max-width: 639.98px) {
+	html:not(.lh-electron) body {
+		/* The editor's share of the visible screen while the keyboard is down
+		   (the plugin's own cap is 40vh, which ignores the keyboard). */
+		--lh-coding-editor-share: 0.4;
+		/* While typing, the editor fills the visible screen less the top bar
+		   (phone.css's height for it) and everything in the dock that isn't
+		   the editor's scrolling part: the label, the one-line question, the
+		   editor's header, Submit's row, the stats row, the indent row and
+		   their spacing. A guess to tune on the iPhone; when it is too small
+		   the dock scrolls and Submit still stays in view (sticky, below). */
+		--lh-coding-topbar: calc(3.75rem + var(--lh-safe-top, env(safe-area-inset-top, 0px)));
+		--lh-coding-typing-chrome: 18.5rem;
+		/* The least the editor shows while typing: four lines. */
+		--lh-coding-editor-min: 6.4em;
+		/* The touch areas of the plugin's text buttons. */
+		--lh-coding-touch: 2.5rem;
+	}
+
+	/* ── The editor in the dock ──────────────────────────────────────────
+	   16 px text, or iPhone Safari zooms in on every tap (phone.css leaves
+	   CodeMirror out of its 16 px rule). The gutter follows the code. Long
+	   lines scroll sideways inside the editor (the plugin's own behaviour,
+	   decision 12); the frame never grows past the dock. */
+	html:not(.lh-electron) [data-phone="dock"] .lh-coding-question .cm-editor {
+		font-size: 16px;
+	}
+	html:not(.lh-electron) .lh-coding-question {
+		min-width: 0;
+		max-width: 100%;
+	}
+	/* Keyboard down: the plugin's cap, with the visible screen in place of 40vh. */
+	html:not(.lh-electron) [data-phone="dock"] .lh-coding-question .cm-scroller {
+		max-height: min(24em, calc(var(--lh-vvh, 100dvh) * var(--lh-coding-editor-share)));
+	}
+
+	/* ── While typing code (decision 14) ─────────────────────────────────
+	   The editor gets the room. */
+	html:not(.lh-electron) body[data-lh-code-typing] [data-phone="dock"] .lh-coding-question .cm-scroller {
+		height: max(var(--lh-coding-editor-min), calc(var(--lh-vvh, 100dvh) - var(--lh-coding-topbar) - var(--lh-coding-typing-chrome)));
+		min-height: 0;
+		max-height: none;
+	}
+	/* The question's text: one line, cut with an ellipsis, a small chevron
+	   at its end; tapped, in full ("open"), the chevron turned up. */
+	html:not(.lh-electron) body[data-lh-code-typing] [data-phone="dock"] [data-lh-code-question] {
+		position: relative;
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 1;
+		line-clamp: 1;
+		overflow: hidden;
+		padding-right: 1.25rem;
+		cursor: pointer;
+	}
+	html:not(.lh-electron) body[data-lh-code-typing] [data-phone="dock"] [data-lh-code-question] > * {
+		margin-block: 0;
+	}
+	html:not(.lh-electron) body[data-lh-code-typing] [data-phone="dock"] [data-lh-code-question="open"] {
+		display: block;
+		-webkit-line-clamp: none;
+		line-clamp: none;
+		overflow: visible;
+	}
+	html:not(.lh-electron) body[data-lh-code-typing] [data-phone="dock"] [data-lh-code-question]::after {
+		content: "";
+		position: absolute;
+		top: 0.45em;
+		right: 0.25rem;
+		width: 0.4rem;
+		height: 0.4rem;
+		border-right: 1.5px solid var(--muted-foreground);
+		border-bottom: 1.5px solid var(--muted-foreground);
+		transform: rotate(45deg);
+	}
+	html:not(.lh-electron) body[data-lh-code-typing] [data-phone="dock"] [data-lh-code-question="open"]::after {
+		top: 0.65em;
+		transform: rotate(-135deg);
+	}
+	/* "Your thinking" (a question's and a practice problem's) steps aside,
+	   still mounted: its label and its box go, the row with Submit stays.
+	   So does "Thinking while reading". */
+	html:not(.lh-electron) body[data-lh-code-typing] [data-phone="dock"] :is([data-testid="plugin-question-dock"] [data-testid="thinking-field"], [data-testid="plugin-problem-dock"] [data-testid="practice-thinking-field"]) > :not(:last-child),
+	html:not(.lh-electron) body[data-lh-code-typing] [data-phone="dock"] [data-testid="reading-thinking-field"] {
+		display: none;
+	}
+	/* Submit stays in view: its row is pinned to the bottom of the dock when
+	   the dock has to scroll. The shell clips without becoming a scroll box
+	   of its own (overflow: clip), so the pin follows the dock's scrolling. */
+	html:not(.lh-electron) body[data-lh-code-typing] [data-phone="dock"] [data-attachment-composer]:has([data-testid="plugin-question-dock"], [data-testid="plugin-problem-dock"]) {
+		overflow: clip;
+	}
+	html:not(.lh-electron) body[data-lh-code-typing] [data-phone="dock"] :is([data-testid="plugin-question-dock"] form, [data-testid="plugin-problem-dock"] [data-testid="practice-thinking-field"]) {
+		position: sticky;
+		bottom: 0;
+		z-index: 1;
+		background: var(--card);
+	}
+	/* The indent row (decision 13): slim, at the bottom of the dock, just
+	   above the keyboard. Its buttons are 40 × 40. */
+	html:not(.lh-electron) [data-phone="dock"] > [data-phone="code-indent"] {
+		padding-top: 0.25rem;
+	}
+
+	/* ── The answered cards in the lesson ────────────────────────────────
+	   "Test output" and "Model solution" keep their look with 40 px touch
+	   areas. The code and the output stay in their own boxes. */
+	html:not(.lh-electron) .lh-coding-disclosure {
+		margin-top: 0;
+	}
+	html:not(.lh-electron) .lh-coding-disclosure > button {
+		display: inline-flex;
+		align-items: center;
+		min-height: var(--lh-coding-touch);
+		margin-inline: -0.5rem;
+		padding-inline: 0.5rem;
+	}
+	html:not(.lh-electron) :is([data-testid="plugin-question-answered"], [data-testid="plugin-problem-submitted"]) {
+		min-width: 0;
+		max-width: 100%;
+	}
+}

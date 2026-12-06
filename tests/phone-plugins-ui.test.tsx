@@ -3,11 +3,14 @@
  * docs/fork/plans/phone-plugins-plan.md). Flashcards and Rich code blocks are
  * phone-ready: Flashcards' session-list entry and page show, and Settings
  * lists Core plugins, from which both plugins' own pages open (their back
- * arrow returns there). Every other plugin stays hidden: its page reads
- * "Open this on a computer.", its Settings page doesn't open, and on the Core
- * plugins page it reads "Disabled", its switch off and greyed, its settings
- * button hidden. On the server's site Obsidian is a group inside Cloud on a
- * phone. Plugin questions and problems stay parked, and the phone's
+ * arrow returns there). Coding questions is phone-ready too (the upstream
+ * 0.8.0 merge): its switch works, with no settings button (it has no
+ * settings page), and its questions and practice problems are answered on a
+ * phone. Every other plugin stays hidden: its page reads "Open this on a
+ * computer.", its Settings page doesn't open, and on the Core plugins page
+ * it reads "Disabled", its switch off and greyed, its settings button
+ * hidden. On the server's site Obsidian is a group inside Cloud on a phone.
+ * Every other plugin's questions and problems stay parked, and the phone's
  * Enter rule holds in upstream's new text boxes. The phone layout is played
  * by a scripted matchMedia; everything else is the real components. The
  * sentences here are the owner's wording.
@@ -55,7 +58,7 @@ Object.assign(globalThis, {
 const restoreModalDom = installModalDom(dom);
 const { createRoot } = await import("react-dom/client");
 const { renderToStaticMarkup } = await import("react-dom/server");
-const { DISMISS_PLUGIN_QUESTION_TEXT, isPhoneReadyPlugin, PARKED_PLUGIN_PROBLEM_TEXT, PARKED_PLUGIN_QUESTION_TEXT, PHONE_READY_PLUGINS, PHONE_SIDEBAR_ENTRIES, PLUGIN_PAGE_PHONE_TEXT } = await import("../components/phone/phone-plugins.ts");
+const { DISMISS_PLUGIN_QUESTION_TEXT, isPhoneReadyPlugin, PHONE_ANSWERABLE_PLUGINS, PHONE_SETTINGS_PAGES, PARKED_PLUGIN_PROBLEM_TEXT, PARKED_PLUGIN_QUESTION_TEXT, PHONE_READY_PLUGINS, PHONE_SIDEBAR_ENTRIES, PLUGIN_PAGE_PHONE_TEXT } = await import("../components/phone/phone-plugins.ts");
 const { PhonePluginPage } = await import("../components/phone/phone-plugin-page.tsx");
 const { PhonePluginProblemDock, PhonePluginQuestionDock } = await import("../components/phone/parked-plugin-question.tsx");
 const { SettingsDialogBody, SettingsDialogProvider, useSettingsDialog } = await import("../components/settings/settings-dialog.tsx");
@@ -149,11 +152,13 @@ function withPlugins(children: React.ReactNode, off: string[] = []) {
 }
 
 describe("the phone-ready plugins", () => {
-	it("are Flashcards and Rich code blocks, and only Flashcards' session-list entry shows", () => {
-		assert.deepEqual(PHONE_READY_PLUGINS, ["flashcards", "rich-code-blocks"]);
-		assert.equal(isPhoneReadyPlugin("flashcards"), true);
-		assert.equal(isPhoneReadyPlugin("rich-code-blocks"), true);
-		for (const other of ["drawing-pad", "coding-questions", "ui-showcase", "fixture"]) assert.equal(isPhoneReadyPlugin(other), false, other);
+	it("are Flashcards, Rich code blocks and Coding questions, and only Flashcards' session-list entry shows", () => {
+		assert.deepEqual(PHONE_READY_PLUGINS, ["flashcards", "rich-code-blocks", "coding-questions"]);
+		for (const id of PHONE_READY_PLUGINS) assert.equal(isPhoneReadyPlugin(id), true, id);
+		for (const other of ["drawing-pad", "ui-showcase", "fixture"]) assert.equal(isPhoneReadyPlugin(other), false, other);
+		// Only Coding questions' questions and problems are answered on a phone; it has no settings page.
+		assert.deepEqual(PHONE_ANSWERABLE_PLUGINS, ["coding-questions"]);
+		assert.deepEqual(PHONE_SETTINGS_PAGES, ["flashcards", "rich-code-blocks"]);
 		assert.deepEqual(PHONE_SIDEBAR_ENTRIES, ["flashcards/open-sidebar"]);
 	});
 
@@ -376,20 +381,39 @@ describe("Core plugins on a phone", () => {
 	/** The row's quiet line under its name (SettingsRow's hint). */
 	const hint = (id: string) => row(id).querySelector("span.min-w-0 > span:nth-child(2)")?.textContent;
 
-	it("Coding questions and Drawing Pad read as off: \"Disabled\", greyed switches that show off and can't be changed, and no settings button (owner's ask)", async () => {
+	it("Drawing Pad reads as off: \"Disabled\", a greyed switch that shows off and can't be changed, and no settings button (owner's ask)", async () => {
 		layout = "touch";
-		// Drawing Pad is on, Coding questions off: both read the same on a phone.
-		await openCorePlugins(["coding-questions"]);
-		for (const id of ["drawing-pad", "coding-questions"]) {
-			assert.equal(hint(id), "Disabled", id);
-			assert.equal(toggle(id).hasAttribute("disabled"), true, id);
-			assert.equal(toggle(id).getAttribute("aria-checked"), "false", `${id} shows off`);
-			assert.equal(toggle(id).parentElement?.getAttribute("data-phone"), "plugin-locked", `${id} is greyed (app/phone.css)`);
-			assert.equal(gear(id), null, `${id} has no settings button`);
-			await press(toggle(id));
-			assert.equal(toggle(id).getAttribute("aria-checked"), "false", `${id} is unchanged`);
-		}
+		// Drawing Pad is on: it reads off on a phone all the same.
+		await openCorePlugins();
+		const id = "drawing-pad";
+		assert.equal(hint(id), "Disabled", id);
+		assert.equal(toggle(id).hasAttribute("disabled"), true, id);
+		assert.equal(toggle(id).getAttribute("aria-checked"), "false", `${id} shows off`);
+		assert.equal(toggle(id).parentElement?.getAttribute("data-phone"), "plugin-locked", `${id} is greyed (app/phone.css)`);
+		assert.equal(gear(id), null, `${id} has no settings button`);
+		await press(toggle(id));
+		assert.equal(toggle(id).getAttribute("aria-checked"), "false", `${id} is unchanged`);
 		assert.deepEqual(switched, [], "nothing was switched or written");
+	});
+
+	it("Coding questions: a working switch that reads Enabled or Disabled truthfully, and no settings button (it has no settings page)", async () => {
+		layout = "touch";
+		await openCorePlugins();
+		const id = "coding-questions";
+		assert.equal(hint(id), "Enabled");
+		assert.equal(toggle(id).getAttribute("aria-checked"), "true");
+		assert.equal(toggle(id).hasAttribute("disabled"), false);
+		assert.notEqual(toggle(id).parentElement?.getAttribute("data-phone"), "plugin-locked");
+		assert.equal(gear(id), null, "no settings button that would land on the list");
+		await press(toggle(id));
+		assert.deepEqual(switched, ["/api/plugins/coding-questions"], "the switch writes, as on a computer");
+		for (const { root, host } of roots.splice(0)) { await act(async () => root.unmount()); host.remove(); }
+
+		await openCorePlugins(["coding-questions"]);
+		assert.equal(hint(id), "Disabled");
+		assert.equal(toggle(id).getAttribute("aria-checked"), "false");
+		assert.equal(toggle(id).hasAttribute("disabled"), false);
+		assert.equal(gear(id), null);
 	});
 
 	it("a locked plugin that is on still reads \"Enabled\", switched on, on a computer", async () => {
@@ -425,7 +449,7 @@ describe("Core plugins on a phone", () => {
 		for (const { root, host } of roots.splice(0)) { await act(async () => root.unmount()); host.remove(); }
 		layout = "touch";
 		const phone = (await openCorePlugins()).textContent;
-		assert.equal(phone, computer!.replace("Drawing PadEnabled", "Drawing PadDisabled").replace("Coding questionsEnabled", "Coding questionsDisabled"));
+		assert.equal(phone, computer!.replace("Drawing PadEnabled", "Drawing PadDisabled"));
 		assert.notEqual(phone, computer);
 	});
 
@@ -518,6 +542,19 @@ describe("a plugin question on a phone is parked", () => {
 		assert.match(html, /data-testid="plugin-question-dock"/);
 		assert.doesNotMatch(html, /plugin-question-parked/);
 	});
+
+	it("a Coding questions question is upstream's dock on a phone: not parked", async () => {
+		layout = "touch";
+		calls.length = 0;
+		const host = await mount(withPlugins(<PhonePluginQuestionDock {...props} snapshot={{ ...snapshot, pluginId: "coding-questions" }} />));
+		assert.ok(host.querySelector('[data-testid="plugin-question-dock"]'), "upstream's dock");
+		assert.equal(host.querySelector('[data-testid="plugin-question-parked"]'), null);
+		assert.doesNotMatch(host.textContent ?? "", /needs a bigger screen/);
+		// Drawing Pad's (any other plugin's) is still parked.
+		const other = await mount(withPlugins(<PhonePluginQuestionDock {...props} snapshot={{ ...snapshot, pluginId: "drawing-pad" }} />));
+		assert.equal(other.querySelector('[data-testid="plugin-question-parked"] [role="status"]')?.textContent, PARKED_PLUGIN_QUESTION_TEXT);
+		assert.equal(other.querySelector('[data-testid="plugin-question-dock"]'), null);
+	});
 });
 
 describe("a plugin's practice problem on a phone is parked", () => {
@@ -545,6 +582,15 @@ describe("a plugin's practice problem on a phone is parked", () => {
 		const host = await mount(withPlugins(<PhonePluginProblemDock {...props} />));
 		assert.equal(host.querySelector('[data-testid="plugin-problem-parked"]'), null);
 		assert.ok(host.innerHTML.length > 0, "upstream's dock rendered");
+	});
+
+	it("a Coding questions problem is upstream's dock on a phone: not parked", async () => {
+		layout = "touch";
+		const host = await mount(withPlugins(<PhonePluginProblemDock {...props} snapshot={{ ...props.snapshot, pluginId: "coding-questions" }} />));
+		assert.ok(host.querySelector('[data-testid="plugin-problem-dock"]'), "upstream's dock");
+		assert.equal(host.querySelector('[data-testid="plugin-problem-parked"]'), null);
+		const other = await mount(withPlugins(<PhonePluginProblemDock {...props} snapshot={{ ...props.snapshot, pluginId: "drawing-pad" }} />));
+		assert.equal(other.querySelector('[data-testid="plugin-problem-parked"] [role="status"]')?.textContent, PARKED_PLUGIN_PROBLEM_TEXT);
 	});
 });
 

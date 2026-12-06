@@ -19,6 +19,12 @@
  * Parking itself does nothing: nothing is answered, dismissed or changed on
  * the server, so the same session opened on a computer shows it as it was.
  *
+ * Not parked: a plugin in PHONE_ANSWERABLE_PLUGINS (Coding questions, the
+ * owner's decision at the upstream 0.8.0 merge). Its question or problem is
+ * upstream's dock on a phone too, keyed by the snapshot's plugin id; its
+ * phone layout is app/phone-coding-questions.css and
+ * components/phone/coding-questions-touch.tsx.
+ *
  * Off a phone these are upstream's docks, untouched.
  */
 
@@ -27,7 +33,7 @@ import { finishDictation } from "@/components/dictation";
 import { PluginProblemDock } from "@/components/plugin-problem-dock";
 import { PluginQuestionDock } from "@/components/plugin-question-dock";
 import { useIsPhone } from "@/components/phone/use-phone";
-import { DISMISS_PLUGIN_QUESTION_TEXT, PARKED_PLUGIN_PROBLEM_TEXT, PARKED_PLUGIN_QUESTION_TEXT } from "@/components/phone/phone-plugins";
+import { DISMISS_PLUGIN_QUESTION_TEXT, isPhoneAnswerablePlugin, PARKED_PLUGIN_PROBLEM_TEXT, PARKED_PLUGIN_QUESTION_TEXT } from "@/components/phone/phone-plugins";
 import { Button } from "@/components/ui/button";
 
 /** The sentence, and the way to dismiss the question (also what a test renders). */
@@ -64,7 +70,7 @@ export function ParkedPluginQuestion({ ready = true, dismiss }: {
 
 export function PhonePluginQuestionDock(props: ComponentProps<typeof PluginQuestionDock>) {
 	const phone = useIsPhone();
-	if (!phone) return <PluginQuestionDock {...props} />;
+	if (!phone || isPhoneAnswerablePlugin(props.snapshot.pluginId)) return <PluginQuestionDock {...props} />;
 	return <ParkedPluginQuestion ready={props.ready} dismiss={props.dismiss} />;
 }
 
@@ -79,6 +85,6 @@ export function ParkedPluginProblem() {
 
 export function PhonePluginProblemDock(props: ComponentProps<typeof PluginProblemDock>) {
 	const phone = useIsPhone();
-	if (!phone) return <PluginProblemDock {...props} />;
+	if (!phone || isPhoneAnswerablePlugin(props.snapshot.pluginId)) return <PluginProblemDock {...props} />;
 	return <ParkedPluginProblem />;
 }

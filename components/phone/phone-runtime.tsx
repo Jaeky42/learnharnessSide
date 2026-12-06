@@ -9,10 +9,13 @@
  * Pad's palm rejection (pad-palm.ts, owner's iPad). Flashcards' touch rules
  * (press and hold on its rows, the rename ✕, a focused box above the
  * keyboard) do nothing off the phone layout. So does keeping the keyboard up
- * for a tap beside the box being typed in (keep-keyboard.ts).
+ * for a tap beside the box being typed in (keep-keyboard.ts), and Coding
+ * questions' typing state and indent row (coding-questions-touch.tsx, touch
+ * phone only).
  */
 
 import { useEffect } from "react";
+import { CodingIndentRow, installCodingQuestionsTouch } from "@/components/phone/coding-questions-touch";
 import { installFlashcardsTouch } from "@/components/phone/flashcards-touch";
 import { installKeepKeyboard } from "@/components/phone/keep-keyboard";
 import { installLongPress } from "@/components/phone/long-press";
@@ -26,5 +29,6 @@ export function PhoneRuntime() {
 	useEffect(() => installFlashcardsTouch(), []);
 	useEffect(() => installPadPalm(), []);
 	useEffect(() => installKeepKeyboard(), []);
-	return <PhoneViewport />;
+	useEffect(() => installCodingQuestionsTouch(), []);
+	return <><PhoneViewport /><CodingIndentRow /></>;
 }

@@ -6,6 +6,7 @@ import "./globals.css";
 import "./phone.css";
 import "./phone-flashcards.css";
 import "./phone-rich-code-blocks.css";
+import "./phone-coding-questions.css";
 import "./touch.css";
 import "./tablet.css";
 import "./cloud.css";
