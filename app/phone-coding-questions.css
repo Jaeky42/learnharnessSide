@@ -31,23 +31,27 @@
 		/* The editor's share of the visible screen while the keyboard is down
 		   (the plugin's own cap is 40vh, which ignores the keyboard). */
 		--lh-coding-editor-share: 0.4;
-		/* While typing, the editor fills the visible screen less the top bar
-		   (phone.css's height for it) and everything in the dock that isn't
-		   the editor's scrolling part: the label, the one-line question, the
-		   editor's header, Submit's row, the stats row, the indent row and
-		   their spacing. A guess to tune on the iPhone; when it is too small
-		   the dock scrolls and Submit still stays in view (sticky, below). */
+		/* While typing, the editor takes the room the dock has left:
+		   --lh-coding-editor-room, measured by coding-questions-touch.tsx
+		   and set on the body. Until its first measure (one frame), an
+		   estimate: the visible screen less the top bar (phone.css's height
+		   for it) and everything else below it (the gap under the top bar,
+		   the label, the one-line question, the editor's header, Submit's
+		   row, the stats row, the indent row and their spacing). */
 		--lh-coding-topbar: calc(3.75rem + var(--lh-safe-top, env(safe-area-inset-top, 0px)));
 		--lh-coding-typing-chrome: 18.5rem;
-		/* The least the editor shows while typing: four lines. */
-		--lh-coding-editor-min: 6.4em;
+		/* The least the editor shows while typing: three lines (1.6em each,
+		   the plugin's line height) and the code's own padding. When even
+		   that doesn't fit, the dock scrolls and the helper rests it at its
+		   end, the editor's last line just above Submit's row. */
+		--lh-coding-editor-min: calc(4.8em + 1rem);
 		/* The touch areas of the plugin's text buttons. */
 		--lh-coding-touch: 2.5rem;
 	}
 
 	/* ── The editor in the dock ──────────────────────────────────────────
 	   16 px text, or iPhone Safari zooms in on every tap (phone.css leaves
-	   CodeMirror out of its 16 px rule). The gutter follows the code. Long
+	   CodeMirror out of its 16 px rule). Long
 	   lines scroll sideways inside the editor (the plugin's own behaviour,
 	   decision 12); the frame never grows past the dock. */
 	html:not(.lh-electron) [data-phone="dock"] .lh-coding-question .cm-editor {
@@ -57,6 +61,22 @@
 		min-width: 0;
 		max-width: 100%;
 	}
+	/* The line numbers stay readable over code scrolled sideways: the gutter
+	   (sticky at the editor's left, transparent in the plugin) gets the
+	   editor's own background, so it follows the theme. */
+	html:not(.lh-electron) .lh-coding-question .cm-gutters {
+		background: var(--background, #141414);
+	}
+	/* The first column of code never starts under the line numbers: the
+	   browser scrolls a focused editor whose content is wider than its box
+	   (a long line) to the content's start edge, which is behind the sticky
+	   gutter (the gutter's width, 20 px, at every tap into the editor).
+	   The scroll padding moves that edge past the gutter (2.5rem: three
+	   digits of line numbers), so the editor stays at scrollLeft 0.
+	   CodeMirror's own scrolling to the cursor doesn't read it. */
+	html:not(.lh-electron) .lh-coding-question .cm-scroller {
+		scroll-padding-left: 2.5rem;
+	}
 	/* Keyboard down: the plugin's cap, with the visible screen in place of 40vh. */
 	html:not(.lh-electron) [data-phone="dock"] .lh-coding-question .cm-scroller {
 		max-height: min(24em, calc(var(--lh-vvh, 100dvh) * var(--lh-coding-editor-share)));
@@ -65,7 +85,7 @@
 	/* ── While typing code (decision 14) ─────────────────────────────────
 	   The editor gets the room. */
 	html:not(.lh-electron) body[data-lh-code-typing] [data-phone="dock"] .lh-coding-question .cm-scroller {
-		height: max(var(--lh-coding-editor-min), calc(var(--lh-vvh, 100dvh) - var(--lh-coding-topbar) - var(--lh-coding-typing-chrome)));
+		height: max(var(--lh-coding-editor-min), var(--lh-coding-editor-room, calc(var(--lh-vvh, 100dvh) - var(--lh-coding-topbar) - var(--lh-coding-typing-chrome))));
 		min-height: 0;
 		max-height: none;
 	}

@@ -182,6 +182,7 @@ const HOOKS: [hook: string, file: string, proof: RegExp][] = [
 	[".cm-editor", "plugins/coding-questions/node_modules/@codemirror/view/dist/index.js", /"cm-editor"/],
 	[".cm-scroller", "plugins/coding-questions/node_modules/@codemirror/view/dist/index.js", /"cm-scroller"/],
 	[".cm-content", "plugins/coding-questions/node_modules/@codemirror/view/dist/index.js", /"cm-content"/],
+	[".cm-gutters", "plugins/coding-questions/node_modules/@codemirror/view/dist/index.js", /this\.dom\.className = "cm-gutters cm-gutters-before";/],
 	[".lh-coding-disclosure", "plugins/coding-questions/src/disclosure.ts", /root\.className = `lh-coding-disclosure lh-coding-\$\{kind\}`;/],
 	[".lh-prose", "components/practice-dock.tsx", /<div className="lh-prose text-\[15px\]">/],
 	['[data-phone="dock"]', "components/chat.tsx", /<div ref=\{blockRef\} data-phone="dock"/],
@@ -192,6 +193,8 @@ const HOOKS: [hook: string, file: string, proof: RegExp][] = [
 	['[data-testid="practice-dock"]', "components/practice-dock.tsx", /data-testid="practice-dock"/],
 	['[data-testid="practice-thinking-field"]', "components/practice-dock.tsx", /data-testid="practice-thinking-field"/],
 	["[data-dock-scroll-area]", "components/practice-dock.tsx", /<div data-dock-scroll-area="" /],
+	// The helper's only: the dock's scrolling part, whose room dock-height.ts writes on its style.
+	["[data-dock-viewport]", "components/chat.tsx", /<div ref=\{viewportRef\} data-dock-viewport=""/],
 	['[data-testid="reading-thinking-field"]', "components/reading-thinking.tsx", /data-testid="reading-thinking-field"/],
 	['[data-testid="plugin-question-answered"]', "components/plugin-question-slots.tsx", /data-testid="plugin-question-answered"/],
 	['[data-testid="plugin-problem-submitted"]', "components/plugin-problem-submitted.tsx", /data-testid="plugin-problem-submitted"/],
@@ -228,7 +231,10 @@ describe("the guard", () => {
 	it("the helper's own selectors are listed hooks too", () => {
 		assert.match(helper, /CODE_EDITOR = '\.lh-coding-question \.cm-content\[contenteditable="true"\]'/);
 		assert.match(helper, /CODE_DOCK = '\[data-phone="dock"\]'/);
-		for (const used of ['[data-testid="practice-dock"]', "[data-dock-scroll-area] .lh-prose", '[data-testid="plugin-question-dock"]', '.closest(".lh-coding-question")']) assert.ok(helper.includes(used), used);
+		for (const used of ['[data-testid="practice-dock"]', "[data-dock-scroll-area] .lh-prose", '[data-testid="plugin-question-dock"]', '.closest(".lh-coding-question")', '.closest<HTMLElement>(".cm-scroller")']) assert.ok(helper.includes(used), used);
+		assert.match(helper, /DOCK_VIEWPORT = "\[data-dock-viewport\]"/);
+		// dock-height.ts sets the scrolling part's room as its max-height, which the helper reads.
+		assert.match(read("components/dock-height.ts"), /viewport\.style\.maxHeight = `\$\{budget\.viewportMaxHeight\}px`;/);
 		// CodeMirror keeps its view on the content element (findFromDOM reads it).
 		assert.match(read("plugins/coding-questions/node_modules/@codemirror/view/dist/index.js"), /dom\.cmTile = this;/);
 	});
@@ -267,12 +273,20 @@ describe("the stylesheet", () => {
 		assert.doesNotMatch(sheet, /40vh|white-space|line-wrapping/, "long lines are left to scroll sideways");
 	});
 	it("while typing: the editor fills the visible screen, the question is one line, the thinking boxes go, Submit stays", () => {
-		assert.match(sheet, /height: max\(var\(--lh-coding-editor-min\), calc\(var\(--lh-vvh, 100dvh\) - var\(--lh-coding-topbar\) - var\(--lh-coding-typing-chrome\)\)\);/);
+		// The measured room, with an estimate until the first measure; a floor of three lines.
+		assert.match(sheet, /height: max\(var\(--lh-coding-editor-min\), var\(--lh-coding-editor-room, calc\(var\(--lh-vvh, 100dvh\) - var\(--lh-coding-topbar\) - var\(--lh-coding-typing-chrome\)\)\)\);/);
+		assert.match(sheet, /--lh-coding-editor-min: calc\(4\.8em \+ 1rem\);/);
+		assert.equal(touch.ROOM_VAR, "--lh-coding-editor-room");
 		assert.match(rule('[data-phone="dock"] [data-lh-code-question]'), /-webkit-line-clamp: 1;/);
 		assert.match(rule('[data-phone="dock"] [data-lh-code-question="open"]'), /-webkit-line-clamp: none;/);
 		assert.match(sheet, /\[data-testid="thinking-field"\], \[data-testid="plugin-problem-dock"\] \[data-testid="practice-thinking-field"\]\) > :not\(:last-child\),/);
 		assert.match(rule('[data-testid="reading-thinking-field"]'), /display: none;/);
 		assert.match(sheet, /position: sticky;\s*bottom: 0;/);
+	});
+	it("the line numbers: an opaque gutter in the editor's own background, and no sideways jump behind it on focus", () => {
+		assert.match(rule(".lh-coding-question .cm-gutters"), /background: var\(--background, #141414\);/);
+		assert.match(read("plugins/coding-questions/src/styles.css"), /\.lh-coding-question \{[^}]*background: var\(--background, #141414\);/, "the frame's background, which the gutter copies");
+		assert.match(rule(".lh-coding-question .cm-scroller"), /scroll-padding-left: 2\.5rem;/);
 	});
 	it("Test output and Model solution: 40 px touch areas", () => {
 		assert.match(rule(".lh-coding-disclosure > button"), /min-height: var\(--lh-coding-touch\);/);
@@ -433,6 +447,51 @@ describe("while the cursor is in the code editor on a touch phone", () => {
 		assert.notEqual(code(), before, "sent on the editor, the Tab reaches the plugin");
 	});
 
+	it("measures the room into the body's custom property, rests the dock at its end, and not under a finger", async () => {
+		uninstall = touch.installCodingQuestionsTouch(document);
+		await mount(<ProblemHarness draft={{ submission: { status: "empty" }, thinking: "" } as unknown as PluginProblemDraft} />);
+		const viewport = document.querySelector<HTMLElement>('[data-phone="dock"] [data-dock-viewport]')!;
+		const scroller = editor().closest<HTMLElement>(".cm-scroller")!;
+		// A layout: the scrolling part has 176 px of room (dock-height.ts's max-height), its content is 273 px with a 102.4 px editor.
+		// What is inside moves up as the scrolling part scrolls, as in a browser.
+		const box = (top: number, height: number, inside = true) => () => {
+			const at = top - (inside ? viewport.scrollTop || 0 : 0);
+			return { ...rect, top: at, bottom: at + height, height, toJSON: () => ({}) } as DOMRect;
+		};
+		viewport.style.maxHeight = "176px";
+		viewport.getBoundingClientRect = box(92, 176, false);
+		for (const child of viewport.children) (child as HTMLElement).getBoundingClientRect = box(92, 273);
+		scroller.getBoundingClientRect = box(194.6, 102.4);
+		Object.defineProperty(viewport, "scrollHeight", { configurable: true, get: () => 273 });
+		Object.defineProperty(viewport, "clientHeight", { configurable: true, get: () => 176 });
+		viewport.scrollTop = 0;
+		const run = () => act(async () => { for (let i = 0; i < 3; i++) for (const step of frames.splice(0)) step(); });
+
+		await focusEditor();
+		await run();
+		assert.equal(document.body.style.getPropertyValue(touch.ROOM_VAR), "5px", "176 less the 170.6 px that aren't the editor");
+		assert.equal(viewport.scrollTop, 97, "at rest at its end");
+
+		// The learner scrolls up with a finger: nothing pulls the dock back.
+		await act(async () => { document.dispatchEvent(Object.assign(new dom.window.Event("touchstart", { bubbles: true }), { touches: [{}] })); });
+		viewport.scrollTop = 10;
+		await act(async () => { document.dispatchEvent(Object.assign(new dom.window.Event("touchend", { bubbles: true }), { touches: [] })); });
+		await act(async () => { window.dispatchEvent(new dom.window.Event("resize")); });
+		await run();
+		assert.equal(viewport.scrollTop, 10, "the same room: left where the learner put it");
+
+		// The keyboard shrinks the room: measured again, and at rest at the end again.
+		viewport.style.maxHeight = "150px";
+		Object.defineProperty(viewport, "clientHeight", { configurable: true, get: () => 150 });
+		await act(async () => { window.dispatchEvent(new dom.window.Event("resize")); });
+		await run();
+		assert.equal(viewport.scrollTop, 123);
+
+		// The keyboard closes: the property goes with the typing state.
+		await blurEditor();
+		assert.equal(document.body.style.getPropertyValue(touch.ROOM_VAR), "");
+	});
+
 	it("nothing happens off the touch phone layout: no typing state, no row", async () => {
 		layout = "desktop";
 		uninstall = touch.installCodingQuestionsTouch(document);
@@ -483,6 +542,26 @@ describe("the rules", () => {
 		// A selection that ends at the start of a line leaves that line alone.
 		assert.deepEqual(touch.unindentChanges(state("    a\n    b", 0, 6), 4), [{ from: 0, to: 4, insert: "" }]);
 		assert.deepEqual(touch.unindentChanges(state("a", 0), 4), []);
+	});
+	it("the editor's room: the scrolling part's room less everything in it but the editor, whatever the editor's own height", () => {
+		// Measured in a browser at a 420 px visible height (practice problem): room 236, content 273 with a 102.4 px editor.
+		assert.equal(touch.editorRoom({ viewportRoom: 236, contentHeight: 273, editorHeight: 102.4 }), 65);
+		// No feedback: the editor at that room gives the same answer.
+		assert.equal(touch.editorRoom({ viewportRoom: 236, contentHeight: 273 - 102.4 + 65, editorHeight: 65 }), 65);
+		// The question opened (120 px more) takes room from the editor; nothing left is 0, not negative.
+		assert.equal(touch.editorRoom({ viewportRoom: 236, contentHeight: 393, editorHeight: 102.4 }), 0);
+		// Rounded down, so the content never overflows by a fraction.
+		assert.equal(touch.editorRoom({ viewportRoom: 300.9, contentHeight: 200, editorHeight: 100 }), 200);
+	});
+	it("rests at the end: when typing starts, when the room changes, when the question is shrunk; never under a finger", () => {
+		assert.equal(touch.restsAtEnd(null, { room: 176, open: false }, false), true, "typing starts");
+		assert.equal(touch.restsAtEnd({ room: 236, open: false }, { room: 176, open: false }, false), true, "the keyboard grew");
+		assert.equal(touch.restsAtEnd({ room: 176, open: false }, { room: 176.5, open: false }, false), false, "the same room");
+		assert.equal(touch.restsAtEnd({ room: 176, open: false }, { room: 176, open: true }, false), false, "the question opened: it is being read");
+		assert.equal(touch.restsAtEnd({ room: 176, open: true }, { room: 176, open: false }, false), true, "the question shrunk again");
+		assert.equal(touch.restsAtEnd(null, { room: 176, open: false }, true), false, "a finger is down");
+		assert.equal(touch.endScrollTop(273, 176), 97);
+		assert.equal(touch.endScrollTop(150, 176), 0);
 	});
 	it("only the dock's editable code box counts", async () => {
 		await mount(<QuestionHarness draft={{ answer: { status: "empty" }, thinking: "", readingThinking: "" }} />);
