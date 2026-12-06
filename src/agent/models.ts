@@ -22,7 +22,6 @@ import { chatGPTModel } from "./chatgpt-bridge.ts";
 import { chatGPTStream } from "./chatgpt-stream.ts";
 import type { ChatGPTDispatchLifecycle } from "./chatgpt-request-cycle.ts";
 import { createClaudeCodeProvider } from "./claude-code/provider.ts";
-import { withExtraOpenAIModels } from "./extra-models.ts"; // FORK (GPT-6.2 models)
 import { streamClaudeCode } from "./claude-code/stream.ts";
 import { nativeSubscriptionId, nativeSubscriptionModel } from "./subscription-bridge.ts";
 import { nativeSubscriptionStream } from "./subscription-stream.ts";
@@ -115,12 +114,9 @@ export function piModels() {
 			// Keep the native Bedrock implementation reachable by standalone tracing.
 			// Pi's default Node-only loader hides this import from bundlers. Only
 			// replace its lazy forwarding; preserve the native factory's auth/catalog.
-			// FORK (GPT-6.2 models): the extras wrap the catalog overlay, so they see
-			// the overlay's ids and never add one it already lists.
-			const overlaid = withCatalogOverlay(provider.id === "amazon-bedrock"
+			collection.setProvider(withCatalogOverlay(provider.id === "amazon-bedrock"
 				? { ...provider, ...lazyApi(() => import("@earendil-works/pi-ai/api/bedrock-converse-stream")) }
-				: provider);
-			collection.setProvider(provider.id === "openai" ? withExtraOpenAIModels(overlaid) : overlaid); // FORK (GPT-6.2 models)
+				: provider));
 		}
 		collection.setProvider(createClaudeCodeProvider(streamClaudeCode));
 	}
