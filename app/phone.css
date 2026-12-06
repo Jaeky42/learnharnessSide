@@ -282,6 +282,20 @@
 	html:not(.lh-electron) [data-testid="chain-table"] > [data-phone="topbar"] > .sidebar-motion {
 		display: none;
 	}
+	/* A folder row's "New subfolder" button in the chains view (upstream
+	   0.8.0, components/source-folder-tree.tsx): the same look, a 40 × 40
+	   touch area (owner's decision). The rows here keep upstream's height, so
+	   only the area a finger hits grows, from the button's 24 × 24. Inside
+	   Flashcards' picker the rows are finger-sized and the button itself is
+	   40 px (app/phone-flashcards.css), so the picker is left out here. */
+	html:not(.lh-electron) [data-testid="chain-table"] [data-testid^="folder-new-subfolder-"]:not([data-plugin-knowledge-picker-pane] *) {
+		position: relative;
+	}
+	html:not(.lh-electron) [data-testid="chain-table"] [data-testid^="folder-new-subfolder-"]:not([data-plugin-knowledge-picker-pane] *)::after {
+		content: "";
+		position: absolute;
+		inset: -0.5rem;
+	}
 
 	/* ── Dock and footer row ───────────────────────────────────────── */
 	html:not(.lh-electron) [data-phone="dock"] {

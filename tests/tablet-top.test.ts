@@ -36,6 +36,19 @@ describe("app/tablet.css", () => {
 		assert.match(css, /\[data-phone="topbar"\]\s*\{[^}]*height:\s*calc\(3\.75rem \+ var\(--lh-tablet-top\)\);/);
 	});
 
+	it("moves upstream's graph plugin rail down with the corner header, so it still clears the folder filter", () => {
+		// The header's top padding goes from 0.5rem (py-2) to 0.75rem + the inset: the rail
+		// (top-11 = 2.75rem, under the header's 2.25rem control) moves by 0.25rem + the inset.
+		const header = /\[data-phone="corner-header"\]\s*\{[^}]*padding-top:\s*calc\(0\.75rem \+ var\(--lh-tablet-top\)\)/;
+		assert.match(css, header);
+		assert.match(css, /body\[data-lh-standalone\] \[data-testid="plugin-graph-actions"\]\.top-11\s*\{\s*top:\s*calc\(3rem \+ var\(--lh-tablet-top\)\);/);
+		// Upstream's rail: the testid, and the placement the rule offsets.
+		const rail = fs.readFileSync(path.join(root, "components", "plugin-chrome.tsx"), "utf8");
+		assert.match(rail, /data-testid="plugin-graph-actions"/);
+		assert.match(rail, /folderFilterVisible \? "top-11" : "top-0"/);
+		assert.match(fs.readFileSync(path.join(root, "components", "home.tsx"), "utf8"), /data-phone="corner-header"[^>]*className="[^"]*\bpy-2\b/);
+	});
+
 	it("is loaded by the root layout", () => {
 		assert.match(fs.readFileSync(path.join(root, "app", "layout.tsx"), "utf8"), /import "\.\/tablet\.css";/);
 	});

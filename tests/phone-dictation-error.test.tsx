@@ -31,7 +31,7 @@ Object.assign(globalThis, {
 	HTMLElement: dom.window.HTMLElement, Element: dom.window.Element, IS_REACT_ACT_ENVIRONMENT: true,
 });
 const { createRoot } = await import("react-dom/client");
-const { DICTATION_ERROR_BESIDE_BUBBLE, DICTATION_ERROR_MS, DictationErrorLine } = await import("../components/phone/dictation-error-line.tsx");
+const { DICTATION_ERROR_BESIDE_BUBBLE, DICTATION_ERROR_LONG_CHARS, DICTATION_ERROR_LONG_LINES, DICTATION_ERROR_LONG_MS, DICTATION_ERROR_MS, DictationErrorLine } = await import("../components/phone/dictation-error-line.tsx");
 
 const roots: { root: import("react-dom/client").Root; host: HTMLElement }[] = [];
 async function mount(error: string | null) {
@@ -127,6 +127,58 @@ describe("the short line above the message box", () => {
 		assert.ok(line(host));
 		await render(null);
 		assert.equal(line(host), null, "cleared with the error");
+	});
+});
+
+// Upstream 0.8.0's longest Deepgram reason (app/api/stt/token/route.ts), word for word.
+const LONGEST_UPSTREAM = "Deepgram rejected token minting (403 Forbidden): check that your API key has the Member role (or higher) in the Deepgram console, as required to mint temporary dictation tokens.";
+const SECOND_UPSTREAM = "Deepgram rejected authentication (401): check your Deepgram API key in Settings → Providers → Dictation and replace it if invalid or revoked.";
+
+describe("a long reason (more lines, more time)", () => {
+	it("keeps today's numbers for a short reason and gives a long one ten seconds and eight lines", async () => {
+		assert.equal(DICTATION_ERROR_MS, 5000);
+		assert.equal(DICTATION_ERROR_LONG_MS, 10000);
+		assert.equal(DICTATION_ERROR_LONG_CHARS, 90);
+		assert.equal(DICTATION_ERROR_LONG_LINES, 8);
+		const short = await mount("Microphone didn't start. Try again.");
+		assert.ok(line(short.host)!.querySelector(".line-clamp-3"), "a short reason keeps three lines");
+		const long = await mount(LONGEST_UPSTREAM);
+		assert.ok(line(long.host)!.querySelector(".line-clamp-8"), "a long reason gets eight");
+		assert.ok(!line(long.host)!.querySelector(".line-clamp-3"));
+	});
+
+	it("shows upstream's longest Deepgram reasons whole, and the boundary is 90 characters", async () => {
+		assert.ok(LONGEST_UPSTREAM.length > DICTATION_ERROR_LONG_CHARS && SECOND_UPSTREAM.length > DICTATION_ERROR_LONG_CHARS);
+		for (const reason of [LONGEST_UPSTREAM, SECOND_UPSTREAM]) {
+			const { host } = await mount(reason);
+			assert.equal(line(host)!.textContent, reason, "the words exactly");
+		}
+		const ninety = await mount("x".repeat(90));
+		assert.ok(line(ninety.host)!.querySelector(".line-clamp-3"), "90 characters is still short");
+		const ninetyOne = await mount("x".repeat(91));
+		assert.ok(line(ninetyOne.host)!.querySelector(".line-clamp-8"), "91 characters is long");
+	});
+
+	it("a long reason stays ten seconds, then goes", async () => {
+		mock.timers.enable({ apis: ["setTimeout"] });
+		const { host } = await mount(LONGEST_UPSTREAM);
+		await act(async () => mock.timers.tick(DICTATION_ERROR_MS));
+		assert.ok(line(host), "still there after five seconds");
+		await act(async () => mock.timers.tick(DICTATION_ERROR_LONG_MS - DICTATION_ERROR_MS - 1));
+		assert.ok(line(host), "still there just before ten seconds");
+		await act(async () => mock.timers.tick(1));
+		assert.equal(line(host), null, "gone at ten seconds");
+	});
+
+	it("a short reason replaced by a long one gets the long time, from its own start", async () => {
+		mock.timers.enable({ apis: ["setTimeout"] });
+		const { host, render } = await mount("Microphone permission denied");
+		await act(async () => mock.timers.tick(3000));
+		await render(LONGEST_UPSTREAM);
+		await act(async () => mock.timers.tick(DICTATION_ERROR_LONG_MS - 1));
+		assert.ok(line(host));
+		await act(async () => mock.timers.tick(1));
+		assert.equal(line(host), null);
 	});
 });
 

@@ -516,6 +516,19 @@ describe("a failed run of the tutor's own, on a phone (phone dictation error)", 
 		});
 	});
 
+	it("a long reason shows whole in the sheet's line, with the long line limit", async () => {
+		await onPhone(true, async () => {
+			const LONG = "Deepgram rejected token minting (403 Forbidden): check that your API key has the Member role (or higher) in the Deepgram console, as required to mint temporary dictation tokens.";
+			const host = await mountTutor(fakeDictation({ error: LONG, destinationId: TUTOR }), LESSON, { opened: false });
+			await act(async () => (document.querySelector("[data-testid='side-tutor-toggle']") as HTMLElement).click());
+			const notice = host.querySelector("[data-testid='side-tutor-notice']") as HTMLElement;
+			assert.equal(notice.textContent, LONG, "the words exactly");
+			assert.ok(notice.querySelector(".line-clamp-8") && !notice.querySelector(".line-clamp-3"));
+			await act(async () => new Promise((r) => setTimeout(r, 5400)));
+			assert.ok(host.querySelector("[data-testid='side-tutor-notice']"), "still there after five seconds (ten for a long reason)");
+		});
+	});
+
 	it("shows nothing for a failure of the lesson's own run", async () => {
 		await onPhone(true, async () => {
 			const host = await mountTutor(fakeDictation({ error: REASON, destinationId: "main" }), LESSON, { opened: false });

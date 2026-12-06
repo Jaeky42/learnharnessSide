@@ -449,6 +449,12 @@
 		width: 40px;
 		height: 40px;
 	}
+	/* A folder row's "New subfolder" button (upstream 0.8.0): the same look, a
+	   40 x 40 touch area. The icon keeps the size upstream draws it at. */
+	html:not(.lh-electron) [data-plugin-knowledge-picker-pane] [data-chain-nav-row] [data-testid^="folder-new-subfolder-"] {
+		width: 40px;
+		height: 40px;
+	}
 	html:not(.lh-electron) [data-plugin-knowledge-picker-pane] [data-chain-nav-row] [data-source-icon] {
 		width: 28px;
 		height: 40px;

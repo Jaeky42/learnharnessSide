@@ -61,4 +61,15 @@
 	html:not(.lh-electron) body[data-lh-standalone] [data-phone="graph-chrome"] {
 		top: calc(0.75rem + var(--lh-tablet-top));
 	}
+
+	/* The graph's plugin buttons (upstream's rail, top-11 = 2.75rem) sit just
+	   below the corner header's folder filter. The header's top padding went
+	   from 0.5rem to 0.75rem plus the inset, so the rail moves down by the
+	   same 0.25rem plus the inset and the gap between them is upstream's. Only
+	   the placements that sit under the header (top-11: the folder filter
+	   showing, or the session list closed) move; at top-0 there is nothing
+	   above the rail to clear. */
+	html:not(.lh-electron) body[data-lh-standalone] [data-testid="plugin-graph-actions"].top-11 {
+		top: calc(3rem + var(--lh-tablet-top));
+	}
 }

@@ -80,6 +80,7 @@ const HOOKS: Record<string, { files: string[]; as?: string }> = {
 	"chain-table-search": { files: PICKER }, "add-source-folder": { files: PICKER }, "chain-table-close": { files: PICKER },
 	"chain-selection-bar": { files: PICKER }, "sort-": { files: PICKER, as: 'data-testid="sort-' }, "sort-props": { files: PICKER }, "sort-created": { files: PICKER },
 	"cluster-toggle-": { files: PICKER }, "chain-toggle-": { files: PICKER }, "folder-toggle-": { files: PICKER },
+	"folder-new-subfolder-": { files: PICKER },
 	"cluster-thread-": { files: PICKER }, "chain-thread-": { files: PICKER }, "prop-row-": { files: PICKER },
 	"Rename": { files: PICKER, as: 'title="Rename"' },
 	"px-3": { files: ["components/tree-presentation.tsx"] }, "pl-12": { files: ["components/tree-presentation.tsx"] },
@@ -153,6 +154,19 @@ describe("the guard: what the phone rules hang on still exists upstream", () => 
 		assert.match(tree, /ctx\.ui\.openMenu\(more/);
 		// The loading line the helper tells apart from the end states.
 		assert.ok(read("plugins/flashcards/src/review.js").includes(`"${touch.LOADING_TEXT}"`));
+	});
+
+	it("a folder row's New subfolder button gets a 40 x 40 touch area on a phone, and keeps its icon", () => {
+		const body = css.replace(/\/\*[\s\S]*?\*\//g, "");
+		const rule = /html:not\(\.lh-electron\) \[data-plugin-knowledge-picker-pane\] \[data-chain-nav-row\] \[data-testid\^="folder-new-subfolder-"\] \{([^}]*)\}/.exec(body);
+		assert.ok(rule, "a rule for the button, inside the phone media query");
+		assert.match(rule![1]!, /width:\s*40px/);
+		assert.match(rule![1]!, /height:\s*40px/);
+		assert.ok(!/svg/.test(rule![0]), "the icon keeps upstream's size");
+		// Upstream's markup: the button is in the folder row, with this test id.
+		const tree = read("components/source-folder-tree.tsx");
+		assert.match(tree, /data-testid=\{`folder-new-subfolder-\$\{folder\.id\}`\}/);
+		assert.match(tree, /size-6 shrink-0/);
 	});
 
 	it("the stylesheet is loaded by the root layout", () => {
