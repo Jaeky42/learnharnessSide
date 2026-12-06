@@ -133,16 +133,20 @@ process.stdin.on('end', () => console.log(JSON.stringify({cwd: process.cwd(), fi
   await assertEmptyWorkspace(f.dataDirectory, f.questionId);
 });
 
-test("passes argv literally with no shell expansion and inherits environment", async (t) => {
+// FORK (test environment): the program no longer inherits the whole
+// environment; PATH is kept and HOME is the run's own workspace
+// (src/test-environment.ts; tests/test-environment.test.ts covers the rest).
+test("passes argv literally with no shell expansion and an allow-listed environment", async (t) => {
   const f = await fixture(t);
   const args = ["hello world", "*", "$HOME", "$(echo injected)", "; echo injected", "\"quotes\"", ""];
-  const source = `console.log(JSON.stringify({args: process.argv.slice(1), path: process.env.PATH, home: process.env.HOME}))`;
+  const source = `console.log(JSON.stringify({args: process.argv.slice(1), path: process.env.PATH, home: process.env.HOME, realHome: require('node:fs').realpathSync(process.env.HOME), cwd: process.cwd()}))`;
   const result = await runTests({ ...f, tests: nodeTests(source, args) });
   assert.equal(result.status, "passed");
   const actual = JSON.parse(result.stdout);
   assert.deepEqual(actual.args, args);
   assert.equal(actual.path, process.env.PATH);
-  assert.equal(actual.home, process.env.HOME);
+  assert.notEqual(actual.home, process.env.HOME);
+  assert.equal(actual.realHome, actual.cwd);
 });
 
 test("uses normal PATH lookup instead of requiring an absolute program", async (t) => {

@@ -31,8 +31,12 @@ FROM node:26-bookworm-slim
 # for that; the server has none, so without a browser every demo failed with
 # "No render engine available". /usr/bin/chromium is on the checker's own
 # list of places to look. A font, so a demo's text has a size when measured.
+# python3 (with `python` answering too: python-is-python3) and sqlite3: the
+# Coding questions plugin runs the teacher's test programs with whatever
+# program it names, so Python and SQL questions need them on the server.
+# JavaScript questions use the image's own Node.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends curl ca-certificates chromium fonts-liberation \
+ && apt-get install -y --no-install-recommends curl ca-certificates chromium fonts-liberation python3 python-is-python3 sqlite3 \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 ENV NODE_ENV=production \

@@ -2,6 +2,8 @@ import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { CodingTestResult, CodingTests } from "./test-result.ts";
+// FORK (test environment): the test program gets an allow-listed environment.
+import { testEnvironment } from "./test-environment.ts";
 
 const TIMEOUT_MS = 30_000;
 const OUTPUT_LIMIT = 64 * 1024;
@@ -63,6 +65,10 @@ async function observeProcess(
   try {
     child = spawn(tests.program, tests.args, {
       cwd,
+      // FORK (test environment): an allow-listed environment instead of the
+      // server's whole one (API keys, LH_* secrets, NODE_OPTIONS), with HOME
+      // set to this run's workspace. See test-environment.ts.
+      env: testEnvironment(process.env, process.platform, cwd),
       shell: false,
       // A separate POSIX process group lets us kill descendants even when the
       // driver exits first and its descendants still hold our output pipes.

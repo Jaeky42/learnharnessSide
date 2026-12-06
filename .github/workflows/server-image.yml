@@ -131,6 +131,16 @@ jobs:
           # user), and runs a page's script.
           docker exec lh test -x /usr/bin/chromium || { echo "::error::no Chromium in the image; demos can't be checked"; exit 1; }
           docker exec lh chromium --headless --no-sandbox --disable-gpu --disable-dev-shm-usage --dump-dom 'data:text/html,<p id=o></p><script>document.getElementById("o").textContent=6*7</script>' | grep -q '<p id="o">42</p>' || { echo "::error::Chromium does not run a page in the image"; exit 1; }
+          # The Coding questions plugin's test programs: Python (python3, and
+          # python too), SQL (sqlite3) and JavaScript (the image's Node) are
+          # there, and each runs code fed on stdin as the plugin feeds it,
+          # in an emptied environment like the plugin's.
+          docker exec lh python3 --version || { echo "::error::no python3 in the image"; exit 1; }
+          docker exec lh python --version || { echo "::error::python does not answer in the image"; exit 1; }
+          docker exec lh sqlite3 --version || { echo "::error::no sqlite3 in the image"; exit 1; }
+          test "$(printf 'print(6*7)\n' | docker exec -i lh env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp python3 -)" = "42" || { echo "::error::python3 does not run code from stdin in the image"; exit 1; }
+          test "$(printf 'console.log(6*7)\n' | docker exec -i lh env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp node -)" = "42" || { echo "::error::node does not run code from stdin in the image"; exit 1; }
+          test "$(printf 'sqlite3 :memory: "create table t(n); insert into t values (6), (7); select n*7 from t where n = 6;"\n' | docker exec -i lh env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp sh -s)" = "42" || { echo "::error::sqlite3 does not run a query from a script on stdin in the image"; exit 1; }
           docker rm -f lh
       # Several accounts on one server (docs/fork/plans/multi-account-build.md, slice 6):
       # the real deploy/ stack (Caddy, the gateway, the maker, the owner's

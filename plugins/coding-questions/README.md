@@ -7,8 +7,11 @@ thinking, and recorded test observations. Practice allows repeated attempts; onl
 native **conclude** tool assesses and closes the problem.
 
 **Local code execution is not sandboxed.** Teacher test code and learner code run with
-LearnHarness's user permissions and inherited environment: they can access files,
-network, and installed programs. A temporary working directory, timeout, and output
+LearnHarness's user permissions: they can access files, network, and installed programs.
+They get only an allow-listed environment (the program search path, time zone, locale and
+temporary-folder values, and on Windows the system values a program needs to start), with
+the home folder set to the run's working directory; no other variable, key or secret of
+LearnHarness's environment is passed on (`src/test-environment.ts`). A temporary working directory, timeout, and output
 limits are operational safeguards, not security isolation. Use only with code you trust.
 
 ## Core plugin and requirements
