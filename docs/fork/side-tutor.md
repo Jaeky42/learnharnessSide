@@ -79,7 +79,7 @@
   - The button shows only an error of its own run, as upstream's views do.
   - Send while still listening ends the run first, then asks with the spoken words. Esc cancels the run (the words are dropped), as in the lesson; a second Esc minimizes. Minimizing ends the run and keeps the words.
   - The button is off while the lesson itself is dictating. Without a Deepgram key it says so, and a click opens Settings → Keys, as the lesson's Dictate does.
-  - **On a phone a failed run says why** (owner's choice; "Footer row" in `docs/fork/phone-and-tablet.md`): the reason of the Tutor's own run shows for 5 seconds in the sheet's line above the typing box (the line a refusal uses), and the mic is in the theme's error colour until the next tap. On a computer the window is unchanged (the reason is the button's tooltip).
+  - **On a phone a failed run says why** (owner's choice; "Footer row" in `docs/fork/phone-and-tablet.md`): the reason of the Tutor's own run shows for 5 seconds in the sheet's line above the typing box (the line a refusal uses), and the mic is in the theme's error colour until the next tap. **A long reason** (more than 90 characters, such as upstream 0.8.0's Deepgram 403 message) shows for 10 seconds and up to 8 lines, the same rule and the same helpers as the lesson's line (`dictationErrorMs`, `dictationErrorClamp` in `components/phone/dictation-error-line.tsx`, used by the notice in `components/side-tutor.tsx`; it was hard-coded to three lines). The numbers are starting values: "Footer row" in `docs/fork/phone-and-tablet.md`. On a computer the window is unchanged (the reason is the button's tooltip).
 
 ### Rulings, limits and open items
 

@@ -89,3 +89,25 @@
   - the log lines read `…; empty reply 1; nudging; thinking: no; …` and `…; empty reply 2; giving up; …`, with no lesson text.
   - Not run: a real model; the two-empties run at iPhone size; the Windows app.
 
+## OpenAI and ChatGPT: GPT-6.2 in the model list
+
+### GPT-6.2: the fork's own entries (retired at the 0.8.0 merge)
+
+Upstream's library 1.7.0 lists both models, so the fork's entries were removed (`docs/fork/models-and-agents.md` has the state now). The text as it was at the 0.7.0 merge, with its words about "this file" now meaning the topic file:
+
+- **Why:** the owner asked for the ChatGPT models released that day. OpenAI released **GPT-6.2 Astra** and **GPT-6.2 Sol** on 17 November 2026 (API ids `gpt-6.2-astra` and `gpt-6.2-sol`, as every report gives them).
+- **Why they were missing:** the ChatGPT list shows a model only when the account's own list offers it **and** the model library's `openai` catalog has the same id (`refreshChatGPTModels` in `src/agent/chatgpt-bridge.ts`). The library, `@earendil-works/pi-ai`, was pinned at 1.4.0, whose data stopped at `gpt-6.1-sol`. Since the 0.7.0 merge it is 1.5.2 (as is `pi-agent-core`), which adds GPT-6.1 Terra and still has no GPT-6.2.
+- **The owner's choice** (of three): add them in the fork now, over waiting for the library and over taking library 1.5.2 (which adds GPT-6.1 Terra only). Library 1.5.2 came with the 0.7.0 merge anyway, and the extras stay (approved with the 0.7.0 plan, `docs/fork/upstream.md`).
+- **What was built:** `src/agent/extra-models.ts` (fork-owned) adds the two models to the `openai` provider (`withExtraOpenAIModels`, one marked line in `piModels()`, `src/agent/models.ts`). So they show under ChatGPT when the plan offers them, and under an OpenAI API key.
+  - **Where the extras are added, since 0.7.0:** upstream now builds the ChatGPT list from the library's bundled OpenAI catalog alone (`getBuiltinModels`), which bypasses `piModels()` and with it the provider wrapper: the extras would have vanished from the ChatGPT list, and no test would have said so. `refreshConnectionCatalog` (`src/server/model-catalog.ts`, marked `FORK (GPT-6.2 models)`) now hands `refreshChatGPTModels` the bundled list plus the extras (`withExtraModels`, the one rule the provider wrapper also uses).
+  - **Upstream's remote catalog** (Settings → Agent, "Refresh model catalog"; `POST /api/models`) overlays the library's catalog under an API key. The ChatGPT list never takes that overlay, as upstream intends. Under an API key the extras wrap the overlay (`piModels()`), so an overlay that lists a GPT-6.2 id gives that id once, the overlay's row.
+  - **Every field except id, name and cost is copied at run time from the catalog's own `gpt-6.1-sol` entry:** a 272,000-token context window, 128,000 output tokens, the thinking levels low to max (no "off"), and the request settings. The reports give GPT-6.2 a larger window (about 1,050,000); the copied one is kept on purpose, so a long lesson is summarized earlier than it would need to be and never overflows.
+  - **Cost** (an API key only; a ChatGPT plan shows no cost): Sol's is GPT-6.1 Sol's, unchanged. Astra's input and output prices (8 and 40 per million tokens) are from press reports, and its two cache prices (0.4 and 10) only keep GPT-6.1 Sol's proportions and are not confirmed.
+  - An id the library already has is never added or replaced, and with no `gpt-6.1-sol` entry nothing is added.
+- **To remove:** once the library knows both models and the fork takes that version, delete the file and its two uses (the line in `piModels()` and the one in `refreshConnectionCatalog`). `tests/extra-models.test.ts` fails then, with that message.
+- **Where the 272k comes from** (the owner asked): the library's `openai` catalog lists 272,000 for nearly every newer model, with a price tier that starts above 272,000 input tokens; only the "pro" models are listed at 1,050,000. The ChatGPT list takes its entries from that catalog (upstream's `refreshChatGPTModels`), not from the library's separate `openai-codex` catalog, which lists GPT-6.1 Sol at 500,000. The compaction trigger is the smaller of the Settings value (150,000 by upstream's default; Settings → Agent → Context → "Compaction threshold") and the window less 16,384, so with the default the window's size changes nothing.
+
+#### Rulings, limits and open items
+
+- **Tests since 0.7.0** (`tests/extra-models.test.ts`): the real `refreshConnectionCatalog("chatgpt")` with an overlay in place lists both GPT-6.2 ids once and no overlay-only id; an overlay row with a GPT-6.2 id appears once in `getModels`.
+- **Not verified:** OpenAI's own pages couldn't be reached from the development sandbox (ids, limits and prices are from news reports and price lists); no real request and no real ChatGPT account list was tried. If ChatGPT lists the models under other ids on an account, they don't show, and nothing else changes. If OpenAI refuses a request with the copied settings, the error shows in the lesson; the owner's first use is the test.

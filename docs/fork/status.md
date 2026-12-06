@@ -5,6 +5,7 @@ Kept current: a ship adds one row here and one entry in `history/ship-log.md`. T
 ## Where the branches stand
 
 - `side-tutor` feeds the Windows app (every push that changes more than `CLAUDE.md` or `docs/` publishes a release) and the server image `:latest`. `claude/pensive-goldberg-7dty2m` feeds the server image `:dev`, which the owner's server follows. Both are at the upstream 0.7.0 merge's commit (`0236721`, plus its docs-only ship record). `claude/upstream-0.6.0`, the working branch the merge was built on, builds nothing and is at the same commit. Details: `releases.md`, "Which branch feeds what".
+- **The upstream 0.8.0 round is built and not shipped.** It is on `claude/great-babbage-8p0koc` (built on the 0.7.0 merge's commit; the merge is `fccb4f7`), which builds nothing. Neither release branch has moved, and no release or image exists for it: it waits for the owner's word to ship. It will read 0.8.<run number> as a release. Everything about it is in "Waiting for the owner" below and `upstream.md`, "The owner's decisions at the 0.8.0 merge".
 - Sync protocol **3** (`SYNC_PROTOCOL_VERSION` in `src/core/sync/protocol.ts`); chat record format 2; Flashcards' file format 1. The server and the PC must speak the same protocol, the server updated first.
 - The latest release is **0.7.56**, the upstream 0.7.0 merge, built from `0236721` (read from the repository's releases). The server images `:dev` and `:latest` were published from the same commit. Releases read 0.7.<run number> since this one.
 
@@ -43,13 +44,22 @@ Newest first. "Not recorded": the docs give none.
 
 ## Waiting for the owner
 
+**Built, not shipped: the upstream 0.8.0 round** (on `claude/great-babbage-8p0koc`; the owner approved the plan with "yes i approve" and asked for it to be built overnight, to look at in the morning; no ship was asked for yet). What is in it: upstream v0.8.0 merged (the community plugin catalog, Pele diagrams, "Start expanded", manual extraction's error line, the model library 1.7.0 with GPT-6.2); Coding questions on the server (Python and SQLite in the image, an emptied environment for test programs) and on a phone; a long Dictate reason shown whole; the New subfolder button's touch areas; the iPad's plugin rail; the sync follow-ups for the probe hand-over and the activity feed. Sync protocol stays 3, so the server and the PC can be updated in either order. Where to read: `upstream.md`, "The owner's decisions at the 0.8.0 merge", "Coding questions: the owner's decisions", "Rulings, limits and open items at the 0.8.0 merge"; `history/upstream.md`, "The 0.8.0 merge: how it went".
+- **To look at before saying ship:**
+  - Settings → Community plugins → Browse on a computer or tablet (the owner's decision 1: everywhere; the phone has no way in), and what Restricted mode does to a community plugin copied in by hand, if the owner has any;
+  - a Coding questions question and a practice problem with Python, JavaScript and SQL on the server, and the same on the phone (the editor getting the room, Indent and Unindent);
+  - diagrams (Pele) on the iPhone and iPad; "Your thinking" rows open by default in answered cards; Ctrl/Cmd+Y;
+  - a long Dictate failure on a phone (a Deepgram key without the Member role); the New subfolder button on a phone; the iPad home-screen app's graph buttons.
+- **Open items from the Coding questions phone part (rulings for review, not blockers):** Unindent changes the text through the editor's own view, because the plugin has no Shift+Tab (the owner's decision 13 said two indent buttons); the hidden labels "Indent" and "Unindent" are wording added while building. `phone-and-tablet.md`, "Plugins on a phone: Coding questions".
+- **Not run yet, as of this entry:** a browser run of the round, the whole-suite run, the image build with Python and SQLite, a dry run of either workflow, and anything on Windows, the real server or the owner's devices. `upstream.md`, "Rulings, limits and open items at the 0.8.0 merge".
+
 **Decisions not made**
 
 - A password box on Reset, Remove and Delete now on the Accounts screen. `server.md`, "Open for the owner".
 - Whether the owner accepts that Reset can set a member's password; the four first values to tune on the real server (4 accounts, 1 GB per copy, 2 GB of swap, 3 helpers at once). `server.md`, "Open for the owner".
 - The owner's own copy under the account copies' limits: "For the owner to confirm". `server.md`, "Rulings made while building (for the owner to review)".
-- The plugin security options (five, none chosen). `plugins.md`, "Plugin security: the facts, and options not yet chosen".
-- The fork's own coding-questions plugin: a draft plan, not approved. `plans/own-coding-plugin-plan.md`.
+- The plugin security options (five): option 3, an emptied environment for test programs, is built (not shipped); option 1, server mode refusing community plugins, was offered again at the 0.8.0 merge and not chosen (the catalog is offered everywhere); a sealed container for test programs was offered and not built; the others are unchosen. `plugins.md`, "Plugin security: the facts, and the options" and "The test program's environment".
+- The fork's own coding-questions plugin: still a draft plan, not approved. At the 0.8.0 round the owner chose to extend upstream's plugin instead (decision 8). `plans/own-coding-plugin-plan.md`.
 - The iPhone status bar style on light themes (left `black-translucent` for now). `upstream.md`, "Asked after it was built (owner's answers)", item 4.
 - Moving the server to the `latest` channel, so one branch feeds both: not asked yet. `releases.md`, "Which branch feeds what".
 - The performance audit's remaining decisions. `performance.md`, "Not built (the audit's other recommendations)", "Decisions still the owner's".
@@ -60,7 +70,9 @@ Newest first. "Not recorded": the docs give none.
 
 - `cloud-sync.md`: "Seamless sessions" and "Flashcards sync", both under "Rulings made while building (for the owner to review)"; "Settings and the other small files" (a removed theme the other side used); "The sync screens" (wording added while building, slices 1 and 3).
 - `server.md`: "Accounts on one server", "Rulings made while building (for the owner to review)"; "The Obsidian vault on the server", "From the Phase 4 handoff" (wording added while building).
-- `phone-and-tablet.md`: "Plugins on a phone", "Built beyond the plan's letter, for the owner to review".
+- `phone-and-tablet.md`: "Plugins on a phone", "Built beyond the plan's letter, for the owner to review"; "Plugins on a phone: Coding questions", "Rulings made while building, for the owner to review" (Unindent, the hidden labels); "Footer row", "A long reason shows whole" (the three numbers).
+- `plugins.md`: "The test program's environment", "Rulings, limits and open items" (the Windows profile folders).
+- `upstream.md`: "Rulings, limits and open items at the 0.8.0 merge" (the pump's second guard, the chains view's touch area).
 - `side-tutor.md`: "The Tutor on upstream's side conversations" ("Remove the passage"); "On a phone" (the swipe's readings); "The window and the bubble" (the bubble's 20 px).
 - `lesson.md`: "Scrolling into a check", "Rulings, limits and open items"; "Rest on open" (it runs on every device; any key press ends it); "Dictation" (the numbers of dictation after the app was away).
 - `performance.md`: "Rulings made while building (for the owner to review)".
@@ -77,15 +89,17 @@ Newest first. "Not recorded": the docs give none.
 - `phone-and-tablet.md`: the "Only the owner's iPhone can show" lists in "Screens" (the session list's swipe, the keyboard marker), "Touch and typing" (a tap on the confidence bar's line with the keyboard up, the glide) and "Plugins on a phone"; the keyboard's jerkiness at the focus, still open, under "How it's built".
 - `lesson.md`: "Highlight, then Ask on a touch screen", "Scrolling into a check" and "Rest on open" (what only the owner's devices can show: Safari's anchoring, for the last); "Dictation" (Firefox on the owner's Android phone; dictation after the iPhone's home-screen app was away, and what the red line reads if it still fails).
 - `side-tutor.md`: "Speaking to the tutor" (the Tutor's Dictate has never met a real microphone); "On a phone" (the swipe's feel).
-- `performance.md`: "Known faults with the rule on" (Safari's anchoring and Find, the scrollbar, the slide to the bottom).
+- `performance.md`: "Known faults with the rule on" (Safari's anchoring and Find, the scrollbar, the slide to the bottom); the estimates and the resting point against "Start expanded" and Pele's second render (to be measured; "The off-screen rule").
+- 0.8.0 round: `upstream.md`, "Rulings, limits and open items at the 0.8.0 merge" (Pele on the iPhone and iPad; the catalog's hosts; the image build; Windows); `plugins.md`, "Plugin security" (hand-copied plugins fenced by Restricted mode); `phone-and-tablet.md`, "Plugins on a phone: Coding questions" (what only a browser or the iPhone can show).
 - `models-and-agents.md`: a lesson with GPT-6.2 not reported yet; the research wrap-up with a real model; "ChatGPT and OpenAI: an empty reply is asked again": no real ChatGPT or OpenAI model was run and the cause of the empty reply is not known, and how often a plain retry is enough only the owner's use and the server log can show.
 
 ## Not built
 
 - Phase 7 of cloud sync (one automated test with two desktops and a server). `cloud-sync.md`, "After the merge"; `upstream.md`, "Not in the merge".
 - A tablet layout; offline use. `phone-and-tablet.md`, "When it applies, and tablets" and "How it's built".
-- The fork's own coding-questions plugin (a draft plan; spikes 1 to 3 done). `plans/own-coding-plugin-plan.md`.
-- Phone layouts for Coding questions, the Drawing Pad, the theme picker and community plugins; syncing any other plugin's data, or which plugins are on. `upstream.md`, "Not in the merge".
+- The fork's own coding-questions plugin (a draft plan; spikes 1 to 3 done; replaced for now by decision 8 at the 0.8.0 round). `plans/own-coding-plugin-plan.md`.
+- A separate sealed container for Coding questions' test programs (offered at the 0.8.0 round, its own round; the emptied environment hides values, not files). `plugins.md`, "The test program's environment".
+- Phone layouts for the Drawing Pad, the theme picker and community plugins; syncing any other plugin's data, or which plugins are on. (Coding questions has a phone layout since the 0.8.0 round, not shipped.) `upstream.md`, "Not in the merge".
 - The performance audit's other recommendations (the owner wants only changes with zero behaviour impact). `performance.md`, "Not built (the audit's other recommendations)".
 - In the notes drawer: renaming notes, embedding one note in another, keeping vault files out of the notes import into the graph. `notes.md`, "Design decisions".
 - A faster hand-over of a session from an online PC. `cloud-sync.md`, "Seamless sessions", "Known limits".

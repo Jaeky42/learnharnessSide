@@ -91,3 +91,16 @@ Chromium, production builds, headless; 30 loads per cell, mouse, lessons at rest
   - a lesson scrolled up by hand: not pulled back in 10 of 10.
 - **Two faults in the implementer's earlier builds, found by those runs and fixed:** build 1 put back 12 of 20 check lessons the learner had wheeled up (the scroll arrived with no wheel event, which led to the view-moved test); build 3 still let a pending re-arm pull 3 of 20 back (which led to calling the library's `stopScroll`).
 - **Not run:** Safari, a real iPhone or iPad, the Windows app.
+
+## Compaction with pictures: the fork's fix, retired at the 0.8.0 merge
+
+Replaced by upstream's fix (decision 2 at the 0.8.0 merge, `docs/fork/upstream.md`); `docs/fork/performance.md` says what that changes. The text as it was:
+
+- **The owner's decisions** (performance round, step 1):
+  1. **Compaction with pictures is fixed in the fork** (the fault is upstream's), not left for an upstream release.
+  2. **`[drawing attached]`** is what the summarizer is given in place of a picture, once per picture: after a learner message's text, and in place of a picture inside a tool result (a drawing sent as an answer). The owner chose this wording knowing it also appears for a picture that isn't a drawing.
+- **What was built** (`src/core/compaction.ts`, `src/server/compaction.ts`): `serializeForSummary` reads a learner message's text whatever its shape and adds the marker per picture (`DRAWING_MARKER`, `imageMarkers`; it imported `userFacingTextOf`); a picture in a tool result becomes the marker in place of its base64. Preparing the summary sat inside `compact()`'s try, so a failure there was logged and the lesson carried on uncompacted, as for a summarizer failure; `kickCompaction` couldn't leave an unhandled rejection. Before, the throw reached `handleChatInput`, so Send would have failed once such a session passed its threshold (read from the code; not run with a model).
+- **A ruling made while building:** a picture attached to a practice "thinking" note left no trace in a summary, as before. The marker was decided for two places; this third one was left as it was.
+- **Test:** `tests/compaction-drawings.test.ts`, deleted at the 0.8.0 merge.
+- **At the merge:** upstream's `src/core/compaction.ts` and `src/server/compaction.ts` were taken whole (conflicts 5 and 6); the owner was shown that a picture in a tool result reaches the summarizer as raw data again.
+
