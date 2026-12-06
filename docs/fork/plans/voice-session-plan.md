@@ -2,7 +2,7 @@
 
 A teaching lesson can be taken as a spoken conversation. A talk control switches the lesson to a full-screen voice view: a board, live captions, the question box, mute and end. The learner's chosen model still writes the lesson; OpenAI's GPT-Live speaks it and listens. "Back to text" returns to the written lesson, which holds everything that happened.
 
-**State:** the first plan (a session kind of its own) was approved and its Phase 0, an iPhone trial page, was built, shipped to the server's branch and tried by the owner ("the voice works"). The owner then moved voice inside the lesson (decision 3b). **This file is the plan for that, written again, and the owner approved it whole** ("Approve all, start Phase 1": the phases, the eleven smaller rules and both texts as written). Phase 1 is on the server's branch (`ab839b9`; not on `side-tutor`), where its first real call failed at once on the pause setting; the fix and Phase 2 followed to the server's branch (`0d4d10b`). Neither phase has run against the real service yet. Phase 3 is not built. Change a decision only with the owner's approval.
+**State:** the first plan (a session kind of its own) was approved and its Phase 0, an iPhone trial page, was built, shipped to the server's branch and tried by the owner ("the voice works"). The owner then moved voice inside the lesson (decision 3b). **This file is the plan for that, written again, and the owner approved it whole** ("Approve all, start Phase 1": the phases, the eleven smaller rules and both texts as written). Phase 1 went to the server's branch (`ab839b9`), where its first real call failed at once on the pause setting; the fix and Phase 2 followed to the server's branch (`0d4d10b`). All of it reached `side-tutor` with the 0.8.0 round's ship (`bd47a3f`, release 0.8.57; the Windows app shows no talk control). Neither phase has run against the real service yet. Phase 3 is not built. Change a decision only with the owner's approval.
 
 ## The owner's decisions
 
@@ -134,11 +134,11 @@ Each phase ends with tests, typecheck and lint, a browser run in server mode at 
 - The voice and the GPT-Live version as per-device settings in the voice view; the minutes used and their cost shown there and added to the session's meter.
 - The trial page, its routes and its link removed.
 - The docs: a topic file `docs/fork/voice.md` loaded through `CLAUDE.md`, the map, `status.md`, the list of upstream files edited.
-- An independent review of the session route and the key handling; then both branches with the owner's approval, the server first (the Windows app gets no visible change).
+- An independent review of the session route and the key handling (not built); then both branches with the owner's approval, the server first (the Windows app gets no visible change). **The branches part is done for the code:** it went to both release branches with the 0.8.0 round's ship (`docs/fork/history/ship-log.md`).
 
 ## Phase 1, as built
 
-Commits `220d630` to `ab839b9`, on the server's branch only (`docs/fork/history/ship-log.md`). **Its on-screen words (`src/core/voice/screens.ts`) and the wording handed to the voice during a call (`src/core/voice/handover.ts`) are approved by the owner** ("i approve them", after a review page with screenshots and both lists; the owner first asked what Carry on does). Change a word in either file only with the owner's approval. The voice's instructions are the approved text, pinned word for word by a test.
+Commits `220d630` to `ab839b9`, first on the server's branch only, and on `side-tutor` since the 0.8.0 round's ship (`docs/fork/history/ship-log.md`). **Its on-screen words (`src/core/voice/screens.ts`) and the wording handed to the voice during a call (`src/core/voice/handover.ts`) are approved by the owner** ("i approve them", after a review page with screenshots and both lists; the owner first asked what Carry on does). Change a word in either file only with the owner's approval. The voice's instructions are the approved text, pinned word for word by a test.
 
 - **The talk control** (`components/voice/voice-talk.tsx`): an icon in the lesson's top bar beside Notes, on the server's site, in a teaching lesson. It reads the server-mode marker itself, so the lesson screen reads nothing new and renders as before in the desktop app.
 - **The voice view** (`components/voice/voice-view.tsx`): a full-screen layer over the lesson: a status line and Back to text; the board (`voice-board.tsx`); the real question box (`QuestionDock`); captions; Mute and End (and Carry on while paused). It is a modal interaction layer, and the lesson under it is inert, so the lesson's shortcuts (F2, find, dictation, the Drawing Pad, the notes drawer) do nothing while it is open. Back to text and End both end the call.
@@ -172,7 +172,7 @@ Commits `220d630` to `ab839b9`, on the server's branch only (`docs/fork/history/
 
 ## Phase 2, as built
 
-Commits `153802c` (the pause fix) to `0d4d10b`, on the server's branch only (`docs/fork/history/ship-log.md`). **Its wording is approved by the owner** ("Approve both": six new notes to the voice in `src/core/voice/handover.ts`, and the interpreter's prompt in `src/core/voice/interpret.ts`), as are decisions 15 and 16.
+Commits `153802c` (the pause fix) to `0d4d10b`, first on the server's branch only, and on `side-tutor` since the 0.8.0 round's ship (`docs/fork/history/ship-log.md`). **Its wording is approved by the owner** ("Approve both": six new notes to the voice in `src/core/voice/handover.ts`, and the interpreter's prompt in `src/core/voice/interpret.ts`), as are decisions 15 and 16.
 
 - **Hearing** (`src/core/voice/hear.ts`, pure): the learner's words arrive as transcript fragments; an utterance ends after 1 second with no new fragment for a single-choice answer, 2 seconds for a multi-select, a written answer or a message (rule 7).
 - **Not the voice's own echo:** the call keeps what the voice said in the last 15 seconds; an utterance of three words or more whose neighbouring word pairs mostly appear there is dropped, in every mode. With no question open, a message waits until the voice has been quiet for a second and is dropped after 10 seconds.

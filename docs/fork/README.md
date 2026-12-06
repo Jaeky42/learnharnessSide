@@ -1,12 +1,12 @@
 # The fork's docs
 
-This repository is a fork of amosblomqvist/learnharness, based on upstream **v0.8.0** (merged with `git merge`, first v0.6.0, then v0.7.0 and then v0.8.0, each on top of the one before; the owner's choices at the three merges are in `docs/fork/upstream.md`). The 0.8.0 merge is built on `claude/great-babbage-8p0koc` and not shipped yet: `docs/fork/status.md`. The fork adds:
+This repository is a fork of amosblomqvist/learnharness, based on upstream **v0.8.0** (merged with `git merge`, first v0.6.0, then v0.7.0 and then v0.8.0, each on top of the one before; the owner's choices at the three merges are in `docs/fork/upstream.md`). The 0.8.0 round (the merge, Coding questions and the voice work) is shipped to both release branches at `bd47a3f`, as release 0.8.57, and not yet confirmed on the owner's devices: `docs/fork/status.md`. The fork adds:
 
 - the side tutor and the notes drawer;
 - a separately installed Windows app that updates itself from this fork's releases;
 - cloud sync between the desktop app and a self-hosted server, with several accounts on one server;
 - phone and tablet layouts for the server's site, and its home-screen app;
-- Coding questions on the server (Python and SQLite in the image, an emptied environment for test programs) and on a phone (built, not shipped);
+- Coding questions on the server (Python and SQLite in the image, an emptied environment for test programs) and on a phone (shipped with release 0.8.57, not yet confirmed on a device);
 - a voice view of a teaching lesson on the server's site (OpenAI's GPT-Live speaks and listens; the learner's own model teaches);
 - smaller additions to the lesson screen, the model lists and the agents.
 
@@ -37,7 +37,7 @@ Those files are loaded into every Claude Code session through `CLAUDE.md`. These
 | `development.md` | development notes and recipes: commands, Node versions, known test failures, running server mode, two copies for a sync run, browser runs at phone size, the stand-ins for Obsidian and for the accounts stack |
 | `history/<topic>.md` | for each topic file: how it got built (rounds, attempts, reverts) and the records of what was run and measured; also text about screens that no longer exist, each marked with what retired it |
 | `history/ship-log.md` | each round's ship record, as written at the time: branch, commits, release, way back, what the owner said |
-| `plans/` | the approved plans (`multi-account-plan.md`, `multi-account-build.md`, `phone-plugins-plan.md`, and `voice-session-plan.md`: a voice view inside a teaching lesson; Phase 0, the trial page, is built and tried, and Phases 1 and 2, the lesson speaks and is answered by voice, are on the server's branch) and one draft that is not approved (`own-coding-plugin-plan.md`, with its spike in `spikes/`) |
+| `plans/` | the approved plans (`multi-account-plan.md`, `multi-account-build.md`, `phone-plugins-plan.md`, and `voice-session-plan.md`: a voice view inside a teaching lesson; Phase 0, the trial page, is built and tried, and Phases 1 and 2, the lesson speaks and is answered by voice, reached both release branches with the 0.8.0 round's ship) and one draft that is not approved (`own-coding-plugin-plan.md`, with its spike in `spikes/`) |
 | `review-policy.md` | the operator reference for the review policy in `CLAUDE.md` |
 
 ## How each topic file is laid out

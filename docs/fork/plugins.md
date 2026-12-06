@@ -81,13 +81,13 @@ Read from the code by reviewers, first at the 0.6.0 merge and again at the 0.8.0
   - the list hides values, not files: the program runs as the app's user, can read the copy's data folder and can use the network;
   - `PATH` still includes `/data/home/.local/bin` on the server;
   - **found by the review:** on Linux a program that sets out to find them can read the app's own start-up environment from `/proc/$PPID/environ`, which holds a copy's `LH_GATE_SECRET`. So the list stops values reaching a program by accident or by a plain dump of its environment, not a program written to look. Only a separate sealed container would close both limits. It is not built; it is the owner's option for a later round.
-- **Not verified:** anything on Windows (the exact names a Windows child receives, `taskkill`'s path at run time, that per-user toolchains start); the image build.
+- **Not verified:** anything on Windows (the exact names a Windows child receives, `taskkill`'s path at run time, that per-user toolchains start). The workflows ran at the 0.8.0 round's ship: the Windows step passed on the Windows runner and the image built with Python and SQLite (`docs/fork/history/ship-log.md`); only the log lines the lead read are counted, and the packaged app was not opened by hand.
 
 ### Code and tests
 
 - **Code:** `plugins/coding-questions/src/test-environment.ts` (fork-owned), two marked edits in `plugins/coding-questions/src/runner.ts`, and one sentence of `plugins/coding-questions/README.md` corrected (no marker: it is shown to users).
 - **Tests:** `plugins/coding-questions/tests/test-environment.test.ts` (the pure function for `linux` and `win32`; real `node -`, `python3 -` and `sh -s` programs that cannot see a canary secret set in the parent, which fail when the `env` line in the runner is removed; failure messages print the child's variable names, never values). One case of upstream's `plugins/coding-questions/tests/runner.test.ts` is changed (marked `FORK (test environment)`).
-- **In CI:** `.github/workflows/server-image.yml` runs both plugin test files (step "Coding questions runner and test-environment tests"); `.github/workflows/side-tutor-windows.yml` runs the test-environment file on Windows (step "Coding questions test environment on Windows"), the only place the Windows behaviour is observed. Upstream's `runner.test.ts` is not run on Windows: its cases aren't known to pass there.
+- **In CI:** `.github/workflows/server-image.yml` runs both plugin test files (step "Coding questions runner and test-environment tests"); `.github/workflows/side-tutor-windows.yml` runs the test-environment file on Windows (step "Coding questions test environment on Windows"), the only place the Windows behaviour is observed (first run at the 0.8.0 round's ship: passed). Upstream's `runner.test.ts` is not run on Windows: its cases aren't known to pass there.
 
 ## Apple Pencil on an iPad
 
