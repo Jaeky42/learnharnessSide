@@ -198,3 +198,107 @@ describe("a session leaving this copy (local-work.ts stop())", () => {
 		}
 	});
 });
+
+describe("coming back after the 409 guard dropped what it owed", () => {
+	it("the hand-over and a pending job result are queued again from the record and the job file", async () => {
+		const back = owingChat("Leaves, then comes back");
+		const result = { brief: "A brief.", sources: [] };
+		const job = stores.jobStore.createJob({ kind: "research", chatId: back, toolCallId: "tc_back" });
+		stores.jobStore.updateJob(job.id, { status: "done", result, delivery: { kind: "result", status: "pending" } });
+		const { buildSubagentSteer } = await import("../src/core/contracts.ts");
+		const owed = [buildProbeHandoffSteer(back).id, buildSubagentSteer(stores.jobStore.getJob(job.id)!, result as never).id];
+		pairAndRecord({ [back]: "mine" });
+		answer = (chatId) => {
+			if (chatId !== back) return 200;
+			pairAndRecord({ [back]: "cloud" });
+			return 409;
+		};
+		try {
+			listJobs(back);
+			await until(() => wakesOf(back).length > 0);
+			assert.deepEqual(wakesOf(back).map((wake) => wake.steers), [owed], "the first wake carried both, and was refused as held");
+			await delay(600);
+			assert.equal(queueOf(back).length, 0, "dropped from memory");
+			answer = () => 200;
+			pairAndRecord({ [back]: "mine" }); // it comes back to this device
+			listJobs(back); // the lesson's next read of its jobs
+			await until(() => wakesOf(back).length > 1);
+			assert.deepEqual(wakesOf(back).map((wake) => wake.steers), [owed, owed], "both owed again, from the files, nothing in memory suppressing them");
+			assert.equal(stores.jobStore.getJob(job.id)!.delivery?.status, "pending", "the job file kept its pending delivery throughout");
+		} finally {
+			answer = () => 200;
+			discardChatDeliveries(back);
+		}
+	});
+});
+
+describe("a desktop handing a session over (desktop-sync.ts step 4, through the real engine)", () => {
+	/** A stand-in server: one hand-over asked for; the release PUT waits for the test. */
+	function fakeServer(target: string) {
+		let releaseSeen = false;
+		let settle!: (response: Response) => void;
+		const released = new Promise<Response>((resolve) => { settle = resolve; });
+		const original = globalThis.fetch;
+		globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
+			const url = new URL(String(input));
+			const body = typeof init?.body === "string" ? JSON.parse(init.body) as { release?: boolean } : {};
+			if (url.pathname === "/api/sync/sessions" && init?.method === "POST") return Response.json({ seq: 6, changes: [], handovers: [target] });
+			if (init?.method === "PUT" && body.release) { releaseSeen = true; return released; }
+			if (init?.method === "PUT") return Response.json({ holder: DEVICE, holderName: "Office PC", version: 2 });
+			return Response.json({});
+		}) as typeof fetch;
+		return {
+			releaseSeen: () => releaseSeen,
+			settle,
+			restore: () => { globalThis.fetch = original; },
+		};
+	}
+
+	it("starts no turn for it while the release is under way, though it still reads as held here", async () => {
+		await import("../src/server/sync/local-work.ts");
+		const going = owingChat("Handed over");
+		pairAndRecord({ [going]: "mine" });
+		const server = fakeServer(going);
+		try {
+			const tick = engine.desktopSync().tick();
+			await until(() => server.releaseSeen());
+			assert.ok(server.releaseSeen(), "the release PUT is under way");
+			assert.equal(engine.holdsSession(going), true, "still held here while the PUT is out");
+			assert.equal(engine.releasingSession(going), true);
+			// stop() wrote to the job store, the open lesson reads its jobs again:
+			listJobs(going);
+			assert.equal(queueOf(going).length, 0, "nothing queued");
+			await delay(1800); // past the wake's idle grace: a slow release (a picture upload)
+			assert.deepEqual(wakesOf(going), [], "no turn started for a session on its way out");
+			server.settle(Response.json({ holder: "cloud", holderName: null, version: 4 }));
+			const outcome = await tick;
+			assert.ok(outcome.ok && outcome.handed.includes(going), JSON.stringify(outcome));
+			assert.equal(engine.holdsSession(going), false);
+			assert.equal(engine.releasingSession(going), false, "the mark is gone once the state says where it went");
+		} finally {
+			server.restore();
+			discardChatDeliveries(going);
+		}
+	});
+
+	it("a release that fails leaves the session here, and recovery works again", async () => {
+		const staying = owingChat("Release fails");
+		pairAndRecord({ [staying]: "mine" });
+		const server = fakeServer(staying);
+		try {
+			const tick = engine.desktopSync().tick();
+			await until(() => server.releaseSeen());
+			assert.equal(engine.releasingSession(staying), true);
+			server.settle(new Response("Bad gateway", { status: 502 }));
+			await tick;
+			assert.equal(engine.releasingSession(staying), false, "cleared after a failed release");
+			assert.equal(engine.holdsSession(staying), true, "and the session is still this desktop's");
+			listJobs(staying);
+			await until(() => wakesOf(staying).length > 0);
+			assert.deepEqual(wakesOf(staying), [{ chatId: staying, steers: [buildProbeHandoffSteer(staying).id] }]);
+		} finally {
+			server.restore();
+			discardChatDeliveries(staying);
+		}
+	});
+});

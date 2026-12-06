@@ -72,7 +72,7 @@ import { hasUnresolvedQuestion, endsInDismissal, endsInQuestionRecovery, newUser
 import { prepareSubmissionImages, submissionImagePolicyKey } from "./submission-images.ts";
 import { fireJobAbort, isJobLive } from "../agent/subagents/aborts.ts";
 import { stores, effectiveSettings } from "./stores.ts";
-import { holdsSession } from "./sync/engine.ts";
+import { holdsSession, releasingSession } from "./sync/engine.ts";
 import { resolveConversationSpec } from "../core/settings-resolution.ts";
 import { connectionBackgroundAllowed, isSubscriptionProvider, onSubscriptionChange } from "../agent/subscription-connections.ts";
 import { isTurnRunning } from "./turn-liveness.ts";
@@ -589,6 +589,11 @@ async function pump(chatId: string): Promise<void> {
 				return;
 			}
 
+			// FORK (cloud sync): no wake for a session this copy doesn't hold or is
+			// handing over: its deliveries are the holder's (local-work.ts stop()), and
+			// what this copy still owes is restored from the files if it stays here.
+			if (!holdsSession(chatId) || releasingSession(chatId)) { discardChatDeliveries(chatId); return; }
+
 			// An actual pending delivery is about to wake this chat. Recover
 			// a lost planning handoff first, so no job wake can plan without
 			// it. A durable job marker above would leave no wake to recover.
@@ -814,8 +819,9 @@ export function recoverStaleJobs(): void {
  * normal registry and wake gates still own delivery. */
 function restoreProbeHandoff(chatId: string, messages: LhMessage[]): QueuedSteer | undefined {
 	// FORK (cloud sync): only the device that holds the session recovers its hand-over
-	// (elsewhere the wake is refused as held and the pump would retry it for ever).
-	if (!holdsSession(chatId)) return;
+	// (elsewhere the wake is refused as held and the pump would retry it for ever),
+	// and not while that device is handing it over (desktop-sync.ts, step 4).
+	if (!holdsSession(chatId) || releasingSession(chatId)) return;
 	if (isTurnRunning(chatId) || !probeHandoffOwed(messages)) return;
 	const steer = buildProbeHandoffSteer(chatId);
 	if (steerDelivered(messages, steer.id)) return;

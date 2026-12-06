@@ -50,7 +50,7 @@ function backup(): string | null {
 	}
 }
 
-interface Engine { authority?: Authority; desktop?: DesktopSync; localWork?: LocalWork; discarded?: Array<(chatId: string) => void> }
+interface Engine { authority?: Authority; desktop?: DesktopSync; localWork?: LocalWork; discarded?: Array<(chatId: string) => void>; releasing?: Set<string> }
 const globals = globalThis as typeof globalThis & { __lhSyncEngine?: Engine };
 const engine = (): Engine => (globals.__lhSyncEngine ??= {});
 
@@ -106,6 +106,10 @@ export function desktopSync(): DesktopSync {
 		announce,
 		localWork,
 		onDiscard: (chatId) => { for (const listener of engine().discarded ?? []) listener(chatId); },
+		releasing: {
+			start: (chatId) => { (engine().releasing ??= new Set()).add(chatId); },
+			end: (chatId) => { engine().releasing?.delete(chatId); },
+		},
 	}));
 }
 
@@ -136,6 +140,15 @@ export function sessionHolder(chatId: string): { id: string; name: string | null
 
 export function holdsSession(chatId: string): boolean {
 	return sessionHolder(chatId) === null;
+}
+
+/**
+ * Is this desktop handing the session over right now (its work stopped, the
+ * release not settled yet)? It still holds it, but must start no new work
+ * for it: the wake pipeline asks this beside holdsSession. Memory only.
+ */
+export function releasingSession(chatId: string): boolean {
+	return engine().releasing?.has(chatId) ?? false;
 }
 
 /** The answer to any attempt to change a session another device holds. */

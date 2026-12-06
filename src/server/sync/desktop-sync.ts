@@ -124,6 +124,13 @@ export interface DesktopSyncDeps {
 	localWork?: LocalWork;
 	/** A session was lost to a take-over (its unsent graph knowledge goes too). */
 	onDiscard?: (chatId: string) => void;
+	/**
+	 * A session being handed over: from just before its work here is stopped
+	 * until the state file says whether it went. It still reads as held here
+	 * meanwhile, so the wake pipeline asks this (engine.ts releasingSession)
+	 * and starts nothing for it.
+	 */
+	releasing?: { start(chatId: string): void; end(chatId: string): void };
 }
 
 export type TickResult =
@@ -598,28 +605,38 @@ export function createDesktopSync(deps: DesktopSyncDeps): DesktopSync {
 			}
 		}
 		// ── 4. Sessions someone asked this desktop to hand over ───────────────
-		for (const id of news.body.handovers ?? []) {
-			const entry = state.sessions[id];
-			if (!entry?.mine || entry.freed) continue;
-			// A reply being written is finished first; the next round hands over.
-			if (replying(id)) continue;
-			// Helpers and extraction stop here; the new holder starts them again.
-			deps.localWork?.stop(id);
-			const stamp = files.stamp(id);
-			const bundle = files.read(id);
-			if (!bundle || chatFileTooNew(bundle.chat)) continue;
-			const reply = await request<SessionChange>(sessionPath(id), { method: "PUT", body: { baseVersion: entry.serverVersion, bundle, word: "all-sent", release: true } });
-			if (!reply.ok) continue;
-			state.sessions[id] = {
-				mine: reply.body.holder === identity.deviceId, holder: reply.body.holder, holderName: reply.body.holderName,
-				serverVersion: reply.body.version, stamp, digest: bundleDigest(bundle),
-			};
-			if (reply.body.holder !== identity.deviceId) {
-				result.handed.push(id);
-				deps.announce?.(id, "written");
+		// Each is marked releasing from before its work stops until the state
+		// file is written (or the release failed): in between it still reads as
+		// held here, and a re-read of its jobs must not start a turn for it.
+		const releasing: string[] = [];
+		try {
+			for (const id of news.body.handovers ?? []) {
+				const entry = state.sessions[id];
+				if (!entry?.mine || entry.freed) continue;
+				// A reply being written is finished first; the next round hands over.
+				if (replying(id)) continue;
+				deps.releasing?.start(id);
+				releasing.push(id);
+				// Helpers and extraction stop here; the new holder starts them again.
+				deps.localWork?.stop(id);
+				const stamp = files.stamp(id);
+				const bundle = files.read(id);
+				if (!bundle || chatFileTooNew(bundle.chat)) { deps.releasing?.end(id); continue; }
+				const reply = await request<SessionChange>(sessionPath(id), { method: "PUT", body: { baseVersion: entry.serverVersion, bundle, word: "all-sent", release: true } });
+				if (!reply.ok) { deps.releasing?.end(id); continue; }
+				state.sessions[id] = {
+					mine: reply.body.holder === identity.deviceId, holder: reply.body.holder, holderName: reply.body.holderName,
+					serverVersion: reply.body.version, stamp, digest: bundleDigest(bundle),
+				};
+				if (reply.body.holder !== identity.deviceId) {
+					result.handed.push(id);
+					deps.announce?.(id, "written");
+				}
 			}
+			deps.state.write(state);
+		} finally {
+			for (const id of releasing) deps.releasing?.end(id);
 		}
-		deps.state.write(state);
 		return result;
 	}
 
