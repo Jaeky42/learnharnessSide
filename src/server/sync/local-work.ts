@@ -14,7 +14,7 @@
  */
 
 import { fireJobAbort } from "../../agent/subagents/aborts.ts";
-import { abortExtraction } from "../../agent/subagents/extraction.ts";
+import { abortExtraction, clearExtractionError } from "../../agent/subagents/extraction.ts";
 import { subscribe } from "../../core/events.ts";
 import { jobStore } from "../../store/jobs.ts";
 import { discardChatDeliveries } from "../jobs.ts";
@@ -51,6 +51,9 @@ registerLocalWork({
 	stop(chatId, options) {
 		if (options?.turn) abortTurn(chatId);
 		abortExtraction(chatId);
+		// This copy's last extraction failure for it (upstream 0.8.0's error line under the
+		// ring) is about work this copy no longer does: the holder's extraction is its own.
+		clearExtractionError(chatId);
 		// A side answer still being written belongs to a session this copy is
 		// giving up. Its stopped answer isn't kept: the session's files from
 		// its new holder replace this copy's, and a late write is dropped

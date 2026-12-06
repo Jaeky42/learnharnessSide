@@ -610,6 +610,10 @@ async function pump(chatId: string): Promise<void> {
 			if (saved) noteSteersDurable(chatId, saved.messages);
 			const owned = fire.filter((entry) => s.queues.get(chatId)?.includes(entry));
 			if (status === 403 || status === 409) {
+				// FORK (cloud sync): refused because another device holds the session now (it
+				// moved while this pump waited): its deliveries are the holder's, as when
+				// it leaves (local-work.ts stop()), instead of a retry that can never land.
+				if (status === 409 && !holdsSession(chatId)) { discardChatDeliveries(chatId); return; }
 				for (const entry of owned) { entry.waking = false; entry.wakeAgent = undefined; }
 				if (status === 403) { parked = true; return; }
 				await delay(RETRY_BACKOFF_MS[Math.min(attempt++, RETRY_BACKOFF_MS.length - 1)]!);
@@ -809,6 +813,9 @@ export function recoverStaleJobs(): void {
  * Recover on mount or when a genuine delivery already owes a wake. The
  * normal registry and wake gates still own delivery. */
 function restoreProbeHandoff(chatId: string, messages: LhMessage[]): QueuedSteer | undefined {
+	// FORK (cloud sync): only the device that holds the session recovers its hand-over
+	// (elsewhere the wake is refused as held and the pump would retry it for ever).
+	if (!holdsSession(chatId)) return;
 	if (isTurnRunning(chatId) || !probeHandoffOwed(messages)) return;
 	const steer = buildProbeHandoffSteer(chatId);
 	if (steerDelivered(messages, steer.id)) return;
@@ -827,6 +834,15 @@ export function listJobs(chatId: string): JobRecord[] {
 		restorePendingDeliveries(chatId);
 		void pump(chatId);
 	}
+	if (process.env.NODE_ENV !== "test") recoverStaleJobs();
+	return stores.jobStore.listJobs(chatId);
+}
+
+/** FORK (perf round): the job list without the hand-over recovery, as
+ *  listJobs was before upstream 0.8.0, for the activity feed: the recovery
+ *  reads the whole chat record, and the feed asks for every session on each
+ *  refresh. A lost hand-over is recovered through /api/jobs (a lesson open). */
+export function listJobsForFeed(chatId: string): JobRecord[] {
 	if (process.env.NODE_ENV !== "test") recoverStaleJobs();
 	return stores.jobStore.listJobs(chatId);
 }

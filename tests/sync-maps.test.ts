@@ -219,6 +219,8 @@ describe("the settings split", () => {
 			"s|customProvider.baseUrl", "s|keyboard.toggle-notes", "s|agent.tools|", "s|", "z|x", "appearance.mode",
 			// Per device since upstream 0.6.0 as well.
 			"s|agent.workerRequestConcurrency", "s|agent.models.sideQuestion", "s|agent.models|sideQuestion", "s|appearance.colors", "s|appearance.colors.notAColor", "s|appearance.colors.bold",
+			// Per device since upstream 0.8.0: the "Start expanded" switches (in no sync list).
+			"s|appearance.expandByDefault.why", "s|appearance.expandByDefault", "s|appearance.expandByDefault.userThinking",
 		]) {
 			assert.equal(maps.checkMapChange({ key, value: true, t }), null, key);
 			if (key.startsWith("s|")) assert.equal(maps.checkMapChange({ key, value: null, t }), null, `${key} (removal)`);

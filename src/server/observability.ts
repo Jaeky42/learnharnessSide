@@ -23,7 +23,7 @@ import { extractionStatuses, type ExtractionPhase } from "../agent/subagents/ext
 import { chatStore } from "../store/chats.ts";
 import { graphRevision } from "./graph.ts";
 import { catalogContextLimits } from "./model-catalog.ts";
-import { listJobs } from "./jobs.ts";
+import { listJobsForFeed } from "./jobs.ts"; // FORK (perf round): no chat record read per session
 import { jobCost } from "./pricing.ts";
 import { pluginWorkerActivities, type PluginWorkerActivity } from "./plugin-worker-activity.ts";
 import type { JobRecord } from "../core/contracts.ts";
@@ -96,7 +96,7 @@ export function activityFeed(): {
 	const limits = catalogContextLimits();
 	const jobs: ActivityJob[] = [];
 	for (const chat of chats) {
-		for (const job of listJobs(chat.id)) {
+		for (const job of listJobsForFeed(chat.id)) { // FORK (perf round): see listJobsForFeed
 			if (job.status === "running") {
 				jobs.push({
 					...job,

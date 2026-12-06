@@ -237,3 +237,32 @@ describe("the stale-job sweep", () => {
 		assert.deepEqual([...respawned].sort(), ["job_orphan_a", "job_orphan_b"]);
 	});
 });
+
+describe("the activity feed", () => {
+	// FORK (perf round): since upstream 0.8.0 listJobs reads the whole chat record to
+	// look for a lost probe hand-over. The feed lists jobs for every session on each
+	// refresh, so it reads them without that recovery (listJobsForFeed).
+	it("reads no chat record, for any number of sessions, and still lists their running jobs", async () => {
+		const { activityFeed } = await import("../src/server/observability.ts");
+		const { listJobs } = await import("../src/server/jobs.ts");
+		const feedChats = Array.from({ length: 5 }, (_, i) => chatStore.createChat(`feed ${i}`).id);
+		feedChats.forEach((chatId, i) => writeJobFile(`job_feed_${i}`, chatId, { status: "running" }));
+		activityFeed(); // warm: the session list's summaries and the job files' chats are known
+		let getChatCalls = 0;
+		const originals = [stores.chatStore, chatStore].map((store) => [store, store.getChat] as const);
+		for (const [store, original] of originals) (store as { getChat: unknown }).getChat = (id: string) => { getChatCalls++; return original.call(store, id); };
+		try {
+			const { result, files } = await reads(`${path.sep}chats${path.sep}`, () => activityFeed());
+			assert.equal(getChatCalls, 0, "no getChat per session");
+			assert.deepEqual(files, [], "no chat file is read by a feed refresh");
+			const listed = result.jobs.map((job) => job.id);
+			for (let i = 0; i < feedChats.length; i++) assert.ok(listed.includes(`job_feed_${i}`), `running job of session ${i} listed`);
+			// The control: upstream's listJobs (what /api/jobs uses) reads the record, so the
+			// counting above would have seen it.
+			const control = await reads(`${path.sep}chats${path.sep}`, () => { for (const chatId of feedChats) listJobs(chatId); });
+			assert.ok(getChatCalls >= feedChats.length && control.files.length >= feedChats.length, "the control reads every record");
+		} finally {
+			for (const [store, original] of originals) (store as { getChat: unknown }).getChat = original;
+		}
+	});
+});
