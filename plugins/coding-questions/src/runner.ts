@@ -68,7 +68,9 @@ async function observeProcess(
       // FORK (test environment): an allow-listed environment instead of the
       // server's whole one (API keys, LH_* secrets, NODE_OPTIONS); on POSIX
       // HOME is this run's workspace. See test-environment.ts.
-      env: testEnvironment(process.env, process.platform, cwd),
+      // (The cast: the app's own type check requires NODE_ENV on ProcessEnv,
+      // which this list leaves out on purpose.)
+      env: testEnvironment(process.env, process.platform, cwd) as NodeJS.ProcessEnv,
       shell: false,
       // A separate POSIX process group lets us kill descendants even when the
       // driver exits first and its descendants still hold our output pipes.
@@ -105,7 +107,7 @@ async function observeProcess(
           // System32 (never found through the working directory or PATH), with
           // the same allow-listed environment as the test program.
           const killer = spawn(windowsSystemProgram(process.env, "taskkill.exe"), ["/PID", String(child.pid), "/T", "/F"], {
-            env: testEnvironment(process.env, process.platform, cwd), stdio: "ignore", windowsHide: true, shell: false,
+            env: testEnvironment(process.env, process.platform, cwd) as NodeJS.ProcessEnv, stdio: "ignore", windowsHide: true, shell: false,
           });
           killer.on("error", () => { child.kill("SIGKILL"); });
           killer.on("close", () => { child.kill("SIGKILL"); done(); });
