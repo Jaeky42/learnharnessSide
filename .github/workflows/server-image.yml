@@ -75,6 +75,14 @@ jobs:
           npx tsx --test "${files[@]}"
         env:
           NODE_ENV: test
+      # The Coding questions plugin's runner and the allow-listed environment
+      # its test programs get (plugins/coding-questions/src/test-environment.ts).
+      # plugins/*/tests aren't in the tests/ glob above. The real-spawn cases
+      # start node, python3 and sh with a canary secret set in this process.
+      - name: Coding questions runner and test-environment tests
+        run: npx tsx --test plugins/coding-questions/tests/test-environment.test.ts plugins/coding-questions/tests/runner.test.ts
+        env:
+          NODE_ENV: test
       - run: npm run lint
 
   image:

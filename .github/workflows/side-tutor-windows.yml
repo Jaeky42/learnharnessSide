@@ -74,6 +74,17 @@ jobs:
         # Two of upstream's tests assert POSIX file modes (0600 / 0700),
         # which Windows doesn't have: they are skipped here by name.
         run: node --test --test-skip-pattern="private source and deck|UUID-only private paths" plugins/flashcards/tests/store.test.cjs plugins/flashcards/tests/backend.test.cjs
+      - name: Coding questions test environment on Windows
+        # The desktop app runs the Coding questions plugin's test programs with
+        # an allow-listed environment (plugins/coding-questions/src/test-environment.ts):
+        # on Windows the system values and the real profile folders, plus the
+        # account names Node adds itself. The real-spawn cases start node and
+        # python with a canary secret set in this process; a failure prints
+        # the child's variable names. (Upstream's runner.test.ts isn't run
+        # here: its cases aren't known to pass on Windows.)
+        run: npx tsx --test plugins/coding-questions/tests/test-environment.test.ts
+        env:
+          NODE_ENV: test
       - name: Native renderer tests on Windows
         run: npx electron --import tsx --test tests/pdf-native-render.test.ts tests/pdf-ops.test.ts tests/svg-native-render.test.ts tests/browser-service.test.ts
         env:

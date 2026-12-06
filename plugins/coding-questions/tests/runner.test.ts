@@ -134,19 +134,25 @@ process.stdin.on('end', () => console.log(JSON.stringify({cwd: process.cwd(), fi
 });
 
 // FORK (test environment): the program no longer inherits the whole
-// environment; PATH is kept and HOME is the run's own workspace
-// (src/test-environment.ts; tests/test-environment.test.ts covers the rest).
+// environment; PATH is kept, and on POSIX HOME is the run's own workspace
+// (Windows passes the real profile folders and no HOME). See
+// src/test-environment.ts; tests/test-environment.test.ts covers the rest.
 test("passes argv literally with no shell expansion and an allow-listed environment", async (t) => {
   const f = await fixture(t);
   const args = ["hello world", "*", "$HOME", "$(echo injected)", "; echo injected", "\"quotes\"", ""];
-  const source = `console.log(JSON.stringify({args: process.argv.slice(1), path: process.env.PATH, home: process.env.HOME, realHome: require('node:fs').realpathSync(process.env.HOME), cwd: process.cwd()}))`;
+  const source = `const h = process.env.HOME; console.log(JSON.stringify({args: process.argv.slice(1), path: process.env.PATH, home: h ?? null, realHome: h ? require('node:fs').realpathSync(h) : null, userProfile: process.env.USERPROFILE ?? null, cwd: process.cwd()}))`;
   const result = await runTests({ ...f, tests: nodeTests(source, args) });
   assert.equal(result.status, "passed");
   const actual = JSON.parse(result.stdout);
   assert.deepEqual(actual.args, args);
   assert.equal(actual.path, process.env.PATH);
-  assert.notEqual(actual.home, process.env.HOME);
-  assert.equal(actual.realHome, actual.cwd);
+  if (process.platform === "win32") {
+    assert.equal(actual.home, null);
+    assert.equal(actual.userProfile, process.env.USERPROFILE ?? null);
+  } else {
+    assert.notEqual(actual.home, process.env.HOME);
+    assert.equal(actual.realHome, actual.cwd);
+  }
 });
 
 test("uses normal PATH lookup instead of requiring an absolute program", async (t) => {

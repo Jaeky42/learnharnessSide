@@ -32,4 +32,18 @@ describe("the server image runs the Coding questions languages", () => {
 		assert.match(workflow, /docker exec -i lh env -i [^\n]* node -\)" = "42"/);
 		assert.match(workflow, /sqlite3 :memory: [^\n]*docker exec -i lh env -i [^\n]* sh -s\)" = "42"/);
 	});
+
+	// The test program's allow-listed environment (plugins/coding-questions/src/test-environment.ts)
+	// is observed with real programs on Linux and on Windows: plugins/*/tests aren't in the
+	// tests/ globs, so each workflow names the file itself.
+	it("both workflows run the test-environment test; the image workflow the runner's too", () => {
+		const testEnvironment = "plugins/coding-questions/tests/test-environment.test.ts";
+		const runner = "plugins/coding-questions/tests/runner.test.ts";
+		const runLines = (file: string) => read(file).split("\n").filter((line) => /^\s*(?:-\s+)?run:/.test(line));
+		const linux = runLines(".github/workflows/server-image.yml");
+		assert.ok(linux.some((line) => /npx tsx --test /.test(line) && line.includes(testEnvironment) && line.includes(runner)), "server-image.yml runs both plugin test files");
+		const windows = runLines(".github/workflows/side-tutor-windows.yml");
+		assert.ok(windows.some((line) => /npx tsx --test /.test(line) && line.includes(testEnvironment)), "side-tutor-windows.yml runs the test-environment test");
+		for (const file of [testEnvironment, runner]) assert.ok(fs.existsSync(path.join(root, file)), file);
+	});
 });
