@@ -1,6 +1,6 @@
 # Plan: the fork's own coding questions plugin (runs in the browser, sealed)
 
-**Status: a draft for the owner to approve. Nothing is built; spikes 1 to 3 are done and passed** (`docs/fork/spikes/sealed-box/`). Written at the end of the upstream 0.6.0 session, for the next session to pick up. That session is led by one orchestrator at high effort, with worker agents at high effort; the owner names the models when starting it. Per `AGENTS.md`: investigate, ask the owner the open decisions one at a time, get this plan approved (changed where the owner says), and only then build.
+**Status: still a draft, not approved. At the upstream 0.8.0 round the owner chose to extend upstream's Coding questions plugin instead (decision 8, "Coding questions: the owner's decisions" in `docs/fork/upstream.md`: Python and SQLite in the server image, an emptied environment for test programs, and a phone layout), so this plan is on hold, not withdrawn. Nothing of it is built; spikes 1 to 3 are done and passed** (`docs/fork/spikes/sealed-box/`). Written at the end of the upstream 0.6.0 session, for the next session to pick up. That session is led by one orchestrator at high effort, with worker agents at high effort; the owner names the models when starting it. Per `AGENTS.md`: investigate, ask the owner the open decisions one at a time, get this plan approved (changed where the owner says), and only then build.
 
 ## Why
 

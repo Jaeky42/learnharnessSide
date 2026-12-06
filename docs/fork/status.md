@@ -50,11 +50,13 @@ Newest first. "Not recorded": the docs give none.
   - a Coding questions question and a practice problem with Python, JavaScript and SQL on the server, and the same on the phone (the editor getting the room, Indent and Unindent);
   - diagrams (Pele) on the iPhone and iPad; "Your thinking" rows open by default in answered cards; Ctrl/Cmd+Y;
   - a long Dictate failure on a phone (a Deepgram key without the Member role); the New subfolder button on a phone; the iPad home-screen app's graph buttons.
+- **A planning hand-over can be skipped after a move (a design choice, not built):** if the learner's first input on the new device beats the read of the job list that recovers it, the teacher answers without the instruction to plan. Traced from the code, not run with a model. Two possible fixes, both design changes: recover the hand-over at arrival through a new local-work hook, or await a jobs read before the arrival's send. `cloud-sync.md`, "Seamless sessions", "After the 0.8.0 merge: the probe hand-over, the activity feed and the extraction error".
 - **Open items from the Coding questions phone part (rulings for review, not blockers):** Unindent changes the text through the editor's own view, because the plugin has no Shift+Tab (the owner's decision 13 said two indent buttons); the hidden labels "Indent" and "Unindent" are wording added while building. `phone-and-tablet.md`, "Plugins on a phone: Coding questions".
 - **Not run yet, as of this entry:** a browser run of the round, the whole-suite run, the image build with Python and SQLite, a dry run of either workflow, and anything on Windows, the real server or the owner's devices. `upstream.md`, "Rulings, limits and open items at the 0.8.0 merge".
 
 **Decisions not made**
 
+- Whether to fix the skipped planning hand-over after a move (two possible fixes, neither built; "Waiting for the owner" above and `cloud-sync.md`, "Seamless sessions").
 - A password box on Reset, Remove and Delete now on the Accounts screen. `server.md`, "Open for the owner".
 - Whether the owner accepts that Reset can set a member's password; the four first values to tune on the real server (4 accounts, 1 GB per copy, 2 GB of swap, 3 helpers at once). `server.md`, "Open for the owner".
 - The owner's own copy under the account copies' limits: "For the owner to confirm". `server.md`, "Rulings made while building (for the owner to review)".

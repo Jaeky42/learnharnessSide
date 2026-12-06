@@ -59,6 +59,7 @@ Read from the code by reviewers, first at the 0.6.0 merge and again at the 0.8.0
   3. test programs get an emptied environment. **Built** at the 0.8.0 round ("The test program's environment" below);
   4. a Content-Security-Policy for the app's pages, so plugin front-end code can't send data elsewhere (medium; `proxy.ts`). Not chosen;
   5. only run a community plugin whose content hash the owner approved (small to medium; upstream's activation code). Not chosen. The catalog's own SHA-256 check covers only that the downloaded ZIP is the one the feed names.
+- **A plugin's own data is in no backup or export:** `<data>/plugins/<id>/data` is in neither Download my data (`docs/fork/server.md`) nor the sync backups, and uninstall keeps it. Found by the independent review of the 0.8.0 round, which also found that the catalog's routes are all inside `proxy.ts`'s matcher and so behind `serverGate`.
 - **Not checked:** whether the server can reach the catalog's hosts (`learnharness.ai`, GitHub's download hosts); whether the owner has any hand-copied community plugin that Restricted mode now fences; the catalog on a real install.
 
 ## The test program's environment

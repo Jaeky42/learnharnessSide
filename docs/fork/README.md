@@ -1,11 +1,12 @@
 # The fork's docs
 
-This repository is a fork of amosblomqvist/learnharness, based on upstream **v0.7.0** (merged with `git merge`, first v0.6.0 and then v0.7.0 on top of it; the owner's choices at both merges are in `docs/fork/upstream.md`). The fork adds:
+This repository is a fork of amosblomqvist/learnharness, based on upstream **v0.8.0** (merged with `git merge`, first v0.6.0, then v0.7.0 and then v0.8.0, each on top of the one before; the owner's choices at the three merges are in `docs/fork/upstream.md`). The 0.8.0 merge is built on `claude/great-babbage-8p0koc` and not shipped yet: `docs/fork/status.md`. The fork adds:
 
 - the side tutor and the notes drawer;
 - a separately installed Windows app that updates itself from this fork's releases;
 - cloud sync between the desktop app and a self-hosted server, with several accounts on one server;
 - phone and tablet layouts for the server's site, and its home-screen app;
+- Coding questions on the server (Python and SQLite in the image, an emptied environment for test programs) and on a phone (built, not shipped);
 - smaller additions to the lesson screen, the model lists and the agents.
 
 Everything in `docs/fork/` is the fork's. Every other file under `docs/` is the upstream project's and is left as upstream wrote it, so that a later upstream release merges cleanly.
@@ -23,8 +24,8 @@ Everything in `docs/fork/` is the fork's. Every other file under `docs/` is the 
 | server mode: the login, model sign-ins, the Obsidian vault on the server, the image and hosting, accounts on one server, server updates | `server.md` |
 | the phone layout, touch behaviour on a phone or a tablet (session folders included), the keyboard, the home-screen app, plugins on a phone | `phone-and-tablet.md` |
 | the model lists (Fable, GPT-6.2) or the research agent | `models-and-agents.md` |
-| plugins: the Drawing Pad, the core plugins, plugin security | `plugins.md` |
-| a file that upstream also has, or anything at the next upstream release | `upstream.md` (the 0.6.0 and 0.7.0 decisions, and the list of the fork's edits to upstream files) |
+| plugins: the Drawing Pad, the core plugins (Coding questions' languages), plugin security (the catalog, Restricted mode), the test program's environment | `plugins.md` |
+| a file that upstream also has, or anything at the next upstream release | `upstream.md` (the 0.6.0, 0.7.0 and 0.8.0 decisions, and the list of the fork's edits to upstream files) |
 | anything for speed on long sessions | `performance.md` |
 
 Those files are loaded into every Claude Code session through `CLAUDE.md`. These are not, and are read when the work needs them:

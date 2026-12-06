@@ -45,7 +45,7 @@ Both plugins were un-hidden in a scratch copy and run at iPhone size with no lay
 | 8 | While a block is drawn | **A box with a spinner**, no words, in place of the source. |
 | 9 | Decks made in the Windows app | **Sync Flashcards now** (below). |
 | 10 | New sentences | None: every choice above is wordless. |
-| 11 | Stays as it is | Drawing Pad hidden, Coding questions parked, community plugins' ways in hidden. |
+| 11 | Stays as it is | Drawing Pad hidden, Coding questions parked, community plugins' ways in hidden. *(Note, 0.8.0 round: Coding questions was made phone-ready at the owner's ask; this row is a record of the plan as approved. "Plugins on a phone: Coding questions" in `docs/fork/phone-and-tablet.md`.)* |
 
 ### Flashcards sync
 
