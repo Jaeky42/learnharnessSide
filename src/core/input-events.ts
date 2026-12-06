@@ -219,6 +219,14 @@ function parseOptionalOccurrence(value: unknown, images: unknown): PluginSubmiss
 }
 
 /** Parse and validate an input event off a request body. */
+/** FORK (voice): the per-turn voice flag (`input.voice === true`, decision 9 of
+ *  docs/fork/plans/voice-session-plan.md): the page sends it while the voice
+ *  view is open, and the server then adds the note to the teacher to that
+ *  turn's one model request. Never stored: parseChatInput drops it. */
+export function voiceTurnRequested(input: unknown): boolean {
+	return typeof input === "object" && input !== null && (input as { voice?: unknown }).voice === true;
+}
+
 export function parseChatInput(input: unknown): ChatInput {
 	if (typeof input !== "object" || input === null) throw new ChatInputError("input must be an object");
 	const i = input as Record<string, unknown>;

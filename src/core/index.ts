@@ -130,3 +130,17 @@ export * from "./plugin-agents.ts";
 // FORK (empty reply): the page hides a dropped empty ChatGPT/OpenAI attempt
 // with the agent guard's own definition. Pure, browser-safe.
 export { isGuardedEmptyReply } from "./empty-reply.ts";
+// FORK (voice): the GPT-Live trial's pure rules (models, voices, prices, the
+// trial's words, captions, which option was said). Pure, browser-safe.
+export * from "./voice/live.ts";
+export * from "./voice/blocks.ts";
+// FORK (voice): Phase 1, the lesson speaks: the call's fixed parts, the words on
+// screen, the words handed to the voice, and the speak driver. Pure, browser-safe.
+export * from "./voice/lesson.ts";
+export * from "./voice/screens.ts";
+export * from "./voice/handover.ts";
+export * from "./voice/speak.ts";
+// FORK (voice): Phase 2, hearing the learner and the interpreter's prompt.
+export * from "./voice/hear.ts";
+export * from "./voice/no-interrupt.ts";
+export * from "./voice/interpret.ts";

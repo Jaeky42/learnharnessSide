@@ -36,6 +36,8 @@
   - a push to `side-tutor` publishes a desktop release (and builds the server image `:latest`). It still needs the owner's approval every time;
   - the owner's server follows `LH_CHANNEL=dev`, which is built from `claude/pensive-goldberg-7dty2m`. A change the server should get must be pushed there; a change both should get goes to both branches, kept at the same commit.
   - Moving the server to `latest`, so one branch feeds both, is the owner's call and hasn't been asked.
+  - **The two release branches are not at the same commit now:** the server's branch is ahead of `side-tutor` by the voice work ("the server's branch only"). The session branch `claude/great-babbage-8p0koc` holds the 0.8.0 round and that voice work, built and not shipped; the next ship to both would bring both release branches to that one commit by fast-forward, at the owner's word.
+  - **A push to `claude/pensive-goldberg-7dty2m` updates the owner's server by itself** a few minutes after its image is published ("Updating from GitHub after a push" in `docs/fork/server.md`; the owner set the deploy key up, and its first run worked). The 4 am timer and the owner's own update still work as before.
 - **The two sides must speak the same sync protocol version** (1 in release 0.5.6; **2 from the upstream 0.6.0 merge on**, see `docs/fork/upstream.md`; **3 with Flashcards sync**, see "Flashcards sync" in `docs/fork/cloud-sync.md`; **still 3 at the upstream 0.7.0 and 0.8.0 merges**, which change no wire format, chat format or Flashcards file, so the server and a PC can be updated in either order). A change that raises it has to reach the server and the desktop together, or sync pauses until both are updated.
 
 ## Updating the server and the PC together

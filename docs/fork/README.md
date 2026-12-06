@@ -7,6 +7,7 @@ This repository is a fork of amosblomqvist/learnharness, based on upstream **v0.
 - cloud sync between the desktop app and a self-hosted server, with several accounts on one server;
 - phone and tablet layouts for the server's site, and its home-screen app;
 - Coding questions on the server (Python and SQLite in the image, an emptied environment for test programs) and on a phone (built, not shipped);
+- a voice view of a teaching lesson on the server's site (OpenAI's GPT-Live speaks and listens; the learner's own model teaches);
 - smaller additions to the lesson screen, the model lists and the agents.
 
 Everything in `docs/fork/` is the fork's. Every other file under `docs/` is the upstream project's and is left as upstream wrote it, so that a later upstream release merges cleanly.
@@ -20,6 +21,7 @@ Everything in `docs/fork/` is the fork's. Every other file under `docs/` is the 
 | the Tutor: its window, bubble, look, Dictate button, conversations, phone sheet | `side-tutor.md` |
 | the notes drawer | `notes.md` |
 | the lesson screen: a check that opens by scrolling, where a lesson rests when it opens, money and formulas, demos and the theme, the highlight toolbar on touch, dictation | `lesson.md` |
+| the voice view of a lesson: the call, what is spoken, the board, answers by voice, the teacher's note, the trial page | `voice.md` |
 | sync: pairing, sessions and leases, seamless sessions, the graph log, settings, session folders, deleting a folder with its sessions, timing, the sync screens, Flashcards sync, the protocol number | `cloud-sync.md` |
 | server mode: the login, model sign-ins, the Obsidian vault on the server, the image and hosting, accounts on one server, server updates | `server.md` |
 | the phone layout, touch behaviour on a phone or a tablet (session folders included), the keyboard, the home-screen app, plugins on a phone | `phone-and-tablet.md` |
@@ -35,7 +37,7 @@ Those files are loaded into every Claude Code session through `CLAUDE.md`. These
 | `development.md` | development notes and recipes: commands, Node versions, known test failures, running server mode, two copies for a sync run, browser runs at phone size, the stand-ins for Obsidian and for the accounts stack |
 | `history/<topic>.md` | for each topic file: how it got built (rounds, attempts, reverts) and the records of what was run and measured; also text about screens that no longer exist, each marked with what retired it |
 | `history/ship-log.md` | each round's ship record, as written at the time: branch, commits, release, way back, what the owner said |
-| `plans/` | the approved plans (`multi-account-plan.md`, `multi-account-build.md`, `phone-plugins-plan.md`) and one draft that is not approved (`own-coding-plugin-plan.md`, with its spike in `spikes/`) |
+| `plans/` | the approved plans (`multi-account-plan.md`, `multi-account-build.md`, `phone-plugins-plan.md`, and `voice-session-plan.md`: a voice view inside a teaching lesson; Phase 0, the trial page, is built and tried, and Phases 1 and 2, the lesson speaks and is answered by voice, are on the server's branch) and one draft that is not approved (`own-coding-plugin-plan.md`, with its spike in `spikes/`) |
 | `review-policy.md` | the operator reference for the review policy in `CLAUDE.md` |
 
 ## How each topic file is laid out

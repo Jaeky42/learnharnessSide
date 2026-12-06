@@ -28,6 +28,7 @@ import { healToolRecord, withArgumentHeal } from "./tools/heal.ts";
 import { sendToUserApplies, sendToUserTool } from "./tools/send-to-user.ts";
 import { makeNarrationGuard, narrationGuardApplies, SEND_TO_USER_DELIVERY_RULE } from "./narration-guard.ts";
 import { emptyReplyGuardApplies, makeEmptyReplyGuard } from "./empty-reply-guard.ts"; // FORK (empty reply)
+import { withVoiceNote } from "./voice-note.ts"; // FORK (voice)
 import { createReadTool, readTool } from "./tools/read.ts";
 import { quizInputObject, quizInputProblems } from "../core/question-core.ts";
 import { QUESTION_TOOLS, TOGGLEABLE_TOOLS, type EnabledTools } from "../core/pending.ts";
@@ -164,6 +165,9 @@ export interface AgentBuildOptions {
 	 *  <chatId>.jsonl via providerEventObserver — the GLM-truncation /
 	 *  DeepSeek-id incident layer. Absent or env-off → no observer. */
 	chatId?: string;
+	/** FORK (voice): the learner takes this turn by voice (decision 9): the
+	 *  teacher's first model request carries the voice note (voice-note.ts). */
+	voiceNote?: boolean;
 }
 
 /**
@@ -407,7 +411,8 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 		// must never throw (pi's convertToLlm contract).
 		// FORK (empty reply): the one nudged request gets the hidden instruction here, at
 		// the conversion only: never in the agent's state, the record or the wire.
-		convertToLlm: emptyReply ? emptyReply.withNudge(toLlmMessages) : toLlmMessages,
+		// FORK (voice): the teacher's first request of a turn taken by voice gets the note, the same way.
+		convertToLlm: withVoiceNote(kind === "teacher" && opts.voiceNote === true, emptyReply ? emptyReply.withNudge(toLlmMessages) : toLlmMessages),
 		...(opts.contextUpdates ? { prepareNextTurnWithContext: ({ context }: { context: { messages: AgentMessage[] } }) => {
 			const messages = opts.contextUpdates!(context.messages);
 			return messages.length ? { messages } : undefined;

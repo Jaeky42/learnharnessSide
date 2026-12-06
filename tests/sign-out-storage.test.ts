@@ -29,7 +29,7 @@ const { CONTENT_KEYS, CONTENT_PREFIXES, clearAccountContent } = await import("..
 const VIEW_LOCAL = [
 	"lh:notes-open", "lh:notes-view", "lh:notes-tree-open", "lh:notes-tree-height", "lh:notes-width", "lh:notes-mode",
 	"lh:side-tutor:pos", "lh:side-tutor:size", "lh:sidebar-open", "lh:session-kind-filter", "lh.graph.camera.v1", "lh:keymap",
-	"lh:sidebar-open-folders", "lh.graph.folder-filter.v1",
+	"lh:sidebar-open-folders", "lh.graph.folder-filter.v1", "lh:voice:voice", "lh:voice:model", "lh:voice:no-interrupt",
 	"some-other-site-key", "lh:notes-opened-later",
 ];
 const CONTENT_LOCAL = ["lh:notes-expanded", "lh:notes-split-dismissed", "lh:notes-open-note:chat_1", "lh:notes-open-note:chat_abc"];
@@ -91,6 +91,7 @@ describe("the audit: who touches the browser's storage", () => {
 			"components/sidebar-folders.tsx",
 			"components/sidebar.tsx",
 			"components/side-tutor.tsx",
+			"components/voice/voice-choice-store.ts",
 			"src/core/keyboard.ts",
 		].sort());
 	});

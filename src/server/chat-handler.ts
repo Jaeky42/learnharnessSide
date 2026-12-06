@@ -75,7 +75,9 @@ import {
 	questionRecoveryAppends,
 	retryDrops,
 	type TurnInput,
+	voiceTurnRequested, // FORK (voice)
 } from "../core/input-events.ts";
+import { serverModeEnabled } from "./server-auth.ts"; // FORK (voice)
 import { steerDelivered } from "../core/contracts.ts";
 import type {CallUsage} from "../core/contracts.ts";
 
@@ -221,7 +223,8 @@ export async function handleChatRequest(
 		}
 		throw err;
 	}
-	return handleChatInput(chatId, input, buildAgent, sideContext);
+	// FORK (voice): the voice view's per-turn flag, honoured on the server's site only.
+	return handleChatInput(chatId, input, buildAgent, sideContext, { voiceNote: voiceTurnRequested(body.input) && serverModeEnabled() });
 }
 
 /**
@@ -234,6 +237,7 @@ export async function handleChatInput(
 	input: TurnInput,
 	buildAgent?: (opts: AgentBuildOptions & { teaching: boolean }) => TeachingAgent,
 	sideContext: Pick<SideChatService, "snapshot"> = sideChats,
+	turn: { voiceNote?: boolean } = {}, // FORK (voice): the voice view's per-turn flag
 ): Promise<Response> {
 	// FORK (cloud sync): a session another device holds is
 	// read-only here. Refused first: before the plugin question reconcile
@@ -696,6 +700,7 @@ export async function handleChatInput(
 	});
 	let pendingSideBudgetError: Error | undefined;
 	const agentOpts: AgentBuildOptions = {
+		...(turn.voiceNote && record.kind !== "practice" ? { voiceNote: true } : {}), // FORK (voice): teaching only
 		pluginContributions,
 		engine,
 		callPurpose,

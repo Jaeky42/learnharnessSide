@@ -56,6 +56,7 @@ import {
 } from "@/components/question-layout";
 import { useQuestionLayout, type QuestionLayoutRequest } from "@/components/use-question-layout";
 import { captureReadingPosition, holdAcrossSwitch, restoreReadingPosition, revealFocused, trackReadingPosition, visibleFocused } from "@/components/dock-switch";
+import { appendSpokenText, removeSpokenText, type SpokenMark } from "@/components/voice/voice-ear"; // FORK (voice)
 
 export type { QuestionLayoutRequest } from "@/components/use-question-layout";
 
@@ -222,6 +223,37 @@ export interface QuestionDockProps {
 	layoutRequest?: QuestionLayoutRequest | null;
 	/** Reports the solved layout (null when off or unmounted). */
 	onLayout?: (layout: QuestionLayout | null) => void;
+	/** FORK (voice): the voice view marks an answer heard by voice in the form
+	 *  (and may submit it through the form's own submit). Absent: as upstream. */
+	voice?: { current: QuestionVoiceHandle | null };
+}
+
+/** FORK (voice): what the voice view may set in the open form (0-based display indices). */
+export interface QuestionVoiceDraft {
+	options?: number[];
+	dontKnow?: boolean;
+	/** An ask question's "Other" text (an answer that is none of its options). */
+	other?: string;
+	/** A question answered in words. */
+	text?: string;
+	/** One of CONFIDENCE_STOPS. */
+	confidence?: number;
+	thinking?: string;
+}
+export interface QuestionVoiceHandle {
+	/** Mark the draft in the form; with submit, submit it after the form has rendered it.
+	 *  Resolves false when the form couldn't send it then (compaction, a
+	 *  submission under way, nothing to send), true otherwise. */
+	apply(draft: QuestionVoiceDraft, submit: boolean): Promise<boolean>;
+	/** The confidence on the bar now (a stop). */
+	confidence(): number;
+	/** Whether the form holds an answer it could send (an option, "I don't know", Other's words, or a written answer). */
+	hasAnswer(): boolean;
+	/** The learner's spoken words appended to the visible field (Your thinking; Your answer for a question
+	 *  answered in words), as dictation lands. A mark to take them out again, or null when there was nothing. */
+	appendSpoken(words: string): SpokenMark | null;
+	/** Those words taken out again, if they are still there unchanged; false when they couldn't be found. */
+	removeSpoken(mark: SpokenMark): boolean;
 }
 
 export function QuestionDock({
@@ -245,6 +277,7 @@ export function QuestionDock({
 	workingRef,
 	layoutRequest,
 	onLayout,
+	voice, // FORK (voice)
 }: QuestionDockProps) {
 	// The probe-phase names (owner, 2026-10-09) canonicalize onto their
 	// teach twins for every dock concern — parse dispatch, labels, kinds:
@@ -306,6 +339,7 @@ export function QuestionDock({
 					compactionRunning={compactionRunning}
 					layoutRequest={layoutRequest}
 					onLayout={onLayout}
+					voice={voice} // FORK (voice)
 				/>
 			</div>
 		</>
@@ -401,6 +435,7 @@ function QuestionDockForm({
 	workingRef,
 	layoutRequest,
 	onLayout,
+	voice, // FORK (voice)
 }: Omit<QuestionDockProps, "expanded" | "onExpand" | "reveal">) {
 	const kind = toolQuestionKind(toolName);
 	const controller = useOptionalInteractionLayers();
@@ -589,6 +624,72 @@ function QuestionDockForm({
 	 * law as the practice dock — dictated answers rarely focus the field.
 	 * Rides submit() so the dictation-flush law is shared, not forked. */
 	useEnterSubmits(submit, rootRef);
+
+	// FORK (voice): an answer heard by voice is marked here, where the learner
+	// sees it, and sent through this form's own submit (the builder and the
+	// grading a tap uses). The submit waits for the render that shows it.
+	const voiceSubmitRef = useRef<((sent: boolean) => void) | null>(null);
+	const submitLatest = useRef(submit);
+	submitLatest.current = submit;
+	const [voiceRevision, setVoiceRevision] = useState(0);
+	useEffect(() => {
+		const settle = voiceSubmitRef.current;
+		if (!settle) return;
+		voiceSubmitRef.current = null;
+		// The same checks the form's own submit makes; refused, the voice is told.
+		const able = canSubmit && !compactionRunning && !preparing;
+		if (able) submitLatest.current();
+		settle(able);
+	}, [voiceRevision]); // this render's values, on the render the draft made
+	useLayoutEffect(() => {
+		if (!voice) return;
+		const handle: QuestionVoiceHandle = {
+			apply(draft, submitAfter): Promise<boolean> {
+				if (draft.dontKnow) setSel({ selected: new Set(), otherSelected: false, dontKnow: true });
+				else if (draft.other !== undefined) {
+					setOther(draft.other);
+					setSel((prev) => ({ selected: selectMode === "multi-select" ? prev.selected : new Set(), otherSelected: true, dontKnow: false }));
+				} else if (draft.options) setSel({ selected: new Set(draft.options), otherSelected: false, dontKnow: false });
+				if (draft.text !== undefined) { answerTextRef.current = draft.text; setText(draft.text); }
+				if (draft.thinking !== undefined) { thinkingTextRef.current = draft.thinking; setThinking(draft.thinking); }
+				if (draft.confidence !== undefined && CONFIDENCE_STOPS.includes(draft.confidence)) setConfIdx(CONFIDENCE_STOPS.indexOf(draft.confidence));
+				setVoiceRevision((n) => n + 1);
+				if (!submitAfter) return Promise.resolve(true);
+				voiceSubmitRef.current?.(false);
+				return new Promise<boolean>((resolve) => { voiceSubmitRef.current = resolve; });
+			},
+			confidence: () => CONFIDENCE_STOPS[formValues.current.confIdx] ?? CONFIDENCE_STOPS[DEFAULT_CONFIDENCE_INDEX]!,
+			hasAnswer: () => {
+				const { sel, other } = formValues.current;
+				return currentQuestion.current.mode === "text" ? answerTextRef.current.trim().length > 0
+					: sel.dontKnow || (sel.otherSelected && other.trim().length > 0) || sel.selected.size > 0;
+			},
+			// Ref-first, as dictation lands: a submit right after reads the words.
+			appendSpoken(words) {
+				const textMode = currentQuestion.current.mode === "text";
+				const added = appendSpokenText(textMode ? answerTextRef.current : thinkingTextRef.current, words);
+				if (!added) return null;
+				if (textMode) { answerTextRef.current = added.value; setText(added.value); }
+				else { thinkingTextRef.current = added.value; setThinking(added.value); }
+				return added.mark;
+			},
+			removeSpoken(mark) {
+				const textMode = currentQuestion.current.mode === "text";
+				const next = removeSpokenText(textMode ? answerTextRef.current : thinkingTextRef.current, mark);
+				if (next === null) return false;
+				if (textMode) { answerTextRef.current = next; setText(next); }
+				else { thinkingTextRef.current = next; setThinking(next); }
+				return true;
+			},
+		};
+		voice.current = handle;
+		return () => {
+			if (voice.current === handle) voice.current = null;
+			// The form went (the question was answered or replaced): a send still waiting didn't happen.
+			voiceSubmitRef.current?.(false);
+			voiceSubmitRef.current = null;
+		};
+	}, [voice, selectMode]);
 
 	// Selecting Other never clears the thinking field — two channels, the
 	// answer and the reasoning behind it, side by side.

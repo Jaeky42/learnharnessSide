@@ -169,6 +169,10 @@ export function sessionWritePath(method: string, pathname: string): string | nul
 	if (["GET", "HEAD", "OPTIONS"].includes(method.toUpperCase())) return null;
 	const match = /^\/api\/chats\/([A-Za-z0-9_-]+)(?:\/([^/]+)(?:\/[^/]+)*)?\/?$/.exec(pathname);
 	if (!match || match[2] === "notes") return null;
+	// FORK (voice): hanging up a lesson's voice call changes nothing in the
+	// session, and must reach a call whose session moved to another device
+	// (src/server/voice-lesson.ts limits it to this server's own call).
+	if (/^\/api\/chats\/[A-Za-z0-9_-]+\/voice\/hangup\/?$/.test(pathname)) return null;
 	return match[1]!;
 }
 
