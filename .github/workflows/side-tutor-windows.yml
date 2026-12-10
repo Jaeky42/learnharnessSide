@@ -10,9 +10,11 @@ name: Side Tutor Windows build
 on:
   push:
     branches: [side-tutor]
-    # Notes for Claude Code and docs don't change the app: no build, no release.
+    # Notes for coding agents and docs don't change the app: no build, no release.
     paths-ignore:
       - "CLAUDE.md"
+      - "GEMINI.md"
+      - ".agents/**"
       - "docs/**"
   workflow_dispatch:
 

@@ -12,6 +12,8 @@ on:
     branches: [side-tutor, claude/pensive-goldberg-7dty2m]
     paths-ignore:
       - "CLAUDE.md"
+      - "GEMINI.md"
+      - ".agents/**"
       - "docs/**"
   workflow_dispatch:
 

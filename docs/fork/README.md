@@ -30,7 +30,7 @@ Everything in `docs/fork/` is the fork's. Every other file under `docs/` is the 
 | a file that upstream also has, or anything at the next upstream release | `upstream.md` (the 0.6.0, 0.7.0 and 0.8.0 decisions, and the list of the fork's edits to upstream files) |
 | anything for speed on long sessions | `performance.md` |
 
-Those files are loaded into every Claude Code session through `CLAUDE.md`. These are not, and are read when the work needs them:
+In Google Antigravity, `GEMINI.md` and the progressive domain rules in `.agents/rules/*.md` route sessions to the matching topic files above on demand (staying within Antigravity's 24 KB per-rule limit); in legacy Claude Code sessions, `CLAUDE.md` loads them directly. These additional files are read when the work needs them:
 
 | File | Holds |
 |---|---|
@@ -38,7 +38,7 @@ Those files are loaded into every Claude Code session through `CLAUDE.md`. These
 | `history/<topic>.md` | for each topic file: how it got built (rounds, attempts, reverts) and the records of what was run and measured; also text about screens that no longer exist, each marked with what retired it |
 | `history/ship-log.md` | each round's ship record, as written at the time: branch, commits, release, way back, what the owner said |
 | `plans/` | the approved plans (`multi-account-plan.md`, `multi-account-build.md`, `phone-plugins-plan.md`, and `voice-session-plan.md`: a voice view inside a teaching lesson; Phase 0, the trial page, is built and tried, and Phases 1 and 2, the lesson speaks and is answered by voice, reached both release branches with the 0.8.0 round's ship) and one draft that is not approved (`own-coding-plugin-plan.md`, with its spike in `spikes/`) |
-| `review-policy.md` | the operator reference for the review policy in `CLAUDE.md` |
+| `review-policy.md` | the operator reference for the Option B selective-review policy in `GEMINI.md` (and legacy `CLAUDE.md`) |
 
 ## How each topic file is laid out
 
@@ -61,7 +61,7 @@ Each `##` section is one subject. Inside it, in this order:
 ## How the owner works
 
 - **Per AGENTS.md:**
-  - Investigate first, then ask design questions **one per AskUserQuestion call**.
+  - Investigate first, then ask design questions **one per `ask_question` call** (or `AskUserQuestion` in legacy Claude Code).
   - Get the phase plan approved, then build.
   - Never guess a design or wording decision.
 - **The owner prefers visuals.** Use diagrams and mockups in questions, and phone-friendly step-by-step guides as Artifact pages for anything done on the server. Each command is tagged with where it runs, and the guide has fill-in boxes for values like the domain.
