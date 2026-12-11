@@ -53,7 +53,7 @@ import { DictationBar, finishDictation, joinDictation, useDictation, type Dictat
 import { useFieldCycle } from "@/components/field-cycle";
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
-import { JobsContext } from "@/components/jobs-context";
+import { ArtifactDeliveryContext, JobsContext, type ArtifactDeliveryState, type DeliveredArtifactEntry } from "@/components/jobs-context"; // FORK (inline auto-artifacts)
 import { StatsBar } from "@/components/stats-bar";
 import { useServerEvent, useServerResync } from "@/components/server-events";
 import {
@@ -135,7 +135,7 @@ import { VoiceTalkControl } from "@/components/voice/voice-talk";
 import { usePluginShortcutPage } from "@/components/plugin-shortcuts";
 import { createPluginSessionActionContext, type PluginSessionViewInput } from "@/src/core";
 import type { SessionInputViewReader, SessionViewTargets, NativeQuestionViewState, ViewReaderRef } from "./session-view-readers";
-import type { JobRecord, Phase3, QuestionAnswerData, QuestionFormDraft, TurnUsage, SessionPricing } from "@/src/core";
+import type { JobRecord, Phase3, QuestionAnswerData, QuestionFormDraft, SubagentArtifactData, SubagentResultMeta, TurnUsage, SessionPricing } from "@/src/core"; // FORK (inline auto-artifacts)
 import { isSubagentSteer, newestLearnerTurnFrom } from "./transcript-rows";
 import { PhaseChip, PhaseDivider } from "@/components/phase-divider";
 import {
@@ -406,6 +406,35 @@ export function Chat({
 	const sourceTextParts = useMemo(() => firstSourceTextParts(messages), [messages]);
 	const newestTurnFrom = newestLearnerTurnFrom(messages);
 	const sideEntries = useMemo(() => sideEntryPoints(nativeMessages, messages), [nativeMessages, messages]);
+	// FORK (inline auto-artifacts): index inline demo/visual dispatch slots and delivered
+	// steers from transcript messages so DemoCard/VisualCard render on SSR frame 0 and steers don't duplicate.
+	const artifactDelivery = useMemo<ArtifactDeliveryState>(() => {
+		const deliveredByToolCallId = new Map<string, DeliveredArtifactEntry>();
+		const inlineClaimedToolCallIds = new Set<string>();
+		for (const m of messages) {
+			if (m.role === "user") {
+				if (!isSubagentSteer(m)) continue;
+				const artifactPart = m.parts.find((p) => p.type === "data-subagent-artifact");
+				const data = artifactPart?.data as SubagentArtifactData | undefined;
+				const meta = (m.metadata as { subagentResult?: SubagentResultMeta } | undefined)?.subagentResult;
+				if (data && (data.kind === "demo" || data.kind === "visual") && meta?.toolCallId) {
+					deliveredByToolCallId.set(meta.toolCallId, { messageId: m.id, data });
+				}
+				continue;
+			}
+			for (const part of m.parts) {
+				if (
+					(part.type === "tool-demo" || part.type === "tool-visual") &&
+					part.state === "output-available" &&
+					typeof part.toolCallId === "string" &&
+					part.toolCallId.length > 0
+				) {
+					inlineClaimedToolCallIds.add(part.toolCallId);
+				}
+			}
+		}
+		return { deliveredByToolCallId, inlineClaimedToolCallIds };
+	}, [messages]);
 
 	// The reattach settled terminal → the sync-and-continue seam (below).
 	setReattachSettled(() => reattachSettledRef.current());
@@ -1957,6 +1986,8 @@ export function Chat({
 				openDrawing: drawing => setFigureFocus({ drawing }),
 			}}
 		>
+		{/* FORK (inline auto-artifacts) */}
+		<ArtifactDeliveryContext.Provider value={artifactDelivery}>
 		<JobsContext.Provider value={jobs}>
 		<CitationActionsContext.Provider value={citationActions}>
 		{/* The session surface: the transcript column (header + scroller) and
@@ -2795,6 +2826,7 @@ export function Chat({
 		)}
 		</CitationActionsContext.Provider>
 		</JobsContext.Provider>
+		</ArtifactDeliveryContext.Provider>
 		</SessionMermaidContext.Provider>
 		{/* The BYOK setup flow (owner, 2026-09-22): one mount serves the
 		    persistent CTA, the refused-send interception, and the job cards'

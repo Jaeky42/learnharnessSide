@@ -1,9 +1,11 @@
 "use client";
 
+import { useContext } from "react"; // FORK (inline auto-artifacts)
 import { CircleX } from "lucide-react";
 import type { PdfResult, ResearchResult, SubagentArtifactData } from "@/src/core";
 import type { LhViewMessage, PluginBackgroundResult, SubagentResultMeta } from "@/src/core";
 import { isSubagentFailure } from "@/src/core";
+import { ArtifactDeliveryContext } from "@/components/jobs-context"; // FORK (inline auto-artifacts)
 import { DemoOutputCard } from "@/components/artifacts/demo-card";
 import { PdfBriefCard, ResearchBriefCard } from "@/components/artifacts/job-card";
 import { VisualOutputCard } from "@/components/artifacts/visual-card";
@@ -30,6 +32,7 @@ import { WorkerResultDetails } from "@/components/artifacts/worker-result-presen
  *     tool renderer and a persisted readable fallback (the call keeps its ack).
  */
 export function SubagentSteerCard({ message }: { message: LhViewMessage }) {
+	const { inlineClaimedToolCallIds } = useContext(ArtifactDeliveryContext); // FORK (inline auto-artifacts)
 	const artifactPart = message.parts.find((p) => p.type === "data-subagent-artifact");
 	const data = artifactPart?.data as SubagentArtifactData | undefined;
 	// The abort steer (2026-09 dock semantics): its message-type part is
@@ -71,10 +74,18 @@ export function SubagentSteerCard({ message }: { message: LhViewMessage }) {
 			) : (
 				<PdfCompleteBadge result={data.result as PdfResult} />
 			);
-		case "demo":
+		case "demo": {
+			// FORK (inline auto-artifacts): suppress duplicate steer card when inline dispatch slot owns rendering.
+			const meta = (message.metadata as { subagentResult?: SubagentResultMeta } | undefined)?.subagentResult;
+			if (meta?.toolCallId && inlineClaimedToolCallIds.has(meta.toolCallId)) return null;
 			return <DemoOutputCard output={data.result} messageId={message.id} savedInverted={data.ui?.inverted} />;
-		case "visual":
+		}
+		case "visual": {
+			// FORK (inline auto-artifacts): suppress duplicate steer card when inline dispatch slot owns rendering.
+			const meta = (message.metadata as { subagentResult?: SubagentResultMeta } | undefined)?.subagentResult;
+			if (meta?.toolCallId && inlineClaimedToolCallIds.has(meta.toolCallId)) return null;
 			return <VisualOutputCard output={data.result} messageId={message.id} savedInverted={data.ui?.inverted} />;
+		}
 	}
 }
 

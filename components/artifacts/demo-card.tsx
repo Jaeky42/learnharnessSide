@@ -8,7 +8,8 @@ import { ChatActionsContext } from "@/components/chat";
 import { useAppearance } from "@/components/settings/appearance";
 import { downloadFile, slugFilename } from "@/components/artifacts/download";
 import { DispatchCard } from "@/components/artifacts/dispatch-card";
-import type { ArtifactPartProps, DemoResult } from "@/src/core";
+import { ArtifactDeliveryContext, JobsContext } from "@/components/jobs-context"; // FORK (inline auto-artifacts)
+import { isModelsRefusal, isProviderKeyRefusal, type ArtifactPartProps, type DemoResult } from "@/src/core"; // FORK (inline auto-artifacts)
 import { fetchHere } from "@/components/cloud/session-move"; // FORK (seamless sessions)
 
 /**
@@ -82,11 +83,41 @@ export function reduceDemoBridgeState(state: DemoBridgeState, data: unknown): De
 
 // ─── the demo card ──────────────────────────────────────────────────────────
 
-/** The demo tool-call box: the part's output is the dispatch ack — the box
- * is the DispatchCard (live status via the chat view's jobs feed). The demo
- * itself renders from the steer message via DemoOutputCard. */
+// FORK (inline auto-artifacts): expand finished demos inline at the dispatch slot
+// (from delivered steer on SSR/reload, or directly from JobsContext on completion).
 export function DemoCard({ part }: ArtifactPartProps) {
+	const { deliveredByToolCallId } = useContext(ArtifactDeliveryContext);
+	const jobs = useContext(JobsContext);
 	if (part.state !== "output-available") return null;
+
+	const delivered = deliveredByToolCallId.get(part.toolCallId);
+	const job = jobs.find((j) => j.toolCallId === part.toolCallId);
+	if (delivered && delivered.data.kind === "demo") {
+		return (
+			<DemoOutputCard
+				output={delivered.data.result}
+				messageId={delivered.messageId}
+				savedInverted={delivered.data.ui?.inverted ?? job?.ui?.inverted}
+			/>
+		);
+	}
+	if (
+		job &&
+		job.kind === "demo" &&
+		job.status !== "running" &&
+		job.result !== undefined &&
+		!isModelsRefusal(job.error) &&
+		!isProviderKeyRefusal(job.error) &&
+		job.delivery?.kind !== "abort"
+	) {
+		return (
+			<DemoOutputCard
+				output={job.result}
+				messageId={`steer_${job.id}`}
+				savedInverted={job.ui?.inverted}
+			/>
+		);
+	}
 	return <DispatchCard toolCallId={part.toolCallId} kind="demo" />;
 }
 
@@ -153,8 +184,9 @@ function DemoFrame({
 	// FORK (theme default, owner): never flipped → follow the theme's mode,
 	// live; a flip is the learner's choice and sticks on every theme.
 	const { resolvedMode } = useAppearance();
-	const [chosen, setChosen] = useState<boolean | undefined>(savedInverted);
-	const inverted = chosen ?? resolvedMode === "dark";
+	// FORK (inline auto-artifacts): keep user choice separate so late-arriving savedInverted applies cleanly.
+	const [chosen, setChosen] = useState<boolean | undefined>(undefined);
+	const inverted = chosen ?? savedInverted ?? (resolvedMode === "dark");
 	const toggleInverted = (next: boolean) => {
 		setChosen(next);
 		if (!actions?.chatId || !messageId) return;

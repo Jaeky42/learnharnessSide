@@ -10,7 +10,8 @@ import { useAppearance } from "@/components/settings/appearance";
 import { downloadFile } from "@/components/artifacts/download";
 import { DispatchCard } from "@/components/artifacts/dispatch-card";
 import { SvgImage } from "@/components/artifacts/svg-image";
-import { embedLearnerImage, type ArtifactPartProps, type VisualResult } from "@/src/core";
+import { ArtifactDeliveryContext, JobsContext } from "@/components/jobs-context"; // FORK (inline auto-artifacts)
+import { embedLearnerImage, isModelsRefusal, isProviderKeyRefusal, type ArtifactPartProps, type VisualResult } from "@/src/core"; // FORK (inline auto-artifacts)
 import { useImageSnapshot } from "./use-image-snapshot";
 import { fetchHere } from "@/components/cloud/session-move"; // FORK (seamless sessions)
 
@@ -38,8 +39,41 @@ export function svgNaturalWidth(svg: string): number | null {
 	return Number.isFinite(n) && n > 0 ? n : null;
 }
 
+// FORK (inline auto-artifacts): expand finished figures inline at the dispatch slot
+// (from delivered steer on SSR/reload, or directly from JobsContext on completion).
 export function VisualCard({ part }: ArtifactPartProps) {
+	const { deliveredByToolCallId } = useContext(ArtifactDeliveryContext);
+	const jobs = useContext(JobsContext);
 	if (part.state !== "output-available") return null;
+
+	const delivered = deliveredByToolCallId.get(part.toolCallId);
+	const job = jobs.find((j) => j.toolCallId === part.toolCallId);
+	if (delivered && delivered.data.kind === "visual") {
+		return (
+			<VisualOutputCard
+				output={delivered.data.result}
+				messageId={delivered.messageId}
+				savedInverted={delivered.data.ui?.inverted ?? job?.ui?.inverted}
+			/>
+		);
+	}
+	if (
+		job &&
+		job.kind === "visual" &&
+		job.status !== "running" &&
+		job.result !== undefined &&
+		!isModelsRefusal(job.error) &&
+		!isProviderKeyRefusal(job.error) &&
+		job.delivery?.kind !== "abort"
+	) {
+		return (
+			<VisualOutputCard
+				output={job.result}
+				messageId={`steer_${job.id}`}
+				savedInverted={job.ui?.inverted}
+			/>
+		);
+	}
 	return <DispatchCard toolCallId={part.toolCallId} kind="visual" />;
 }
 
@@ -69,8 +103,9 @@ export function VisualOutputCard({
 	// → follow the theme's mode, live; a flip is the learner's choice and
 	// sticks on every theme.
 	const { resolvedMode } = useAppearance();
-	const [chosen, setChosen] = useState<boolean | undefined>(savedInverted);
-	const inverted = chosen ?? resolvedMode === "dark";
+	// FORK (inline auto-artifacts): keep user choice separate so late-arriving savedInverted applies cleanly.
+	const [chosen, setChosen] = useState<boolean | undefined>(undefined);
+	const inverted = chosen ?? savedInverted ?? (resolvedMode === "dark");
 	const toggleInverted = (next: boolean) => {
 		setChosen(next);
 		if (!actions?.chatId || !messageId) return;

@@ -154,6 +154,20 @@
 
 - **Tests:** `tests/artifact-theme-default.test.tsx` (both kinds on a dark and a light theme, a saved choice both ways, the steer card's hand-through, a live theme switch and a flip sticking through it); the two asserts in `tests/demos.test.tsx` that pinned "off by default" now read "on, on a dark theme".
 
+## Demos and figures load inline as soon as they finish
+
+- **What the learner gets:** as soon as a background `demo` or `visual` job finishes (`status !== "running"` with `job.result` present) — including while a question is open in the dock and delivery is still pending — the demo or figure expands **inline** at its original dispatch slot (`tool-demo` / `tool-visual`), instead of waiting for the teacher's next wake turn. Build-failed results (`html: ""` / `svg: ""`) expand to their failure card inline; model/key refusals and learner aborts stay on `DispatchCard`. Text `research` and `pdf` briefs are unchanged (their dispatch cards settle quietly and their briefs wait for the steer message). On SSR / page reload, already-delivered demos and figures render inline on frame 0 with zero `"Dispatched…"` flash and zero duplicate card at the steer message, preserving saved `ui.inverted` state (even if toggled before steer delivery).
+- **How:**
+  - `components/jobs-context.ts`: exports `ArtifactDeliveryContext` (`deliveredByToolCallId` and `inlineClaimedToolCallIds`).
+  - `components/chat.tsx`: derives `ArtifactDeliveryContext` via `useMemo` from `messages` (indexing delivered `demo`/`visual` steers by `toolCallId` and claiming `output-available` `tool-demo` / `tool-visual` slots) and provides it around `JobsContext.Provider`.
+  - `components/artifacts/demo-card.tsx` (`DemoCard`, `DemoFrame`) and `components/artifacts/visual-card.tsx` (`VisualCard`, `VisualOutputCard`): render `DemoOutputCard` / `VisualOutputCard` from `deliveredByToolCallId` first (SSR frame-0 safe), then from finished `JobsContext` records (excluding refusals and aborts), otherwise `DispatchCard`; keep local toggle state separate from `savedInverted` (`chosen ?? savedInverted ?? resolvedMode === "dark"`) so late-arriving `ui.inverted` applies without overwriting manual flips.
+  - `components/artifacts/steer-card.tsx` (`SubagentSteerCard`): returns `null` for `demo`/`visual` result steers whose `toolCallId` is in `inlineClaimedToolCallIds`, while keeping `research`, `pdf`, `plugin`, `aborted`, and unclaimed `demo`/`visual` steers untouched.
+  - `src/core/contracts/jobs.ts`, `src/server/jobs.ts`, `app/api/chats/[id]/artifact-ui/route.ts`: persist pre-delivery invert flips onto `JobRecord.ui` and carry `job.ui` into `buildSubagentSteer`.
+
+### Code and tests
+
+- **Tests:** `tests/inline-auto-artifacts.test.tsx` (dispatch state while running/unknown, immediate inline expansion on completion while delivery is pending, unchanged `research`/`pdf` dispatch cards, inline build-failure cards vs. refusal/abort dispatch cards, SSR frame-0 parity with preserved `savedInverted` and reactive `job.ui.inverted` hydration, duplicate suppression in `SubagentSteerCard`, and full `<Chat>` SSR integration).
+
 ## Highlight, then Ask on a touch screen
 
 - **On a touch screen (phone and tablet) the toolbar shows after a press-and-hold selection**, beside the system's own Copy / Look Up box (owner's report: on the iPhone and the iPad only the system's box showed, with no way to Ask). Shipped to both branches with the touch batch (the owner's word: "ship"); not yet confirmed on the owner's iPhone or iPad.

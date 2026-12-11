@@ -10,12 +10,11 @@
  * { input: { messageId, inverted } } or targets no demo/visual steer.
  */
 import { setSteerUiInverted, type SteerDetails } from "@/src/core";
-import { getChat, stores } from "@/src/server";
+import { getChat, stores, updatePendingSteerUi } from "@/src/server"; // FORK (inline auto-artifacts)
 
 export async function POST(req: Request, ctx: { params: Promise<{ id: string }> }): Promise<Response> {
 	const { id } = await ctx.params;
-	const chat = getChat(id);
-	if (!chat) return Response.json({ error: "Unknown chat" }, { status: 404 });
+	if (!getChat(id)) return Response.json({ error: "Unknown chat" }, { status: 404 });
 
 	const body = (await req.json().catch(() => null)) as { input?: unknown } | null;
 	const input = body?.input as { messageId?: unknown; inverted?: unknown } | null | undefined;
@@ -28,14 +27,41 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
 		return Response.json({ error: "input must be { messageId: string, inverted: boolean }" }, { status: 400 });
 	}
 
+	// FORK (inline auto-artifacts): re-read after req.json() so concurrent message writes are never clobbered.
+	const chat = getChat(id);
+	if (!chat) return Response.json({ error: "Unknown chat" }, { status: 404 });
+
 	// Honesty: the target must actually be a demo/figure steer.
 	const target = chat.messages.find((m) => m.id === input.messageId);
-	const details = target ? ((target as { details?: unknown }).details as Partial<SteerDetails> | undefined) : undefined;
-	if (!details || (details.kind !== "demo" && details.kind !== "visual")) {
-		return Response.json({ error: "No demo/figure steer with that message id" }, { status: 400 });
+	if (target) {
+		const details = (target as { details?: unknown }).details as Partial<SteerDetails> | undefined;
+		if (!details || (details.kind !== "demo" && details.kind !== "visual")) {
+			return Response.json({ error: "No demo/figure steer with that message id" }, { status: 400 });
+		}
+
+		const messages = setSteerUiInverted(chat.messages, input.messageId, input.inverted);
+		stores.chatStore.saveMessages(id, messages);
+		// FORK (inline auto-artifacts): keep JobRecord.ui aligned so JobsContext and chat.messages agree.
+		if (input.messageId.startsWith("steer_")) {
+			const jobId = input.messageId.slice("steer_".length);
+			const job = jobId ? stores.jobStore.getJob(jobId) : null;
+			if (job && job.chatId === id && (job.kind === "demo" || job.kind === "visual") && job.ui?.inverted !== input.inverted) {
+				stores.jobStore.updateJob(jobId, { ui: { ...job.ui, inverted: input.inverted } });
+			}
+		}
+		return Response.json({ ok: true });
 	}
 
-	const messages = setSteerUiInverted(chat.messages, input.messageId, input.inverted);
-	stores.chatStore.saveMessages(id, messages);
-	return Response.json({ ok: true });
+	// FORK (inline auto-artifacts): persist ui.inverted onto an undelivered demo/visual job before its steer lands in chat.messages.
+	if (input.messageId.startsWith("steer_")) {
+		const jobId = input.messageId.slice("steer_".length);
+		const job = jobId ? stores.jobStore.getJob(jobId) : null;
+		if (job && job.chatId === id && (job.kind === "demo" || job.kind === "visual")) {
+			stores.jobStore.updateJob(jobId, { ui: { ...job.ui, inverted: input.inverted } });
+			updatePendingSteerUi(id, jobId, input.inverted);
+			return Response.json({ ok: true });
+		}
+	}
+
+	return Response.json({ error: "No demo/figure steer with that message id" }, { status: 400 });
 }

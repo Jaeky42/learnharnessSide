@@ -224,6 +224,36 @@ function finalizeSteer(steer: SteerMessage): void {
 	if (jobId) finalizeJob(jobId);
 }
 
+// FORK (inline auto-artifacts): merge persisted JobRecord.ui if steer was built before an artifact-ui toggle.
+function withPersistedJobUi(steer: SteerMessage): SteerMessage {
+	if (steer.customType !== "subagent-steer") return steer;
+	const jobId = jobIdOf(steer);
+	if (!jobId) return steer;
+	const details = steer.details as { kind?: string; ui?: { inverted?: boolean } } | undefined;
+	if (!details || (details.kind !== "demo" && details.kind !== "visual") || details.ui?.inverted !== undefined) return steer;
+	const ui = stores.jobStore.getJob(jobId)?.ui;
+	if (ui?.inverted === undefined) return steer;
+	return { ...steer, details: { ...details, ui: { ...ui } } };
+}
+
+// FORK (inline auto-artifacts): update a queued demo/visual steer's ui.inverted before delivery persists it.
+export function updatePendingSteerUi(chatId: string, jobId: string, inverted: boolean): void {
+	const queue = state().queues.get(chatId);
+	if (!queue) return;
+	const steerId = `steer_${jobId}`;
+	for (const entry of queue) {
+		if (entry.steer.id !== steerId || entry.steer.customType !== "subagent-steer") continue;
+		const details = entry.steer.details as { kind?: string; ui?: { inverted?: boolean } } | undefined;
+		if (!details || (details.kind !== "demo" && details.kind !== "visual")) continue;
+		const nextUi = { ...(details.ui ?? {}), inverted };
+		if (Object.isFrozen(details)) {
+			entry.steer = { ...entry.steer, details: { ...details, ui: nextUi } };
+		} else {
+			details.ui = nextUi;
+		}
+	}
+}
+
 /** Queue one logical delivery per ID, including in-flight wake cargo.
  * Job promises resolve on durable marker acceptance (or session deletion);
  * failed starts stay pending. Non-job probe handoffs keep their existing
@@ -238,13 +268,23 @@ export function deliverJobResult(steer: SteerMessage): Promise<void> {
 function queueSteer(chatId: string, steer: SteerMessage, first = false): QueuedSteer {
 	const queue = state().queues.get(chatId) ?? [];
 	const existing = queue.find((entry) => entry.steer.id === steer.id);
-	if (existing) return existing;
+	if (existing) {
+		// FORK (inline auto-artifacts): sync persisted JobRecord.ui onto an existing queued steer if missing.
+		const synced = withPersistedJobUi(existing.steer);
+		if (synced !== existing.steer) {
+			const details = existing.steer.details as { ui?: { inverted?: boolean } } | undefined;
+			const nextUi = (synced.details as { ui?: { inverted?: boolean } }).ui;
+			if (details && !Object.isFrozen(details)) details.ui = nextUi;
+			else existing.steer = synced;
+		}
+		return existing;
+	}
 	let resolve!: () => void;
 	let reject!: (error: Error) => void;
 	const promise = new Promise<void>((res, rej) => { resolve = res; reject = rej; });
 	// Recovery/registration may own an entry with no waiting caller.
 	void promise.catch(() => undefined);
-	const entry: QueuedSteer = { steer, promise, resolve, reject };
+	const entry: QueuedSteer = { steer: withPersistedJobUi(steer), promise, resolve, reject };
 	if (first) queue.unshift(entry);
 	else queue.push(entry);
 	state().queues.set(chatId, queue);

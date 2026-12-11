@@ -51,6 +51,8 @@ export interface JobRecord {
 	updatedAt: string;
 	/** The sub-agent's result (steer-artifact payload). */
 	result?: unknown;
+	/** FORK (inline auto-artifacts): learner UI state (invert switch) toggled before steer delivery. */
+	ui?: { inverted?: boolean };
 	error?: string;
 	/** Money channel (observability, 2026-09): accumulated token usage of
 	 * the sub-agent's run, written by the runner as steps complete. Cost is
@@ -410,7 +412,7 @@ function steerText(kind: JobKind, result: JobResult): string {
  * idempotent.
  */
 export function buildSubagentSteer(
-	job: Pick<JobRecord, "id" | "kind" | "toolCallId">,
+	job: Pick<JobRecord, "id" | "kind" | "toolCallId" | "ui">,
 	result: JobResult,
 ): SteerMessage {
 	return {
@@ -424,6 +426,7 @@ export function buildSubagentSteer(
 			kind: job.kind,
 			toolCallId: job.toolCallId,
 			result,
+			...(job.ui ? { ui: job.ui } : {}), // FORK (inline auto-artifacts)
 		},
 		timestamp: Date.now(),
 	};
