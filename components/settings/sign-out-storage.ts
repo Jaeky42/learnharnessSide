@@ -11,6 +11,7 @@
  *     lh:notes-expanded            folders open in the notes list (their names)   content
  *     lh:notes-open-note:<chatId>  the note open in a session (path, session id)  content
  *     lh:notes-split-dismissed     paths of notes whose "split" hint was waved off content
+ *     lh:topic-split-dismissed     session ids whose 2-compaction split hint was waved off content
  *     lh:notes-open|view|tree-open|tree-height|width|mode   drawer layout          view
  *     lh:side-tutor:pos|size       the Tutor window                                view
  *     lh:sidebar-open, lh:session-kind-filter                                      view
@@ -30,7 +31,7 @@
  */
 
 /** Exact keys that hold content. */
-export const CONTENT_KEYS: readonly string[] = ["lh:notes-expanded", "lh:notes-split-dismissed"];
+export const CONTENT_KEYS: readonly string[] = ["lh:notes-expanded", "lh:notes-split-dismissed", "lh:topic-split-dismissed"];
 /** Prefixes of keys that hold content (one key per session). */
 export const CONTENT_PREFIXES: readonly string[] = ["lh:notes-open-note:", "lh.openingPrompt."];
 

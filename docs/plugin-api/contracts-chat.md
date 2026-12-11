@@ -163,11 +163,12 @@ export interface ChatRecord {
     extractions?: ExtractionRunUsage[];
     settings?: ChatSettings;
     sideChats?: SideChatThread[];
+    topicLink?: ChatTopicLink;
     version?: number;
 }
 ```
 
-**Related types:** [ChatKind](contracts-chat.md#chatkind), [ChatSettings](contracts-chat.md#chatsettings), [ExtractionRunUsage](contracts-chat.md#extractionrunusage), [ImageSnapshot](contracts-chat.md#imagesnapshot), [LhMessage](native-messages.md#lhmessage), [PlanTree](contracts-plan.md#plantree), [SideChatThread](contracts-chat.md#sidechatthread), [TurnUsage](contracts-chat.md#turnusage).
+**Related types:** [ChatKind](contracts-chat.md#chatkind), [ChatSettings](contracts-chat.md#chatsettings), [ChatTopicLink](contracts-topic.md#chattopiclink), [ExtractionRunUsage](contracts-chat.md#extractionrunusage), [ImageSnapshot](contracts-chat.md#imagesnapshot), [LhMessage](native-messages.md#lhmessage), [PlanTree](contracts-plan.md#plantree), [SideChatThread](contracts-chat.md#sidechatthread), [TurnUsage](contracts-chat.md#turnusage).
 
 **Member index** (including nested object members; inherited members are defined in the linked base types):
 
@@ -183,6 +184,7 @@ export interface ChatRecord {
 - [extractions](#chatrecord-extractions)
 - [settings](#chatrecord-settings)
 - [sideChats](#chatrecord-sidechats)
+- [topicLink](#chatrecord-topiclink)
 - [version](#chatrecord-version)
 
 ### ChatRecord id
@@ -277,6 +279,12 @@ all threads; already-recorded teacher history is never rewritten.
 sideChats?: SideChatThread[];
 ```
 
+### ChatRecord topicLink
+
+```ts
+topicLink?: ChatTopicLink;
+```
+
 ### ChatRecord version
 
 Schema version. Absence denotes version 1; writes stamp the current
@@ -367,6 +375,10 @@ export interface ChatSummary {
     pendingQuestion: boolean;
     pendingProblem: boolean;
     settings?: ChatSettings;
+    topicFolderId?: string;
+    topicUnitId?: string;
+    topicOrder?: number;
+    compactionCount?: number;
 }
 ```
 
@@ -384,6 +396,10 @@ export interface ChatSummary {
 - [pendingQuestion](#chatsummary-pendingquestion)
 - [pendingProblem](#chatsummary-pendingproblem)
 - [settings](#chatsummary-settings)
+- [topicFolderId](#chatsummary-topicfolderid)
+- [topicUnitId](#chatsummary-topicunitid)
+- [topicOrder](#chatsummary-topicorder)
+- [compactionCount](#chatsummary-compactioncount)
 
 ### ChatSummary id
 
@@ -454,6 +470,30 @@ Saved per-session model/thinking choices included in the list payload.
 
 ```ts
 settings?: ChatSettings;
+```
+
+### ChatSummary topicFolderId
+
+```ts
+topicFolderId?: string;
+```
+
+### ChatSummary topicUnitId
+
+```ts
+topicUnitId?: string;
+```
+
+### ChatSummary topicOrder
+
+```ts
+topicOrder?: number;
+```
+
+### ChatSummary compactionCount
+
+```ts
+compactionCount?: number;
 ```
 
 ## ExtractionRunUsage
