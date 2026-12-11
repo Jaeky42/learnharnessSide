@@ -34,6 +34,8 @@ import { WRITABLE_TOOL_KEYS } from "../core/pending.ts";
 import { isSearchEngineId, SEARCH_ENGINES } from "../core/search.ts";
 import { isDictationLanguage } from "../core/dictation.ts";
 import { parseFileAccessSettings } from "../core/file-access.ts";
+// FORK (antigravity): Google Antigravity settings contract.
+import type { AntigravitySettings } from "../core/contracts/antigravity.ts";
 
 /** Parsed-or-rejected — `ok: false` carries the 400's error message. */
 export type SettingsBodyResult<T> =
@@ -105,6 +107,33 @@ export function parseClaudeCodeSettingsBody(body: unknown): SettingsBodyResult<{
 	if (raw.enabled === undefined) return { ok: true, settings: {} };
 	if (typeof raw.enabled !== "boolean") return { ok: false, error: "enabled must be a boolean" };
 	return { ok: true, settings: { enabled: raw.enabled } };
+}
+
+// FORK (antigravity): Google Antigravity CLI opt-in and background consent section.
+/** antigravity: { enabled?: boolean, allowBackgroundUse?: boolean }. Empty {} resets section. */
+export function parseAntigravitySettingsBody(body: unknown): SettingsBodyResult<AntigravitySettings> {
+	const raw = asRecord(body);
+	if (!raw) return { ok: false, error: "Invalid JSON body" };
+	const supported = ["enabled", "allowBackgroundUse"];
+	for (const key of Object.keys(raw)) {
+		if (!supported.includes(key)) {
+			return { ok: false, error: `unknown setting "${key}" (supported: ${supported.join(", ")})` };
+		}
+	}
+	const settings: AntigravitySettings = {};
+	if (raw.enabled !== undefined) {
+		if (typeof raw.enabled !== "boolean") {
+			return { ok: false, error: "enabled must be a boolean" };
+		}
+		settings.enabled = raw.enabled;
+	}
+	if (raw.allowBackgroundUse !== undefined) {
+		if (typeof raw.allowBackgroundUse !== "boolean") {
+			return { ok: false, error: "allowBackgroundUse must be a boolean" };
+		}
+		settings.allowBackgroundUse = raw.allowBackgroundUse;
+	}
+	return { ok: true, settings };
 }
 
 /** agent.models: only the six known background roles; each override's
@@ -535,6 +564,8 @@ export const SETTINGS_SECTIONS = {
 	models: parseModelsSettingsBody,
 	dictation: parseDictationSettingsBody,
 	claudeCode: parseClaudeCodeSettingsBody,
+	// FORK (antigravity): opt-in + background consent settings section.
+	antigravity: parseAntigravitySettingsBody,
 } as const;
 
 export type SettingsSectionName = keyof typeof SETTINGS_SECTIONS;

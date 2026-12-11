@@ -41,6 +41,9 @@ import { prepareSubmissionImages, prepareSubmissionImageChannels, prepareProblem
 import { preparePluginProblemSubmission, requirePluginProblemTarget, type ProblemTypeResolver } from "./plugin-problems.ts";
 import { providerKeyPresent } from "./keys.ts";
 import { CLAUDE_CODE_PROVIDER } from "../core/contracts/claude-code.ts";
+// FORK (antigravity): provider id and background consent policy registration.
+import { ANTIGRAVITY_PROVIDER } from "../core/contracts/antigravity.ts";
+import "./antigravity-config.ts";
 import {
 	extractionEnabled,
 	graphToolsEnabled,
@@ -105,7 +108,8 @@ import type {CallUsage} from "../core/contracts.ts";
 /** Fresh check only at new background-run admission; never cancel a run
  * already in progress when the opt-in is switched off. */
 function connectionBackgroundAllowed(provider: string): boolean {
-	return subscriptionBackgroundAllowed(provider) && (provider !== CLAUDE_CODE_PROVIDER || providerKeyPresent(provider));
+	// FORK (antigravity): require both background consent (via subscriptionBackgroundAllowed) and CLI availability.
+	return subscriptionBackgroundAllowed(provider) && ((provider !== CLAUDE_CODE_PROVIDER && provider !== ANTIGRAVITY_PROVIDER) || providerKeyPresent(provider));
 }
 
 function settlementErrorText(error: unknown): string {
@@ -341,6 +345,10 @@ export async function handleChatInput(
 		console.info(`[chat ${chatId}] turn refused — ${JSON.stringify(envelope)}`);
 		return Response.json(envelope, { status: 503 });
 	}
+	// FORK (antigravity): defer automatic follow-up steers when Antigravity background use is disabled.
+	if (conversation.provider === ANTIGRAVITY_PROVIDER && input.type === "steers" && !connectionBackgroundAllowed(conversation.provider)) {
+		return Response.json({ error: "Background use is off for this connection. Automatic follow-up remains deferred in its queue." }, { status: 403 });
+	}
 
 	// THE COMPACTION GATE (owner round 14, 2026-10-05 — the structural
 	// ruling: NOTHING model-facing for this chat interleaves with a
@@ -403,7 +411,8 @@ export async function handleChatInput(
 		// Retry's transient SDK prefix omits ALL tail failures. Keep the saved
 		// history in the metadata-only view so omission cannot revive a report
 		// invalidated by a genuine provider failure. New live responses win.
-		const saved = conversation.provider === CLAUDE_CODE_PROVIDER ? stores.chatStore.getChat(chatId)?.messages ?? [] : [];
+		// FORK (antigravity): pass saved history for Antigravity session-reported cliContextWindow too.
+		const saved = conversation.provider === CLAUDE_CODE_PROVIDER || conversation.provider === ANTIGRAVITY_PROVIDER ? stores.chatStore.getChat(chatId)?.messages ?? [] : [];
 		const savedIds = new Set(saved.map((message) => message.id));
 		const reportHistory = saved.length ? [...saved, ...live.filter((message) => !savedIds.has(message.id))] : live;
 		const window = sideContextWindow(reportHistory, conversationEngine.model, contextWindow, input.type === "retry");

@@ -54,6 +54,8 @@ const SENSITIVE_HOME_PATHS = [
 	".codex",
 	".cursor",
 	".gemini",
+	// FORK (antigravity): agy stores headless Linux credentials at ~/.config/antigravity/plugin-secrets.json.
+	".config/antigravity",
 	".ssh",
 	".gnupg",
 	".aws",

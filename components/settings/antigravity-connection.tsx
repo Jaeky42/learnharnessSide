@@ -1,0 +1,681 @@
+"use client";
+
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import {
+	ANTIGRAVITY_LABEL,
+	ANTIGRAVITY_MINIMUM_VERSION,
+	ANTIGRAVITY_PROVIDER,
+	type AntigravityStatus,
+} from "@/src/core";
+import { Button } from "@/components/ui/button";
+import { notifySettingsSaved } from "@/components/settings-signal";
+import type { CloseOutcome } from "@/components/interaction-layers";
+import { ConnectionDialog, ConnectionFooter, ConnectionRow } from "./connection-controls";
+import { Toggle } from "./controls";
+
+const PATH = "/api/antigravity";
+const GET_HEADERS = { "x-learnharness-antigravity": "1" };
+const POST_HEADERS = { "Content-Type": "application/json", "x-learnharness-antigravity": "1" };
+const CONTROL_ERROR = "The Google Antigravity connection could not be changed. Try again.";
+const NETWORK_ERROR = "The server couldn't be reached. Check your connection and try again.";
+
+export const ANTIGRAVITY_BACKGROUND_HINT = "Allow LearnHarness helper agents and automatic follow-ups to use this connection.";
+export const ANTIGRAVITY_DESKTOP_NOTICE = "LearnHarness invokes the unmodified Google Antigravity CLI (agy acp) with your Google account's Gemini plan (Free, Google AI Pro, or Google AI Ultra). Credentials remain inside agy on this device and never fall back to an API key.";
+export const ANTIGRAVITY_SERVER_NOTICE = "LearnHarness invokes the unmodified Google Antigravity CLI (agy acp) with your Google account's Gemini plan (Free, Google AI Pro, or Google AI Ultra). Credentials remain inside agy on this server container and never fall back to an API key.";
+export const ANTIGRAVITY_DISCONNECT_DESKTOP_COPY = "Disconnect Google Antigravity from LearnHarness? This turns off Google Antigravity in LearnHarness without signing out your local Antigravity IDE or CLI.";
+export const ANTIGRAVITY_DISCONNECT_SERVER_COPY = "Disconnect Google Antigravity from this server? This turns off Google Antigravity and signs out Antigravity CLI on this server container.";
+
+const INSTALLATION_STATES = new Set(["not-found", "meets-minimum", "update-required", "version-unchecked"]);
+const LOGIN_PHASES = new Set(["idle", "installing", "starting", "waiting", "verifying", "done", "failed"]);
+
+function isAntigravityStatus(value: unknown): value is AntigravityStatus {
+	if (!value || typeof value !== "object") return false;
+	const s = value as AntigravityStatus;
+	if (typeof s.isServer !== "boolean" || typeof s.enabled !== "boolean" || typeof s.allowBackgroundUse !== "boolean" || typeof s.installing !== "boolean") return false;
+	if (s.signedIn !== null && typeof s.signedIn !== "boolean") return false;
+	if (!s.installation || typeof s.installation !== "object") return false;
+	if (!INSTALLATION_STATES.has(s.installation.state)) return false;
+	if (s.installation.version !== null && typeof s.installation.version !== "string") return false;
+	if (typeof s.installation.minimumVersion !== "string") return false;
+	if (!s.login || typeof s.login !== "object") return false;
+	if (!LOGIN_PHASES.has(s.login.phase)) return false;
+	if (s.login.attemptId !== null && typeof s.login.attemptId !== "string") return false;
+	if (s.login.expiresAt !== null && typeof s.login.expiresAt !== "number") return false;
+	if (s.login.openPath !== null && typeof s.login.openPath !== "string") return false;
+	if (s.login.error !== null && typeof s.login.error !== "string") return false;
+	return true;
+}
+
+export function isAntigravityActive(status: AntigravityStatus | null): boolean {
+	if (!status) return false;
+	return status.installing
+		|| status.login.phase === "installing"
+		|| status.login.phase === "starting"
+		|| status.login.phase === "waiting"
+		|| status.login.phase === "verifying";
+}
+
+export function isAntigravityConnected(status: AntigravityStatus | null): boolean {
+	return status !== null && status.enabled && status.installation.state === "meets-minimum";
+}
+
+export function antigravityInstallLabel(status: AntigravityStatus | null): string {
+	if (!status) return "Checking…";
+	if (status.installing || status.login.phase === "installing") return "Installing on this server…";
+	switch (status.installation.state) {
+		case "not-found": return "Not installed";
+		case "meets-minimum": return `Version ${status.installation.version} · meets minimum`;
+		case "update-required": return `Version ${status.installation.version} · update required`;
+		default: return "Version could not be checked";
+	}
+}
+
+function formatTimeLeft(ms: number): string {
+	const s = Math.max(0, Math.ceil(ms / 1000));
+	return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+type AntigravityMutation =
+	| { op: "connect"; allowBackgroundUse: boolean }
+	| { op: "code"; attemptId: string; code: string }
+	| { op: "cancel" }
+	| { op: "consent"; allowBackgroundUse: boolean }
+	| { op: "disconnect" };
+
+interface AntigravityContextValue {
+	status: AntigravityStatus | null;
+	isConnected: boolean;
+	busy: boolean;
+	inlineError: string | null;
+	ensureLoaded: (force?: boolean) => Promise<AntigravityStatus | null>;
+	openDialog: () => void;
+}
+
+const Context = createContext<AntigravityContextValue | null>(null);
+
+export function AntigravityUIProvider({ children }: { children: React.ReactNode }) {
+	const [status, setStatus] = useState<AntigravityStatus | null>(null);
+	const [dialogOpen, setDialogOpen] = useState(false);
+	const [confirm, setConfirm] = useState(false);
+	const [draftBackground, setDraftBackground] = useState(true);
+	const [code, setCode] = useState("");
+	const [opened, setOpened] = useState(false);
+	const [checking, setChecking] = useState(false);
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState<string | null>(null);
+	const [now, setNow] = useState(() => Date.now());
+
+	const mounted = useRef(true);
+	const statusRef = useRef<AntigravityStatus | null>(null);
+	const inflightLoad = useRef<Promise<AntigravityStatus | null> | null>(null);
+	const sequence = useRef(0);
+	const dialogOpenRef = useRef(false);
+	const wasActiveRef = useRef(false);
+	const busyRef = useRef(false);
+
+	useEffect(() => {
+		mounted.current = true;
+		return () => {
+			mounted.current = false;
+			sequence.current++;
+		};
+	}, []);
+
+	const closeDialogImmediately = useCallback(() => {
+		dialogOpenRef.current = false;
+		wasActiveRef.current = false;
+		setDialogOpen(false);
+		setConfirm(false);
+		setError(null);
+		setCode("");
+		setOpened(false);
+	}, []);
+
+	const applyStatus = useCallback((next: AntigravityStatus, options?: { fromMutation?: boolean }) => {
+		const prev = statusRef.current;
+		statusRef.current = next;
+		setStatus(next);
+		if (prev === null) {
+			setDraftBackground(next.allowBackgroundUse);
+		}
+		if (isAntigravityActive(next)) {
+			if (dialogOpenRef.current) wasActiveRef.current = true;
+		}
+		const completedActiveLogin = dialogOpenRef.current && wasActiveRef.current && next.enabled && next.login.phase === "done";
+		const changedAvailability = prev !== null && (prev.enabled !== next.enabled || prev.allowBackgroundUse !== next.allowBackgroundUse);
+		if (changedAvailability || completedActiveLogin || (options?.fromMutation && prev === null && next.enabled)) {
+			notifySettingsSaved("keys");
+		}
+		if (completedActiveLogin) {
+			closeDialogImmediately();
+		} else if (next.login.phase === "failed") {
+			wasActiveRef.current = false;
+		}
+	}, [closeDialogImmediately]);
+
+	const loadStatus = useCallback(async (force = false, silent = false): Promise<AntigravityStatus | null> => {
+		if (!force && statusRef.current) return statusRef.current;
+		if (inflightLoad.current) return inflightLoad.current;
+		const ticket = ++sequence.current;
+		let settled = false;
+		let task: Promise<AntigravityStatus | null> | null = null;
+		task = (async () => {
+			try {
+				const res = await fetch(PATH, {
+					method: "GET",
+					cache: "no-store",
+					credentials: "same-origin",
+					headers: GET_HEADERS,
+				});
+				if (!res.ok) throw new Error(String(res.status));
+				const body: unknown = await res.json();
+				if (!isAntigravityStatus(body)) throw new Error("invalid status");
+				if (!mounted.current || ticket !== sequence.current) return statusRef.current;
+				applyStatus(body);
+				if (!silent) setError(null);
+				return body;
+			} catch {
+				if (mounted.current && ticket === sequence.current && !silent) {
+					setError((prev) => prev ?? "Could not check Google Antigravity status.");
+				}
+				return null;
+			} finally {
+				settled = true;
+				if (task && inflightLoad.current === task) inflightLoad.current = null;
+			}
+		})();
+		if (!settled) inflightLoad.current = task;
+		return task;
+	}, [applyStatus]);
+
+	const checkAgain = useCallback(async () => {
+		if (checking || busyRef.current) return;
+		setChecking(true);
+		setError(null);
+		try {
+			await loadStatus(true, false);
+		} finally {
+			if (mounted.current) setChecking(false);
+		}
+	}, [checking, loadStatus]);
+
+	const mutate = useCallback(async (payload: AntigravityMutation) => {
+		if (busyRef.current) return;
+		busyRef.current = true;
+		setBusy(true);
+		setError(null);
+		const ticket = ++sequence.current;
+		try {
+			const res = await fetch(PATH, {
+				method: "POST",
+				cache: "no-store",
+				credentials: "same-origin",
+				headers: POST_HEADERS,
+				body: JSON.stringify(payload),
+			});
+			const reply = await res.json().catch(() => null) as Record<string, unknown> | null;
+			if (!mounted.current || ticket !== sequence.current) return;
+			if (!res.ok) {
+				setError(typeof reply?.error === "string" ? reply.error : CONTROL_ERROR);
+				return;
+			}
+			const candidate = reply && typeof reply === "object" && "status" in reply ? reply.status : reply;
+			let next: AntigravityStatus | null = null;
+			if (isAntigravityStatus(candidate)) {
+				next = candidate;
+				applyStatus(next, { fromMutation: true });
+			} else {
+				next = await loadStatus(true, false);
+			}
+			if (!mounted.current || ticket !== sequence.current || !next) return;
+			if (payload.op === "connect") {
+				if (isAntigravityActive(next)) {
+					wasActiveRef.current = true;
+				} else if (next.enabled && next.installation.state === "meets-minimum" && next.signedIn !== false) {
+					closeDialogImmediately();
+				} else if (next.login.phase === "failed" && next.login.error) {
+					setError(next.login.error);
+				}
+			} else if (payload.op === "code") {
+				if (next.enabled && next.login.phase === "done") {
+					closeDialogImmediately();
+				} else if (next.login.phase === "failed" && next.login.error) {
+					setError(next.login.error);
+				}
+			} else if (payload.op === "cancel") {
+				closeDialogImmediately();
+			} else if (payload.op === "disconnect") {
+				if (next.login.phase === "failed" && next.login.error) {
+					setConfirm(false);
+					setError(next.login.error);
+				} else {
+					closeDialogImmediately();
+				}
+			}
+		} catch {
+			if (mounted.current && ticket === sequence.current) setError(NETWORK_ERROR);
+		} finally {
+			busyRef.current = false;
+			if (mounted.current) setBusy(false);
+		}
+	}, [applyStatus, closeDialogImmediately, loadStatus]);
+
+	const openDialog = useCallback(() => {
+		if (busyRef.current) return;
+		const current = statusRef.current;
+		setError(null);
+		setConfirm(false);
+		setCode("");
+		setOpened(false);
+		setDraftBackground(current?.allowBackgroundUse ?? true);
+		wasActiveRef.current = isAntigravityActive(current);
+		dialogOpenRef.current = true;
+		setDialogOpen(true);
+		void loadStatus(false, false);
+	}, [loadStatus]);
+
+	const active = isAntigravityActive(status);
+	const phase = status?.login.phase ?? "idle";
+	const attemptId = status?.login.attemptId ?? null;
+	const connected = isAntigravityConnected(status);
+
+	// Poll status every 1500ms while installing or authenticating inside the open dialog.
+	useEffect(() => {
+		if (!dialogOpen || !active) return;
+		const poll = setInterval(() => {
+			void loadStatus(true, true);
+		}, 1500);
+		return () => clearInterval(poll);
+	}, [dialogOpen, active, loadStatus]);
+
+	// Tick 1s countdown timer while waiting on user authorization.
+	useEffect(() => {
+		if (!dialogOpen || phase !== "waiting") return;
+		setNow(Date.now());
+		const tick = setInterval(() => setNow(Date.now()), 1000);
+		return () => clearInterval(tick);
+	}, [dialogOpen, phase]);
+
+	// Reset pasted code / opened link state when starting a new attempt.
+	useEffect(() => {
+		setCode("");
+		setOpened(false);
+	}, [attemptId]);
+
+	function close(): CloseOutcome {
+		if (busyRef.current || phase === "verifying") return "blocked";
+		if (confirm) {
+			setConfirm(false);
+			setError(null);
+			return "handled-without-close";
+		}
+		if (phase === "starting" || phase === "waiting") {
+			void mutate({ op: "cancel" });
+			return "pending";
+		}
+		closeDialogImmediately();
+		return "closed";
+	}
+
+	const isInstalling = Boolean(status && (status.installing || phase === "installing"));
+	const isWaitingOrVerifying = phase === "waiting" || phase === "verifying";
+	const shownError = error ?? (phase === "failed" ? status?.login.error ?? null : null);
+	const canConnect = Boolean(
+		status
+		&& !active
+		&& (status.installation.state === "meets-minimum" || (status.isServer && status.installation.state === "not-found")),
+	);
+	const connectLabel = status?.isServer && status.installation.state === "not-found" ? "Install & sign in" : "Connect";
+
+	return (
+		<Context.Provider
+			value={{
+				status,
+				isConnected: connected,
+				busy,
+				inlineError: dialogOpen ? null : error,
+				ensureLoaded: loadStatus,
+				openDialog,
+			}}
+		>
+			{children}
+			{dialogOpen && (
+				<ConnectionDialog
+					key={`${connected ? "manage" : "connect"}:${confirm}`}
+					label="Google Antigravity connection"
+					testid="antigravity-connection-dialog"
+					backdropTestid="antigravity-dialog-backdrop"
+					busy={busy || phase === "verifying"}
+					onClose={close}
+				>
+					<h2 className="text-sm font-semibold text-foreground">{ANTIGRAVITY_LABEL}</h2>
+
+					{confirm && status ? (
+						<div data-testid="antigravity-disconnect-confirm">
+							<p className="mt-3 text-sm font-semibold text-error">Disconnect Google Antigravity?</p>
+							<p className="mt-3 text-xs leading-relaxed text-muted-foreground">
+								{status.isServer ? ANTIGRAVITY_DISCONNECT_SERVER_COPY : ANTIGRAVITY_DISCONNECT_DESKTOP_COPY}
+							</p>
+							{shownError && <p role="alert" className="mt-3 text-xs text-error" data-testid="antigravity-error">{shownError}</p>}
+							<ConnectionFooter testid="antigravity-connection-footer">
+								<Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => { setConfirm(false); setError(null); }}>
+									Cancel
+								</Button>
+								<Button
+									type="button"
+									variant="destructive"
+									size="sm"
+									disabled={busy}
+									data-testid="antigravity-confirm-disconnect"
+									onClick={() => void mutate({ op: "disconnect" })}
+								>
+									Disconnect
+								</Button>
+							</ConnectionFooter>
+						</div>
+					) : !status ? (
+						<>
+							<p className="mt-3 text-xs leading-relaxed text-muted-foreground">
+								{ANTIGRAVITY_DESKTOP_NOTICE}
+							</p>
+							<div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-sm border border-border px-3 py-2" data-testid="antigravity-cli-status">
+								<span role="status" className="text-xs text-muted-foreground">Checking…</span>
+								<Button
+									type="button"
+									size="xs"
+									variant="outline"
+									className="cursor-pointer disabled:cursor-not-allowed"
+									disabled={checking || busy}
+									onClick={() => void checkAgain()}
+									data-testid="antigravity-check-again"
+								>
+									Check again
+								</Button>
+							</div>
+							{shownError && <p role="alert" className="mt-3 text-xs text-error" data-testid="antigravity-error">{shownError}</p>}
+							<ConnectionFooter testid="antigravity-connection-footer">
+								<Button type="button" variant="ghost" size="sm" disabled={busy} onClick={close}>Cancel</Button>
+								<Button type="button" variant="outline" size="sm" disabled>Connect</Button>
+							</ConnectionFooter>
+						</>
+					) : (
+						<>
+							{connected && !active ? (
+								status.signedIn === false ? (
+									<div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-sm border border-border px-3 py-2">
+										<span role="status" className="text-xs text-error" data-testid="antigravity-signed-out-warning">
+											Google Antigravity is not signed in. Sign in again to use Gemini models.
+										</span>
+										<Button
+											type="button"
+											variant="outline"
+											size="xs"
+											disabled={busy}
+											data-testid="antigravity-sign-in-again"
+											onClick={() => void mutate({ op: "connect", allowBackgroundUse: status.allowBackgroundUse })}
+										>
+											Sign in again
+										</Button>
+									</div>
+								) : (
+									<p role="status" className="mt-3 text-xs text-foreground" data-testid="antigravity-connected-status">
+										Connected · Signed in ✓
+									</p>
+								)
+							) : (
+								<p className="mt-3 text-xs leading-relaxed text-muted-foreground" data-testid="antigravity-notice">
+									{status.isServer ? ANTIGRAVITY_SERVER_NOTICE : ANTIGRAVITY_DESKTOP_NOTICE}
+								</p>
+							)}
+
+							<div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-sm border border-border px-3 py-2" data-testid="antigravity-cli-status">
+								<span role="status" className="text-xs text-muted-foreground">
+									{checking ? "Checking…" : antigravityInstallLabel(status)}
+								</span>
+								<Button
+									type="button"
+									size="xs"
+									variant="outline"
+									className="cursor-pointer disabled:cursor-not-allowed"
+									disabled={checking || active || busy}
+									onClick={() => void checkAgain()}
+									data-testid="antigravity-check-again"
+								>
+									Check again
+								</Button>
+							</div>
+
+							{!active && !status.isServer && status.installation.state === "not-found" && (
+								<div className="mt-3 space-y-2 text-xs leading-relaxed text-muted-foreground" data-testid="antigravity-desktop-install-help">
+									<p>Install Antigravity CLI (v{status.installation.minimumVersion || ANTIGRAVITY_MINIMUM_VERSION}+), then click Check again:</p>
+									<code className="block max-w-full overflow-x-auto rounded-sm bg-muted px-2 py-1 font-mono text-[11px] text-foreground select-all">
+										irm https://antigravity.google/cli/install.ps1 | iex
+									</code>
+									<p>
+										macOS / Linux: <code className="rounded-sm bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground break-all select-all">curl -fsSL https://antigravity.google/cli/install.sh | bash</code>{" "}
+										<a href="https://antigravity.google/docs/getting-started" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-foreground">
+											Setup ↗
+										</a>
+									</p>
+								</div>
+							)}
+
+							{!active && status.installation.state === "update-required" && (
+								<p className="mt-3 text-xs leading-relaxed text-muted-foreground">
+									Requires <code className="font-mono">agy</code> v{status.installation.minimumVersion}+. Run <code className="font-mono">agy update</code> and click Check again.{" "}
+									<a href="https://antigravity.google/docs/getting-started" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-foreground">
+										Setup ↗
+									</a>
+								</p>
+							)}
+
+							{!active && status.isServer && status.installation.state === "not-found" && (
+								<p className="mt-3 text-xs leading-relaxed text-muted-foreground" data-testid="antigravity-server-install-help">
+									Clicking <strong>Install &amp; sign in</strong> downloads Antigravity CLI onto this account&apos;s server container automatically.
+								</p>
+							)}
+
+							<div className="mt-4 flex items-center gap-3 text-xs text-foreground" data-testid="antigravity-background-toggle">
+								<Toggle
+									label="Allow background use"
+									checked={connected ? status.allowBackgroundUse : draftBackground}
+									disabled={busy || active}
+									onChange={(next) => {
+										if (connected) {
+											void mutate({ op: "consent", allowBackgroundUse: next });
+										} else {
+											setDraftBackground(next);
+										}
+									}}
+								/>
+								<span>
+									Allow background use
+									<span className="mt-1 block leading-relaxed text-muted-foreground">{ANTIGRAVITY_BACKGROUND_HINT}</span>
+								</span>
+							</div>
+
+							{isInstalling && (
+								<p role="status" className="mt-3 text-xs text-muted-foreground" data-testid="antigravity-installing-status">
+									Installing Antigravity CLI on this server… (usually takes ~15 seconds)
+								</p>
+							)}
+
+							{!isInstalling && phase === "starting" && (
+								<p role="status" className="mt-3 text-xs text-muted-foreground" data-testid="antigravity-starting-status">
+									Starting Antigravity sign-in…
+								</p>
+							)}
+
+							{!isInstalling && isWaitingOrVerifying && (
+								<form
+									className="mt-3 flex flex-col gap-2 rounded-sm border border-border p-3"
+									data-testid="antigravity-code-step"
+									onSubmit={(event) => {
+										event.preventDefault();
+										if (status.login.attemptId) {
+											void mutate({ op: "code", attemptId: status.login.attemptId, code });
+										}
+									}}
+								>
+									<p className="text-xs text-foreground">
+										1.{" "}
+										{status.login.openPath ? (
+											<>
+												<a
+													href={status.login.openPath}
+													target="_blank"
+													rel="noreferrer"
+													onClick={() => setOpened(true)}
+													className="underline underline-offset-2"
+													data-testid="antigravity-open-link"
+												>
+													Open Google sign-in ↗
+												</a>
+												{opened && <span className="ml-2 text-muted-foreground">Sign-in page opened</span>}
+											</>
+										) : (
+											<span className="text-muted-foreground">
+												{opened ? "Sign-in page opened." : "Sign-in page already opened."} Closed it by mistake? Cancel and start again.
+											</span>
+										)}
+									</p>
+									<label htmlFor="antigravity-code-input" className="text-xs text-foreground">
+										2. After you authorize, paste the code Google shows you:
+									</label>
+									<input
+										id="antigravity-code-input"
+										type="text"
+										data-testid="antigravity-code-input"
+										value={code}
+										onChange={(event) => setCode(event.target.value)}
+										autoComplete="off"
+										spellCheck={false}
+										disabled={busy || phase === "verifying"}
+										className="w-full min-w-0 rounded-sm border border-input bg-background px-2.5 py-1.5 font-ui text-xs text-foreground"
+									/>
+									<div className="flex flex-wrap items-center gap-3">
+										<Button
+											type="submit"
+											size="xs"
+											variant="outline"
+											disabled={busy || phase === "verifying" || !code.trim() || !status.login.attemptId}
+											data-testid="antigravity-finish"
+										>
+											Finish
+										</Button>
+										<Button
+											type="button"
+											size="xs"
+											variant="ghost"
+											disabled={busy || phase === "verifying"}
+											onClick={() => void mutate({ op: "cancel" })}
+										>
+											Cancel
+										</Button>
+										<span role="timer" className="font-ui text-xs tabular-nums text-muted-foreground">
+											{phase === "verifying"
+												? "Checking the code…"
+												: status.login.expiresAt
+													? `${formatTimeLeft(status.login.expiresAt - now)} left`
+													: ""}
+										</span>
+									</div>
+								</form>
+							)}
+
+							{shownError && (
+								<p role="alert" className="mt-3 text-xs text-error" data-testid="antigravity-error">
+									{shownError}
+								</p>
+							)}
+
+							{!isWaitingOrVerifying && (
+								<ConnectionFooter
+									testid="antigravity-connection-footer"
+									leading={!active && (connected || status.enabled) && (
+										<Button
+											type="button"
+											variant="ghost"
+											size="sm"
+											className="cursor-pointer text-error hover:bg-error/10 hover:text-error"
+											data-testid="antigravity-disconnect"
+											disabled={busy}
+											onClick={() => { setError(null); setConfirm(true); }}
+										>
+											Disconnect
+										</Button>
+									)}
+								>
+									<Button
+										type="button"
+										variant={connected && !active ? "outline" : "ghost"}
+										size="sm"
+										disabled={busy}
+										onClick={close}
+									>
+										{connected && !active ? "Close" : isInstalling ? "Close" : "Cancel"}
+									</Button>
+									{!connected && !active && (
+										<Button
+											type="button"
+											variant="outline"
+											size="sm"
+											disabled={busy || !canConnect}
+											data-testid="antigravity-connect-submit"
+											onClick={() => void mutate({ op: "connect", allowBackgroundUse: draftBackground })}
+										>
+											{connectLabel}
+										</Button>
+									)}
+								</ConnectionFooter>
+							)}
+						</>
+					)}
+				</ConnectionDialog>
+			)}
+		</Context.Provider>
+	);
+}
+
+export function AntigravityConnection({ labelClassName }: { setup?: boolean; labelClassName?: string } = {}) {
+	const ui = useContext(Context);
+	const ensureLoaded = ui?.ensureLoaded;
+	useEffect(() => {
+		if (ensureLoaded) void ensureLoaded(true);
+	}, [ensureLoaded]);
+	if (!ui) return null;
+	return (
+		<div className="flex flex-col gap-2" data-testid="antigravity-connection">
+			<ConnectionRow
+				label={ANTIGRAVITY_LABEL}
+				labelClassName={labelClassName}
+				action={ui.isConnected ? "Manage…" : "Connect"}
+				actionTestid="antigravity-connect-action"
+				disabled={ui.busy}
+				onAction={ui.openDialog}
+			/>
+			{ui.inlineError && <p role="alert" className="text-xs text-error">{ui.inlineError}</p>}
+		</div>
+	);
+}
+
+export function AntigravityBackgroundAccess({ provider }: { provider: string | undefined }) {
+	const ui = useContext(Context);
+	const ensureLoaded = ui?.ensureLoaded;
+	useEffect(() => {
+		if (provider === ANTIGRAVITY_PROVIDER && ensureLoaded) void ensureLoaded(false);
+	}, [provider, ensureLoaded]);
+	if (!ui || provider !== ANTIGRAVITY_PROVIDER || !ui.isConnected || ui.status?.allowBackgroundUse !== false) return null;
+	return (
+		<Button
+			type="button"
+			size="xs"
+			variant="ghost"
+			className="cursor-pointer"
+			disabled={ui.busy}
+			onClick={ui.openDialog}
+		>
+			Enable background use
+		</Button>
+	);
+}

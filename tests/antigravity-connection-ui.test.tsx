@@ -1,0 +1,595 @@
+import React, { act } from "react";
+(globalThis as Record<string, unknown>).React = React;
+import assert from "node:assert/strict";
+import { afterEach, describe, it } from "node:test";
+import type { Root } from "react-dom/client";
+import { renderToStaticMarkup } from "react-dom/server";
+import { parseHTML } from "linkedom";
+import { installModalDom } from "./modal-dom.ts";
+import type { AntigravityStatus } from "../src/core/contracts/antigravity.ts";
+import type { ModelCatalogEntry } from "../src/core/contracts/models.ts";
+
+const dom = parseHTML("<html><body></body></html>");
+Object.assign(dom.document, { oninput: null });
+Object.assign(globalThis, {
+	window: dom.window,
+	document: dom.document,
+	Element: dom.window.Element,
+	HTMLElement: dom.window.HTMLElement,
+	HTMLInputElement: dom.window.HTMLInputElement,
+	HTMLTextAreaElement: dom.window.HTMLTextAreaElement,
+	CustomEvent: dom.window.CustomEvent,
+	IS_REACT_ACT_ENVIRONMENT: true,
+});
+installModalDom(dom);
+dom.window.HTMLElement.prototype.scrollIntoView = () => {};
+
+const { createRoot } = await import("react-dom/client");
+const {
+	ANTIGRAVITY_DISCONNECT_DESKTOP_COPY,
+	ANTIGRAVITY_DISCONNECT_SERVER_COPY,
+	AntigravityBackgroundAccess,
+	AntigravityConnection,
+	AntigravityUIProvider,
+} = await import("../components/settings/antigravity-connection.tsx");
+const { ChatGPTUIProvider } = await import("../components/settings/chatgpt-connection.tsx");
+const { NativeSubscriptionUIProvider, SubscriptionConnections } = await import("../components/settings/subscription-connections.tsx");
+const { SettingsDialogProvider } = await import("../components/settings/settings-dialog.tsx");
+const { ModelMenuList, compareModels } = await import("../components/settings/model-menu.tsx");
+const { SetupDialog } = await import("../components/setup-dialog.tsx");
+const { InteractionLayersProvider } = await import("../components/interaction-layers.tsx");
+const { onSettingsSaved } = await import("../components/settings-signal.ts");
+
+const originalFetch = globalThis.fetch;
+const originalSetInterval = globalThis.setInterval;
+const originalClearInterval = globalThis.clearInterval;
+
+let root: Root | undefined;
+let host: HTMLDivElement | undefined;
+
+function baseStatus(overrides: Partial<AntigravityStatus> = {}): AntigravityStatus {
+	return {
+		isServer: false,
+		enabled: false,
+		allowBackgroundUse: true,
+		installation: { state: "not-found", version: null, minimumVersion: "1.5.17" },
+		installing: false,
+		signedIn: null,
+		login: { phase: "idle", attemptId: null, expiresAt: null, openPath: null, error: null },
+		...overrides,
+	};
+}
+
+function makeIntervals() {
+	const entries: Array<{ run: () => void; ms: number; cleared: boolean }> = [];
+	globalThis.setInterval = ((run: () => void, ms: number) => {
+		const entry = { run, ms, cleared: false };
+		entries.push(entry);
+		return entry as unknown as ReturnType<typeof setInterval>;
+	}) as typeof setInterval;
+	globalThis.clearInterval = ((id: ReturnType<typeof setInterval>) => {
+		const entry = entries.find((item) => item === (id as unknown));
+		if (entry) entry.cleared = true;
+	}) as typeof clearInterval;
+	return {
+		active: (ms?: number) => entries.filter((item) => !item.cleared && (ms === undefined || item.ms === ms)),
+		async tick(ms: number) {
+			for (const entry of entries.filter((item) => !item.cleared && item.ms === ms)) {
+				await act(async () => { entry.run(); });
+			}
+		},
+	};
+}
+
+async function mount(node: React.ReactNode) {
+	host = document.createElement("div");
+	document.body.append(host);
+	root = createRoot(host);
+	await act(async () => {
+		root!.render(<InteractionLayersProvider>{node}</InteractionLayersProvider>);
+	});
+}
+
+function byTest(id: string): HTMLElement {
+	const element = document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+	assert.ok(element, `missing [data-testid="${id}"]`);
+	return element;
+}
+
+function maybeTest(id: string): HTMLElement | null {
+	return document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+}
+
+function button(text: string, scope: ParentNode = document): HTMLButtonElement {
+	const found = [...scope.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent === text);
+	assert.ok(found, `missing button "${text}"`);
+	return found;
+}
+
+async function click(element: HTMLElement) {
+	await act(async () => { element.click(); });
+}
+
+async function type(element: HTMLInputElement, value: string) {
+	await act(async () => {
+		Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(element, value);
+		element.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+	});
+}
+
+async function escape() {
+	await act(async () => {
+		const event = new dom.window.Event("keydown", { bubbles: true, cancelable: true });
+		Object.assign(event, { key: "Escape" });
+		document.dispatchEvent(event);
+	});
+}
+
+afterEach(async () => {
+	await act(async () => { root?.unmount(); });
+	host?.remove();
+	root = undefined;
+	host = undefined;
+	globalThis.fetch = originalFetch;
+	globalThis.setInterval = originalSetInterval;
+	globalThis.clearInterval = originalClearInterval;
+});
+
+describe("AntigravityUIProvider lazy overhead and row placement", () => {
+	it("makes zero /api/antigravity calls at app root until Antigravity UI or antigravity slot helper mounts", async () => {
+		const calls: string[] = [];
+		globalThis.fetch = (async (input) => {
+			calls.push(String(input));
+			return Response.json(baseStatus());
+		}) as typeof fetch;
+
+		await mount(
+			<SettingsDialogProvider>
+				<AntigravityBackgroundAccess provider={undefined} />
+				<AntigravityBackgroundAccess provider="openai" />
+			</SettingsDialogProvider>,
+		);
+		assert.deepEqual(calls.filter((url) => url.includes("/api/antigravity")), []);
+	});
+
+	it("deduplicates lazy fetch across simultaneous AntigravityBackgroundAccess mounts", async () => {
+		let gets = 0;
+		globalThis.fetch = (async (input, init) => {
+			assert.equal(String(input), "/api/antigravity");
+			assert.equal(init?.cache, "no-store");
+			assert.equal(init?.credentials, "same-origin");
+			assert.equal(new Headers(init?.headers).get("x-learnharness-antigravity"), "1");
+			gets++;
+			return Response.json(baseStatus({
+				enabled: true,
+				allowBackgroundUse: false,
+				installation: { state: "meets-minimum", version: "1.5.29", minimumVersion: "1.5.17" },
+				signedIn: true,
+			}));
+		}) as typeof fetch;
+
+		await mount(
+			<AntigravityUIProvider>
+				<AntigravityBackgroundAccess provider="antigravity" />
+				<AntigravityBackgroundAccess provider="antigravity" />
+			</AntigravityUIProvider>,
+		);
+		assert.equal(gets, 1);
+		assert.equal([...document.querySelectorAll("button")].filter((b) => b.textContent === "Enable background use").length, 2);
+	});
+
+	it("renders inside SubscriptionConnections with Settings vs Setup label typography", () => {
+		const settingsHtml = renderToStaticMarkup(
+			<ChatGPTUIProvider><AntigravityUIProvider><NativeSubscriptionUIProvider><SubscriptionConnections /></NativeSubscriptionUIProvider></AntigravityUIProvider></ChatGPTUIProvider>,
+		);
+		const setupHtml = renderToStaticMarkup(
+			<ChatGPTUIProvider><AntigravityUIProvider><NativeSubscriptionUIProvider><SubscriptionConnections setup /></NativeSubscriptionUIProvider></AntigravityUIProvider></ChatGPTUIProvider>,
+		);
+		assert.ok(settingsHtml.includes('data-testid="antigravity-connection"'));
+		assert.ok(settingsHtml.includes('<span class="font-prose text-(length:--lh-prose-size) text-foreground">Google Antigravity</span>'));
+		assert.ok(setupHtml.includes('<span class="font-ui text-xs text-foreground">Google Antigravity</span>'));
+		assert.ok(settingsHtml.indexOf('data-testid="chatgpt-connection"') < settingsHtml.indexOf('data-testid="antigravity-connection"'));
+	});
+});
+
+describe("Antigravity desktop install check and immediate already-signed-in connect", () => {
+	it("shows desktop install instructions when missing, updates via Check again, and enables immediately if already signed in", async () => {
+		let current = baseStatus();
+		const requests: Array<{ method: string; body?: unknown }> = [];
+		const savedSections: string[] = [];
+		const off = onSettingsSaved((s) => savedSections.push(s));
+		let gets = 0;
+		globalThis.fetch = (async (input, init) => {
+			assert.equal(String(input), "/api/antigravity");
+			assert.equal(new Headers(init?.headers).get("x-learnharness-antigravity"), "1");
+			const method = init?.method ?? "GET";
+			if (method === "GET") {
+				gets++;
+				if (gets >= 2 && current.installation.state === "not-found") {
+					current = baseStatus({
+						installation: { state: "meets-minimum", version: "1.5.29", minimumVersion: "1.5.17" },
+						signedIn: true,
+					});
+				}
+				requests.push({ method });
+				return Response.json(current);
+			}
+			const body = JSON.parse(String(init?.body));
+			requests.push({ method, body });
+			if (body.op === "connect") {
+				current = { ...current, enabled: true, allowBackgroundUse: body.allowBackgroundUse, signedIn: true };
+			}
+			return Response.json(current);
+		}) as typeof fetch;
+
+		try {
+			await mount(<AntigravityUIProvider><AntigravityConnection /></AntigravityUIProvider>);
+			assert.equal(byTest("antigravity-connect-action").textContent, "Connect");
+			await click(byTest("antigravity-connect-action"));
+
+			const dialog = byTest("antigravity-connection-dialog");
+			assert.equal(dialog.querySelector("h2")?.textContent, "Google Antigravity");
+			assert.match(byTest("antigravity-notice").textContent ?? "", /agy acp/);
+			assert.match(byTest("antigravity-notice").textContent ?? "", /never fall back to an API key/);
+			assert.match(byTest("antigravity-cli-status").textContent ?? "", /Not installed/);
+			assert.match(byTest("antigravity-desktop-install-help").textContent ?? "", /irm https:\/\/antigravity\.google\/cli\/install\.ps1 \| iex/);
+			assert.ok(byTest("antigravity-desktop-install-help").querySelector('a[href="https://antigravity.google/docs/getting-started"]'));
+			assert.equal((byTest("antigravity-connect-submit") as HTMLButtonElement).disabled, true);
+
+			await click(byTest("antigravity-check-again"));
+			assert.match(byTest("antigravity-cli-status").textContent ?? "", /Version 1\.5\.29 · meets minimum/);
+			assert.equal((byTest("antigravity-connect-submit") as HTMLButtonElement).disabled, false);
+
+			const toggle = byTest("antigravity-background-toggle").querySelector<HTMLElement>('[role="switch"]')!;
+			assert.equal(toggle.getAttribute("aria-checked"), "true");
+			await click(toggle);
+			assert.equal(toggle.getAttribute("aria-checked"), "false");
+
+			await click(byTest("antigravity-connect-submit"));
+			assert.deepEqual(requests.at(-1), { method: "POST", body: { op: "connect", allowBackgroundUse: false } });
+			assert.deepEqual(savedSections, ["keys"]);
+			assert.equal(maybeTest("antigravity-connection-dialog"), null);
+			assert.equal(byTest("antigravity-connect-action").textContent, "Manage…");
+		} finally {
+			off();
+		}
+	});
+});
+
+describe("Antigravity server on-demand install, no-browser sign-in, polling, and cancellation", () => {
+	it("walks installing -> starting -> waiting (one-use link + code + countdown) -> verifying -> done", async () => {
+		const timers = makeIntervals();
+		const expiresAt = Date.now() + 125_000;
+		let step = 0;
+		let current = baseStatus({ isServer: true });
+		const posts: unknown[] = [];
+		const savedSections: string[] = [];
+		const off = onSettingsSaved((s) => savedSections.push(s));
+
+		globalThis.fetch = (async (input, init) => {
+			assert.equal(String(input), "/api/antigravity");
+			const method = init?.method ?? "GET";
+			if (method === "GET") {
+				if (current.installing || current.login.phase === "installing") {
+					step++;
+					if (step === 1) {
+						current = baseStatus({
+							isServer: true,
+							installation: { state: "meets-minimum", version: "1.5.29", minimumVersion: "1.5.17" },
+							installing: false,
+							signedIn: false,
+							login: { phase: "starting", attemptId: "att_1", expiresAt: null, openPath: null, error: null },
+						});
+					}
+				} else if (current.login.phase === "starting") {
+					current = {
+						...current,
+						login: { phase: "waiting", attemptId: "att_1", expiresAt, openPath: "/api/antigravity/open?id=1", error: null },
+					};
+				} else if (current.login.phase === "verifying") {
+					current = {
+						...current,
+						enabled: true,
+						signedIn: true,
+						login: { phase: "done", attemptId: "att_1", expiresAt: null, openPath: null, error: null },
+					};
+				}
+				return Response.json(current);
+			}
+			const body = JSON.parse(String(init?.body));
+			posts.push(body);
+			if (body.op === "connect") {
+				current = baseStatus({
+					isServer: true,
+					allowBackgroundUse: body.allowBackgroundUse,
+					installing: true,
+					login: { phase: "installing", attemptId: null, expiresAt: null, openPath: null, error: null },
+				});
+			} else if (body.op === "code") {
+				current = {
+					...current,
+					login: { phase: "verifying", attemptId: "att_1", expiresAt, openPath: null, error: null },
+				};
+			}
+			return Response.json(current);
+		}) as typeof fetch;
+
+		try {
+			await mount(<AntigravityUIProvider><AntigravityConnection /></AntigravityUIProvider>);
+			await click(byTest("antigravity-connect-action"));
+			assert.match(byTest("antigravity-server-install-help").textContent ?? "", /downloads Antigravity CLI onto this account's server container/);
+			assert.equal(byTest("antigravity-connect-submit").textContent, "Install & sign in");
+
+			await click(byTest("antigravity-connect-submit"));
+			assert.deepEqual(posts[0], { op: "connect", allowBackgroundUse: true });
+			assert.match(byTest("antigravity-cli-status").textContent ?? "", /Installing on this server…/);
+			assert.match(byTest("antigravity-installing-status").textContent ?? "", /usually takes ~15 seconds/);
+			assert.equal(timers.active(1500).length, 1);
+
+			await timers.tick(1500);
+			assert.match(byTest("antigravity-starting-status").textContent ?? "", /Starting Antigravity sign-in…/);
+
+			await timers.tick(1500);
+			const link = byTest("antigravity-open-link") as HTMLAnchorElement;
+			assert.equal(link.getAttribute("href"), "/api/antigravity/open?id=1");
+			assert.equal(timers.active(1000).length, 1);
+			assert.match(document.querySelector('[role="timer"]')?.textContent ?? "", /\d+:\d{2} left/);
+			await click(link);
+			assert.match(byTest("antigravity-code-step").textContent ?? "", /Sign-in page opened/);
+
+			const finish = byTest("antigravity-finish") as HTMLButtonElement;
+			assert.equal(finish.disabled, true);
+			await type(byTest("antigravity-code-input") as HTMLInputElement, "auth-code-123");
+			assert.equal(finish.disabled, false);
+
+			await act(async () => {
+				byTest("antigravity-code-step").dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));
+			});
+			assert.deepEqual(posts[1], { op: "code", attemptId: "att_1", code: "auth-code-123" });
+			assert.match(document.querySelector('[role="timer"]')?.textContent ?? "", /Checking the code…/);
+
+			await timers.tick(1500);
+			assert.deepEqual(savedSections, ["keys"]);
+			assert.equal(maybeTest("antigravity-connection-dialog"), null);
+			assert.equal(byTest("antigravity-connect-action").textContent, "Manage…");
+		} finally {
+			off();
+		}
+	});
+
+	it("cancelling while waiting posts op:cancel and closes without saving", async () => {
+		makeIntervals();
+		const posts: unknown[] = [];
+		let current = baseStatus({
+			installation: { state: "meets-minimum", version: "1.5.29", minimumVersion: "1.5.17" },
+			signedIn: false,
+		});
+		globalThis.fetch = (async (_input, init) => {
+			if ((init?.method ?? "GET") === "GET") return Response.json(current);
+			const body = JSON.parse(String(init?.body));
+			posts.push(body);
+			if (body.op === "connect") {
+				current = { ...current, login: { phase: "waiting", attemptId: "att_2", expiresAt: Date.now() + 60_000, openPath: "/api/antigravity/open?id=2", error: null } };
+			} else if (body.op === "cancel") {
+				current = { ...current, login: { phase: "idle", attemptId: null, expiresAt: null, openPath: null, error: null } };
+			}
+			return Response.json(current);
+		}) as typeof fetch;
+
+		await mount(<AntigravityUIProvider><AntigravityConnection /></AntigravityUIProvider>);
+		await click(byTest("antigravity-connect-action"));
+		await click(byTest("antigravity-connect-submit"));
+		assert.ok(byTest("antigravity-code-step"));
+		await escape();
+		assert.deepEqual(posts, [{ op: "connect", allowBackgroundUse: true }, { op: "cancel" }]);
+		assert.equal(maybeTest("antigravity-connection-dialog"), null);
+	});
+});
+
+describe("Antigravity Manage view, background consent, signed-out warning, and Desktop vs Server disconnect", () => {
+	for (const isServer of [false, true]) {
+		it(`Manage view, Enable background use helper, and ${isServer ? "server" : "desktop"} disconnect copy`, async () => {
+			let current = baseStatus({
+				isServer,
+				enabled: true,
+				allowBackgroundUse: false,
+				installation: { state: "meets-minimum", version: "1.5.29", minimumVersion: "1.5.17" },
+				signedIn: true,
+			});
+			const posts: unknown[] = [];
+			const saved: string[] = [];
+			const off = onSettingsSaved((s) => saved.push(s));
+
+			globalThis.fetch = (async (_input, init) => {
+				if ((init?.method ?? "GET") === "GET") return Response.json(current);
+				const body = JSON.parse(String(init?.body));
+				posts.push(body);
+				if (body.op === "consent") {
+					current = { ...current, allowBackgroundUse: body.allowBackgroundUse };
+				} else if (body.op === "disconnect") {
+					current = { ...current, enabled: false, signedIn: isServer ? false : true };
+				}
+				return Response.json(current);
+			}) as typeof fetch;
+
+			try {
+				await mount(
+					<AntigravityUIProvider>
+						<AntigravityConnection />
+						<AntigravityBackgroundAccess provider="antigravity" />
+					</AntigravityUIProvider>,
+				);
+				assert.equal(byTest("antigravity-connect-action").textContent, "Manage…");
+				const enableBtn = button("Enable background use");
+				await click(enableBtn);
+				assert.equal(byTest("antigravity-connected-status").textContent, "Connected · Signed in ✓");
+
+				const footer = byTest("antigravity-connection-footer");
+				assert.equal(footer.firstElementChild, byTest("antigravity-disconnect"));
+				assert.match(byTest("antigravity-disconnect").className, /text-error/);
+
+				const toggle = byTest("antigravity-background-toggle").querySelector<HTMLElement>('[role="switch"]')!;
+				assert.equal(toggle.getAttribute("aria-checked"), "false");
+				await click(toggle);
+				assert.deepEqual(posts[0], { op: "consent", allowBackgroundUse: true });
+				assert.deepEqual(saved, ["keys"]);
+				assert.equal([...document.querySelectorAll("button")].filter((b) => b.textContent === "Enable background use").length, 0);
+
+				await click(byTest("antigravity-disconnect"));
+				const confirmBox = byTest("antigravity-disconnect-confirm");
+				assert.ok(confirmBox.textContent?.includes(isServer ? ANTIGRAVITY_DISCONNECT_SERVER_COPY : ANTIGRAVITY_DISCONNECT_DESKTOP_COPY));
+
+				await escape();
+				assert.equal(maybeTest("antigravity-disconnect-confirm"), null);
+				assert.ok(byTest("antigravity-connection-dialog"));
+
+				await click(byTest("antigravity-disconnect"));
+				await click(byTest("antigravity-confirm-disconnect"));
+				assert.deepEqual(posts[1], { op: "disconnect" });
+				assert.deepEqual(saved, ["keys", "keys"]);
+				assert.equal(maybeTest("antigravity-connection-dialog"), null);
+				assert.equal(byTest("antigravity-connect-action").textContent, "Connect");
+			} finally {
+				off();
+			}
+		});
+	}
+
+	it("shows Sign in again warning when enabled and signedIn === false", async () => {
+		const current = baseStatus({
+			enabled: true,
+			installation: { state: "meets-minimum", version: "1.5.29", minimumVersion: "1.5.17" },
+			signedIn: false,
+		});
+		const posts: unknown[] = [];
+		globalThis.fetch = (async (_input, init) => {
+			if ((init?.method ?? "GET") === "GET") return Response.json(current);
+			const body = JSON.parse(String(init?.body));
+			posts.push(body);
+			return Response.json({
+				...current,
+				login: { phase: "waiting", attemptId: "att_reauth", expiresAt: Date.now() + 60_000, openPath: "/api/antigravity/open?id=re", error: null },
+			});
+		}) as typeof fetch;
+
+		await mount(<AntigravityUIProvider><AntigravityConnection /></AntigravityUIProvider>);
+		await click(byTest("antigravity-connect-action"));
+		assert.ok(byTest("antigravity-signed-out-warning"));
+		await click(byTest("antigravity-sign-in-again"));
+		assert.deepEqual(posts, [{ op: "connect", allowBackgroundUse: true }]);
+		assert.ok(byTest("antigravity-code-step"));
+	});
+
+	it("keeps dialog open and shows error if Server agy logout fails during disconnect", async () => {
+		let current = baseStatus({
+			isServer: true,
+			enabled: true,
+			installation: { state: "meets-minimum", version: "1.5.29", minimumVersion: "1.5.17" },
+			signedIn: true,
+		});
+		globalThis.fetch = (async (_input, init) => {
+			if ((init?.method ?? "GET") === "GET") return Response.json(current);
+			current = {
+				...current,
+				enabled: false,
+				login: {
+					phase: "failed",
+					attemptId: null,
+					expiresAt: null,
+					openPath: null,
+					error: "Google Antigravity was turned off in LearnHarness, but signing out Antigravity CLI on this server failed. Try again or run agy logout in the container.",
+				},
+			};
+			return Response.json(current);
+		}) as typeof fetch;
+
+		await mount(<AntigravityUIProvider><AntigravityConnection /></AntigravityUIProvider>);
+		await click(byTest("antigravity-connect-action"));
+		await click(byTest("antigravity-disconnect"));
+		await click(byTest("antigravity-confirm-disconnect"));
+		assert.equal(maybeTest("antigravity-disconnect-confirm"), null);
+		assert.ok(byTest("antigravity-connection-dialog"), "dialog remains open to show logout failure");
+		assert.match(byTest("antigravity-error").textContent ?? "", /signing out Antigravity CLI on this server failed/);
+	});
+});
+
+describe("SetupDialog and ModelMenuList integration", () => {
+	it("connecting Google Antigravity inside SetupDialog transitions from Stage 1 to Stage 2 pickers", async () => {
+		let antigravityConnected = false;
+		const agyModel: ModelCatalogEntry = {
+			id: "gemini-3.1-pro-high",
+			name: "Gemini 3.1 Pro (High)",
+			provider: "antigravity",
+			reasoning: true,
+			input: ["text", "image"],
+			supportedLevels: ["low", "high"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 1_000_000,
+			maxTokens: 65_536,
+		};
+
+		globalThis.fetch = (async (input, init) => {
+			const url = String(input);
+			if (url === "/api/keys") return Response.json({ providers: [], keys: [] });
+			if (url === "/api/models") {
+				return Response.json({
+					providers: antigravityConnected ? [{ id: "antigravity", keyPresent: true }] : [],
+					models: antigravityConnected ? [agyModel] : [],
+					slots: { strong: null, cheap: null, vision: null },
+				});
+			}
+			if (url === "/api/antigravity") {
+				if (init?.method === "POST") {
+					antigravityConnected = true;
+				}
+				return Response.json(baseStatus({
+					enabled: antigravityConnected,
+					allowBackgroundUse: false,
+					installation: { state: "meets-minimum", version: "1.5.29", minimumVersion: "1.5.17" },
+					signedIn: true,
+				}));
+			}
+			throw new Error(`Unexpected request: ${url}`);
+		}) as typeof fetch;
+
+		await mount(
+			<ChatGPTUIProvider>
+				<AntigravityUIProvider>
+					<NativeSubscriptionUIProvider>
+						<SetupDialog open onClose={() => {}} onDone={() => {}} />
+					</NativeSubscriptionUIProvider>
+				</AntigravityUIProvider>
+			</ChatGPTUIProvider>,
+		);
+
+		assert.ok(byTest("setup-stage-keys"));
+		assert.ok(byTest("antigravity-connection"));
+		await click(byTest("antigravity-connect-action"));
+		await click(byTest("antigravity-connect-submit"));
+		assert.ok(byTest("setup-stage-pickers"));
+		assert.equal(maybeTest("setup-stage-keys"), null);
+	});
+
+	it("keeps Antigravity models sorted alphabetically in the main list and renders CLI billing + tooltip", () => {
+		const models: ModelCatalogEntry[] = [
+			{ id: "sonnet", name: "Claude Sonnet", provider: "claude-code", reasoning: true, input: ["text"], supportedLevels: ["low", "high"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 200_000, maxTokens: 16_000 },
+			{ id: "zeta-model", name: "Zeta", provider: "openai", reasoning: false, input: ["text"], supportedLevels: ["off"], cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128_000, maxTokens: 4096 },
+			{ id: "gemini-3.1-pro-high", name: "Gemini 3.1 Pro (High)", provider: "antigravity", reasoning: true, input: ["text", "image"], supportedLevels: ["low", "high"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 1_000_000, maxTokens: 65_536 },
+			{ id: "alpha-model", name: "Alpha", provider: "openai", reasoning: false, input: ["text"], supportedLevels: ["off"], cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128_000, maxTokens: 4096 },
+		];
+		assert.deepEqual(
+			[...models].sort(compareModels).map((m) => `${m.provider}:${m.id}`),
+			["openai:alpha-model", "antigravity:gemini-3.1-pro-high", "openai:zeta-model", "claude-code:sonnet"],
+		);
+
+		const html = renderToStaticMarkup(
+			<ModelMenuList models={models} effectiveId={undefined} effectiveProvider={undefined} onPick={() => {}} />,
+		);
+		const doc = parseHTML(html).document;
+		const agyOption = doc.querySelector('[data-testid="model-option-gemini-3_1-pro-high"]') ?? doc.querySelector('[data-testid="model-option-gemini-3-1-pro-high"]') ?? [...doc.querySelectorAll("button")].find((b) => b.textContent?.includes("Gemini 3.1 Pro (High)"));
+		assert.ok(agyOption, "Antigravity option should render");
+		const badge = [...agyOption!.querySelectorAll("span")].find((s) => s.textContent === "CLI billing");
+		assert.ok(badge, "Antigravity option should display CLI billing badge");
+		assert.equal(badge!.getAttribute("title"), "Billing and quota are determined by your Google Antigravity plan; LearnHarness does not estimate dollar cost.");
+	});
+});

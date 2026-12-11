@@ -14,6 +14,45 @@
 
 - **Upstream's short name `fable`, and the fork's mapping removed** (the owner's choice at the 0.7.0 merge, "The owner's decisions at the 0.7.0 merge" in `docs/fork/upstream.md`). It replaces the owner's earlier ask for a fork entry listed as `fable` with the full id behind it (`docs/fork/history/models-and-agents.md`, "Claude Code: the fork's Fable entry").
 
+## Google Antigravity (`agy` CLI): Gemini models
+
+- **What it is:** LearnHarness invokes the unmodified Google Antigravity CLI (`agy acp`, minimum version `1.5.17`, `ANTIGRAVITY_MINIMUM_VERSION`) using the learner's Google account's Gemini plan (Free, Google AI Pro, or Google AI Ultra). Credentials remain inside `agy` and never fall back to an API key (`src/agent/antigravity/`).
+- **UI and connection (`components/settings/antigravity-connection.tsx`):**
+  - Shown under **Settings → Providers → Subscriptions** (`Google Antigravity`, `Connect` / `Manage…` modal dialog) and `SetupDialog`, with an `Allow background use` toggle (default On) and `Enable background use` slot helpers on `cheap` and `vision` slots (`components/settings/agent-section.tsx`, `components/setup-dialog.tsx`).
+  - **Desktop Zero-Overhead Law:** `AntigravityUIProvider` wraps `SettingsDialogProvider` (`components/settings/settings-dialog.tsx`) and never fetches `/api/antigravity` on initial app mount; it fetches lazily only when `AntigravityConnection` mounts, `openDialog()` is called, or `AntigravityBackgroundAccess` mounts with `provider === "antigravity"`. No browser storage (`localStorage`, `sessionStorage`, `indexedDB`) is used.
+- **Active Gemini model catalog (`src/agent/antigravity/provider.ts`):**
+  - Curated models (`ANTIGRAVITY_MODELS`): `gemini-4-neon` (Gemini 4 Neon), `gemini-4-carbon` (Gemini 4 Carbon), `gemini-4-hydrogen` (Gemini 4 Hydrogen), `gemini-3.1-pro` (Gemini 3.1 Pro), `gemini-3.7-flash` (Gemini 3.7 Flash), and `gemini-3.6-flash` (Gemini 3.6 Flash), each supporting `["text", "image"]` input, a `1,048,576`-token context window, `65,536` max output tokens, and `thinkingLevelMap` clamping (`off`/`minimal` -> `null`, `xhigh`/`max` clamped per model).
+  - Retired models excluded from dynamic discovery (`RETIRED_ANTIGRAVITY_MODELS`): `gemini-4-argon` and `gemini-3.8-flash`.
+  - Newly advertised `gemini-*` entries returned by `agy` `session/new` `configOptions` are registered at runtime (`recordDiscoveredAntigravityModels`).
+  - `src/server/model-catalog.ts` exposes `antigravity` when opted-in (`antigravity.enabled`) and `agy` is installed (`antigravityAvailable()`), omitting placeholder zero-cost pricing; `src/server/pricing.ts` leaves `antigravity` unpriced alongside `claude-code`.
+- **Model menu sorting and billing badge (`components/settings/model-menu.tsx`):**
+  - `compareModels` pins **only** `claude-code` at the bottom; `antigravity` models sort **alphabetically in the main model list**.
+  - Price badge renders `"CLI billing"` for both `claude-code` and `antigravity`, with tooltip `"Billing and quota are determined by your Google Antigravity plan; LearnHarness does not estimate dollar cost."` for `antigravity`.
+- **Runtime, context budget, and isolation:**
+  - Each ACP turn builds an ephemeral private workspace (`src/agent/antigravity/agent-files.ts`, `.agents/agents/learnharness.md` with `commandExecutionPolicy: off` and `tools: []`), strips both LearnHarness `fillGap` keys and ambient OS `GEMINI_API_KEY` / `GOOGLE_API_KEY` / `GOOGLE_GEMINI_API_KEY` / `GOOGLE_GEMINI_BASE_URL` (`toAntigravityEnv` in `src/agent/antigravity/stream.ts`) with zero API-key fallback on `-32000`, and exposes LearnHarness tools over a loopback-only (`127.0.0.1`) Bearer-authenticated MCP HTTP bridge (`src/agent/antigravity/tool-bridge.ts`).
+  - Side Tutor (`src/agent/side-chat.ts`), Voice View utterance interpretation (`src/server/voice-interpret.ts`), and one-shot plugin inference (`src/server/plugin-inference.ts`) omit `sessionId` for `antigravity` so auxiliary calls never touch a parked main ACP process.
+  - `cliContextWindowOf` (`src/core/native-messages.ts`), `sideContextWindow` (`src/server/side-context-budget.ts`), and `StatsBar` (`components/stats-bar.tsx`) track session-reported `cliContextWindow` and `"CLI"` turn billing for `antigravity` alongside `claude-code`.
+  - Background consent (`allowBackgroundUse`, `src/agent/antigravity/bridge.ts` + `src/agent/subscription-connections.ts` + `antigravityStream` in `src/agent/models.ts`) gates background helper jobs (`researcher`, `demoBuilder`, `visualMaker`, `pdfReader`), knowledge-graph extraction, compaction, background `continue`, background plugin inference, and automatic follow-up steer delivery (`src/server/jobs.ts` + `src/server/chat-handler.ts`), while keeping foreground lessons, Side Tutor, and Voice View active and immediately waking parked steers when re-enabled.
+  - Credential paths `.config/antigravity` (`~/.config/antigravity/plugin-secrets.json`) and `.gemini` are hard-blocked from all agent filesystem tools (`SENSITIVE_HOME_PATHS` in `src/agent/tools/fs-shared.ts`).
+
+### The owner's decisions and approved words
+
+1. **Unmodified `agy` CLI under Subscriptions:** Run `agy acp` using the Google account's Gemini plan (Free, Google AI Pro, or Google AI Ultra) with credentials kept inside `agy` and no API-key fallback; expose it under **Settings → Providers → Subscriptions** (`Connect` / `Manage…` modal dialog, `Allow background use` default On).
+2. **Main-list alphabetical sorting & CLI billing badge:** Keep `compareModels` pinning only `claude-code` at the bottom so `antigravity` models sort alphabetically in the main model list, displaying `"CLI billing"` and the Google Antigravity plan/quota tooltip.
+3. **Active Gemini model catalog + dynamic discovery:** Ship the active Gemini 4 / Gemini 3.x lineup (`gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen`, `gemini-3.1-pro`, `gemini-3.7-flash`, `gemini-3.6-flash`, retiring `gemini-4-argon` and `gemini-3.8-flash`) with 1M context window, image input, thinking-level clamping, runtime `session/new` `gemini-*` discovery, and unpriced reporting.
+4. **Per-container server install strategy:** Pre-install `agy` on container start only when `LH_ACCOUNT_TAG` is unset (owner/single-copy container); invited member containers skip the ~338 MB boot download and install `agy` **on demand** when **Install & sign in** is clicked (`$HOME/.local/bin`), while Desktop prompts users to install locally (`irm https://antigravity.google/cli/install.ps1 | iex` / `install.sh`) and click **Check again**.
+5. **Asymmetric disconnect semantics & credential isolation:** Desktop Disconnect disables Antigravity in LearnHarness settings only without signing out the user's shared OS keyring session for local Antigravity IDE/CLI; Server Disconnect disables it in settings and runs `agy logout` in the container (surfacing an explicit error if CLI sign-out fails); `.config/antigravity` and `.gemini` remain blocked in `fs-shared.ts`.
+
+### Rulings, limits and open items
+
+- **Not checked against a live Google account:** Offline ACP/MCP round-trips were smoke-tested against `agy` v1.5.29 over `127.0.0.1` loopback, while OAuth login/installer and UI flows drive scripted CLI doubles and mocked `/api/antigravity` responses. Live Google account `agy login --no-browser`, real Gemini quota/billing behavior, and per-container VPS install require live Desktop and VPS verification.
+
+### Code and tests
+
+- **Code:** `src/core/contracts/antigravity.ts`, `src/core/{index,settings,native-messages}.ts`, `src/agent/antigravity/{binary,bridge,constants,installation,agent-files,acp-client,tool-bridge,transcript,launch,provider,stream}.ts`, `src/agent/{models,side-chat,subscription-connections}.ts`, `src/agent/tools/fs-shared.ts`, `src/server/{antigravity-config,antigravity-login,antigravity-http,model-catalog,keys,pricing,chat-handler,jobs,plugin-inference,voice-interpret,side-context-budget,settings-body,index}.ts`, `app/api/antigravity/{route,open/route}.ts`, `app/api/settings/[section]/route.ts`, `components/settings/{antigravity-connection,subscription-connections,settings-dialog,agent-section,model-menu}.tsx`, `components/{setup-dialog,stats-bar}.tsx`, `deploy/{docker-entrypoint.sh,update.sh}`.
+- **Tests:** `tests/antigravity-binary-and-install.test.ts`, `tests/antigravity-acp-stream.test.ts`, `tests/antigravity-login-http.test.ts`, `tests/antigravity-connection-ui.test.tsx`, `tests/antigravity-background.test.ts`.
+
+
 ## OpenAI and ChatGPT: GPT-6.2 in the model list
 
 - **Why:** the owner asked for the ChatGPT models released on 17 November 2026, **GPT-6.2 Astra** and **GPT-6.2 Sol** (API ids `gpt-6.2-astra` and `gpt-6.2-sol`). The model library had no entry for them, so the fork added its own until the library caught up.

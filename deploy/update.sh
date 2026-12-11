@@ -27,3 +27,4 @@ fi
 docker image prune -f >/dev/null
 # Claude Code (on the data volume) updates itself too. Never fail the update over it.
 docker compose exec -T lh claude update >/dev/null 2>&1 || true
+docker compose exec -T lh agy update >/dev/null 2>&1 || true

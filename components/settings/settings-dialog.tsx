@@ -62,6 +62,8 @@ import { PluginsSection } from "./plugins-section.tsx";
 import { PluginSettingsPage } from "./plugin-settings-page.tsx";
 import { usePlugins } from "@/components/plugins";
 import { ChatGPTUIProvider } from "./chatgpt-connection.tsx";
+// FORK (antigravity): Google Antigravity CLI subscription provider.
+import { AntigravityUIProvider } from "./antigravity-connection.tsx";
 import { NativeSubscriptionUIProvider } from "./subscription-connections.tsx";
 import { AccountSection, useServerAccount } from "./account-section.tsx";
 import { ObsidianSection } from "./obsidian-section.tsx";
@@ -218,13 +220,14 @@ export function SettingsDialogProvider({
 		return () => window.removeEventListener("lh:open-plugin-settings", onPluginSettings);
 	}, [open]);
 	return (
-		<ChatGPTUIProvider><NativeSubscriptionUIProvider><WriteOrderContext.Provider value={writeOrder}><DialogContext.Provider value={{ open }}>
+		// FORK (antigravity): mount Google Antigravity UI provider lazily at SettingsDialogProvider boundary.
+		<ChatGPTUIProvider><AntigravityUIProvider><NativeSubscriptionUIProvider><WriteOrderContext.Provider value={writeOrder}><DialogContext.Provider value={{ open }}>
 			{children}
 			{show && (
 				<SettingsDialog onClose={close} initialSection={landOn} initialRow={landOnRow} navigationRequest={navigationRequest} layerId={layerId}
 					phoneOpensSection={landOnExplicit} frameRef={frameRef} />
 			)}
-		</DialogContext.Provider></WriteOrderContext.Provider></NativeSubscriptionUIProvider></ChatGPTUIProvider>
+		</DialogContext.Provider></WriteOrderContext.Provider></NativeSubscriptionUIProvider></AntigravityUIProvider></ChatGPTUIProvider>
 	);
 }
 

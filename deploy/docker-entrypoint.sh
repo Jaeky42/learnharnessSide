@@ -41,6 +41,24 @@ else
 	("$HOME/.local/bin/claude" update >/dev/null 2>&1 &)
 fi
 
+# Antigravity CLI (`agy`): update whenever installed (Owner or invited member that
+# installed it on demand); only install at boot on Owner/single-copy containers
+# (no LH_ACCOUNT_TAG) so invited containers save ~338 MB until clicked in Settings.
+if [ -x "$HOME/.local/bin/agy" ]; then
+	("$HOME/.local/bin/agy" update >/dev/null 2>&1 &)
+elif [ -z "${LH_ACCOUNT_TAG:-}" ]; then
+	(
+		if curl -fsSL https://antigravity.google/cli/install.sh -o "$HOME/agy-install.sh" >"$HOME/agy-install.log" 2>&1 \
+			&& bash "$HOME/agy-install.sh" --dir "$HOME/.local/bin" >>"$HOME/agy-install.log" 2>&1 \
+			&& [ -x "$HOME/.local/bin/agy" ]; then
+			echo "[LearnHarness] Antigravity CLI installed."
+		else
+			echo "[LearnHarness] Antigravity CLI could not be installed; see $HOME/agy-install.log on the data volume. It will try again on the next start."
+		fi
+		rm -f "$HOME/agy-install.sh"
+	) &
+fi
+
 # Obsidian's sync program (obsidian-headless, `ob`; cloud sync Phase 4). Its
 # licence doesn't allow shipping it inside this public image, so it is
 # installed onto the volume here, at the one version LearnHarness was tested

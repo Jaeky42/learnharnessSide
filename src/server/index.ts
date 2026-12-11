@@ -95,6 +95,9 @@ export {
 export { accountExportResponse } from "./account-export.ts";
 // FORK (server mode): Claude sign-in on the cloud server (cloud sync Phase 2).
 export { claudeLoginStatusResponse, claudeLoginControlResponse, claudeLoginOpenResponse } from "./claude-login-http.ts";
+// FORK (antigravity): Google Antigravity CLI connection, login & on-demand server install routes.
+export { notifyAntigravityChange } from "./antigravity-config.ts";
+export { antigravityStatusResponse, antigravityControlResponse, antigravityOpenResponse } from "./antigravity-http.ts";
 export { obsidianStatusResponse, obsidianControlResponse } from "./obsidian-sync-http.ts";
 // FORK (voice): the GPT-Live trial page's two routes, server mode only (Phase 0 of the voice plan).
 export { voiceTrialAvailable, voiceTrialSessionResponse, voiceTrialHangupResponse, voiceTrialChatGPTModelsResponse } from "./voice-trial.ts";

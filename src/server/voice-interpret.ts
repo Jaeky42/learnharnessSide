@@ -48,6 +48,7 @@ import { usageWasAdmitted } from "../agent/subscription-request-cycle.ts";
 import { emit } from "../core/events.ts";
 import type { ChatStore } from "../core/ports.ts";
 import { CLAUDE_CODE_PROVIDER } from "../agent/claude-code/constants.ts";
+import { ANTIGRAVITY_PROVIDER } from "../agent/antigravity/constants.ts"; // FORK (antigravity)
 import { piEngineForSpec, piModels, type PiEngine } from "../agent/models.ts";
 import { isSubscriptionProvider } from "../agent/subscription-connections.ts";
 import { chatGPTModel } from "../agent/chatgpt-bridge.ts";
@@ -169,7 +170,8 @@ export function failureClass(source: unknown): string {
 export async function interpretOnEngine(engine: PiEngine, call: InterpretCall, onUsage?: (usage: Usage) => void, apiKey?: string): Promise<string> {
 	const messages: Message[] = [{ role: "user", content: call.user, timestamp: Date.now() }];
 	if (call.retryNote) messages.push({ role: "user", content: call.retryNote, timestamp: Date.now() });
-	const sessionId = !apiKey && engine.model.provider !== CLAUDE_CODE_PROVIDER ? call.chatId : undefined;
+	// FORK (antigravity): omit sessionId for both CLI providers so utterance interpretation never resumes a parked turn process.
+	const sessionId = !apiKey && engine.model.provider !== CLAUDE_CODE_PROVIDER && engine.model.provider !== ANTIGRAVITY_PROVIDER ? call.chatId : undefined;
 	let text = "";
 	try {
 		const stream = engine.streamFn(engine.model, normalizeContext({ systemPrompt: call.system, messages, tools: [] }), {

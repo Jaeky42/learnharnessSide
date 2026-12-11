@@ -38,6 +38,7 @@ import {
 	clampModelsLevels,
 	effectiveSettings,
 	fileAccessConfigurationError,
+	notifyAntigravityChange, // FORK (antigravity)
 	promptOverrides,
 	readSettingsRecord,
 	refreshWorkerRequestAdmission,
@@ -145,6 +146,8 @@ export async function PUT(request: Request, ctx: { params: Promise<{ section: st
 	// along untouched (other sections, unknown keys — sanitize preserves).
 	const next = { ...record, [section]: sectionOut };
 	const stored = writeSettingsRecord(next);
+	// FORK (antigravity): wake consent-deferred work or pull queued automatic steers immediately.
+	if (section === "antigravity") notifyAntigravityChange();
 	// Only a successful durable write changes admission. Increasing the
 	// limit immediately drains queued requests; decreasing never cancels active work.
 	refreshWorkerRequestAdmission();

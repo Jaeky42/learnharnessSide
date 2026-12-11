@@ -1,8 +1,10 @@
 import {
 	clampThinkingLevel,
+	createAssistantMessageEventStream,
 	createModels,
 	getSupportedThinkingLevels,
 	type Api,
+	type AssistantMessage,
 	type CacheRetention,
 	type Model,
 	type Models,
@@ -23,7 +25,13 @@ import { chatGPTStream } from "./chatgpt-stream.ts";
 import type { ChatGPTDispatchLifecycle } from "./chatgpt-request-cycle.ts";
 import { createClaudeCodeProvider } from "./claude-code/provider.ts";
 import { streamClaudeCode } from "./claude-code/stream.ts";
+// FORK (antigravity): Google Antigravity CLI ACP provider registration & background consent gate.
+import { ANTIGRAVITY_BACKGROUND_OFF_ERROR, antigravityBackgroundAllowed } from "./antigravity/bridge.ts";
+import { ANTIGRAVITY_PROVIDER } from "./antigravity/constants.ts";
+import { createAntigravityProvider } from "./antigravity/provider.ts";
+import { streamAntigravity } from "./antigravity/stream.ts";
 import { nativeSubscriptionId, nativeSubscriptionModel } from "./subscription-bridge.ts";
+import { markUnadmittedUsage } from "./subscription-request-cycle.ts";
 import { nativeSubscriptionStream } from "./subscription-stream.ts";
 
 /** App identity is immutable and shared by Models and every native Agent.
@@ -119,6 +127,8 @@ export function piModels() {
 				: provider));
 		}
 		collection.setProvider(createClaudeCodeProvider(streamClaudeCode));
+		// FORK (antigravity): register Google Antigravity CLI provider.
+		collection.setProvider(withCatalogOverlay(createAntigravityProvider(streamAntigravity)));
 	}
 	providerSource?.sync(collection);
 	return collection;
@@ -210,6 +220,36 @@ function withGoogleSignatureGuard(
 	};
 }
 
+// FORK (antigravity): refuse background dispatches immediately when Allow background use is disabled.
+function antigravityStream(
+	base: StreamFunction<Api, SimpleStreamOptions>,
+	background: () => boolean,
+	lifecycle?: ChatGPTDispatchLifecycle,
+): StreamFunction<Api, SimpleStreamOptions> {
+	return (requestModel, context, options) => {
+		if (background() && !antigravityBackgroundAllowed()) {
+			const out = createAssistantMessageEventStream();
+			const error: AssistantMessage = {
+				role: "assistant",
+				api: requestModel.api,
+				provider: requestModel.provider,
+				model: requestModel.id,
+				content: [],
+				stopReason: "error",
+				errorMessage: ANTIGRAVITY_BACKGROUND_OFF_ERROR,
+				timestamp: Date.now(),
+				usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+			};
+			markUnadmittedUsage(error.usage);
+			lifecycle?.noDispatch("background");
+			out.push({ type: "error", reason: "error", error });
+			out.end();
+			return out;
+		}
+		return base(requestModel, context, options);
+	};
+}
+
 /** The production engine for a RESOLVED spec (model slots wave,
  *  2026-09-20): provider-aware catalog lookup + thinking clamp. The API
  *  key is resolved by pi-ai itself from the environment per request (the
@@ -270,7 +310,13 @@ export function piEngineForSpec(spec: ResolvedModelSpec, background: boolean | (
 				);
 			}
 			const purpose = typeof background === "function" ? background : () => background;
-			const stream = spec.provider === "chatgpt" ? chatGPTStream(purpose, lifecycle) : nativeId ? nativeSubscriptionStream(models.getProvider(nativeId)!, purpose, lifecycle) : models.streamSimple.bind(models);
+			const stream = spec.provider === "chatgpt"
+				? chatGPTStream(purpose, lifecycle)
+				: nativeId
+					? nativeSubscriptionStream(models.getProvider(nativeId)!, purpose, lifecycle)
+					: spec.provider === ANTIGRAVITY_PROVIDER
+						? antigravityStream(models.streamSimple.bind(models), purpose, lifecycle)
+						: models.streamSimple.bind(models);
 			// Direct Anthropic auth is resolved per request. Keep full replay: Pi's
 			// message-thread fingerprint does not include that rotating credential.
 			const wireModel = requestModel.provider === "anthropic" && requestModel.api === "anthropic-messages"

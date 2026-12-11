@@ -68,6 +68,18 @@ export { NATIVE_SUBSCRIPTIONS } from "./contracts/subscriptions.ts";
 export type { NativeSubscriptionProviderId, NativeSubscriptionLogicalId, NativeSubscriptionStatus, NativeSubscriptionSnapshot, NativeSubscriptionScope, NativeSubscriptionControlBridge, SubscriptionInteraction, SubscriptionPrompt } from "./contracts/subscriptions.ts";
 export * from "./cost-summary.ts";
 export { CLAUDE_CODE_PROVIDER, CLAUDE_CODE_MINIMUM_VERSION, type ClaudeCodeStatus } from "./contracts/claude-code.ts";
+// FORK (antigravity): Google Antigravity CLI ACP contract constants & types.
+export {
+	ANTIGRAVITY_PROVIDER,
+	ANTIGRAVITY_LABEL,
+	ANTIGRAVITY_MINIMUM_VERSION,
+	type AntigravityInstallationState,
+	type AntigravityInstallationStatus,
+	type AntigravityLoginPhase,
+	type AntigravityLoginView,
+	type AntigravitySettings,
+	type AntigravityStatus,
+} from "./contracts/antigravity.ts";
 export * from "./fuzzy.ts";
 // settings.ts + settings-resolution.ts (settings-storage wave, 2026-09-19):
 // the user-settings record's shape/sanitizer (pure) and its fully-resolved

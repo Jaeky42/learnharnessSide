@@ -74,7 +74,8 @@ import { fireJobAbort, isJobLive } from "../agent/subagents/aborts.ts";
 import { stores, effectiveSettings } from "./stores.ts";
 import { holdsSession, releasingSession } from "./sync/engine.ts";
 import { resolveConversationSpec } from "../core/settings-resolution.ts";
-import { connectionBackgroundAllowed, isSubscriptionProvider, onSubscriptionChange } from "../agent/subscription-connections.ts";
+import { connectionBackgroundAllowed, hasBackgroundConsentGate, onSubscriptionChange } from "../agent/subscription-connections.ts";
+import "./antigravity-config.ts"; // FORK (antigravity): install Antigravity background policy bridge
 import { isTurnRunning } from "./turn-liveness.ts";
 import type { Agent } from "@earendil-works/pi-agent-core";
 
@@ -693,7 +694,7 @@ state().stopConnectionWatch?.();
 state().stopConnectionWatch = onSubscriptionChange(() => {
 	const s = state();
 	for (const [chatId, agent] of s.liveAgents) {
-		if (!isSubscriptionProvider(agent.state?.model?.provider) || automaticFollowUpAllowed(chatId, agent)) continue;
+		if (!hasBackgroundConsentGate(agent.state?.model?.provider) || automaticFollowUpAllowed(chatId, agent)) continue; // FORK (antigravity)
 		const consumed = new Set(agent.state.messages.map((m) => (m as { id?: string }).id));
 		const pending = (s.queues.get(chatId) ?? []).filter((entry) => entry.handedTo === agent && !consumed.has(entry.steer.id));
 		if (pending.length === 0) continue;
