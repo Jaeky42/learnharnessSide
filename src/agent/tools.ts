@@ -25,10 +25,12 @@ import { findTool } from "./tools/find.ts";
 import { grepTool } from "./tools/grep.ts";
 import { createShowImageTool } from "./tools/show-image.ts";
 import { healToolRecord } from "./tools/heal.ts";
+import { topicTools, type TopicToolCoordinator } from "./tools/topic.ts"; // FORK (multi-session topics)
 import type { GraphStore } from "../core/ports.ts";
 
 export { jobTools };
 export type { ProbeDoneContext } from "./tools/probe.ts";
+export type { TopicToolCoordinator } from "./tools/topic.ts"; // FORK (multi-session topics)
 
 /**
  * The agent-split tool composition (docs/archive/probe-teach-split.md §1): the
@@ -399,6 +401,8 @@ export interface TeacherToolContext extends PlanToolContext {
 	spawn: (job: JobRecord, input: ResearchInput | DemoInput | VisualInput | PdfInput) => void;
 	/** Retained search-status seam; research dispatch is available keylessly. */
 	searchAvailable?: () => boolean;
+	// FORK (multi-session topics): optional topic coordinator; absent keeps existing tool keys unchanged.
+	topic?: TopicToolCoordinator;
 }
 
 /**
@@ -460,6 +464,7 @@ export function createTeacherTools(
 			// only, always on — it shows the learner their own file.
 			show_image: createShowImageTool(ctx),
 			...planTools(ctx),
+			...(ctx.topic ? topicTools({ chatId: ctx.chatId, coordinator: ctx.topic }) : {}), // FORK (multi-session topics)
 			...jobTools({ chatId: ctx.chatId, jobStore: ctx.jobStore, spawn: ctx.spawn, searchAvailable: ctx.searchAvailable }),
 		},
 		withoutMechanics(enabled),

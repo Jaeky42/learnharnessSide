@@ -57,10 +57,10 @@ export function topBarEnd(phone: boolean, measuredBottom: number | null): number
 /** The bubble's place, plus the dock itself and the lesson's right edge
  *  measured from the window's right edge (0 while the lesson reaches it,
  *  or isn't known). */
-export type PlacedAnchor = DockAnchor & { right: number; dock: HTMLElement | null };
+export type PlacedAnchor = DockAnchor & { right: number; dock: HTMLElement | null; topClearance?: number };
 
 function same(a: PlacedAnchor, b: PlacedAnchor): boolean {
-	return a.dock === b.dock && a.right === b.right && a.place === b.place && (a.place === "top" || (b.place === "above-dock" && a.top === b.top));
+	return a.dock === b.dock && a.right === b.right && a.topClearance === b.topClearance && a.place === b.place && (a.place === "top" || (a.place === "above-dock" && b.place === "above-dock" && a.top === b.top));
 }
 
 export function useDockAnchor(active: boolean): PlacedAnchor {
@@ -82,9 +82,21 @@ export function useDockAnchor(active: boolean): PlacedAnchor {
 			// becomes the frame.
 			const bodyTop = document.body.dataset.lhKeyboard !== undefined ? document.body.getBoundingClientRect().top : 0;
 			const box = dock?.getBoundingClientRect() ?? null;
-			const bar = isPhoneNow() ? (document.querySelector<HTMLElement>('[data-phone="topbar"]')?.getBoundingClientRect() ?? null) : null;
-			const topBar = topBarEnd(bar !== null, bar ? bar.bottom - bodyTop : null);
-			const next: PlacedAnchor = { ...dockAnchor(box ? box.top - bodyTop : null, topBar), right: box ? Math.max(0, Math.round(window.innerWidth - box.right)) : 0, dock };
+			const phone = isPhoneNow();
+			// FORK (multi-session topics): when a Topic unit strip sits beneath TopBar,
+			// clear its Prev/Next buttons when placing the bubble at the top.
+			const stripRect = document.querySelector<HTMLElement>('[data-phone="topic-strip"]')?.getBoundingClientRect() ?? null;
+			const bar = phone ? (stripRect ?? document.querySelector<HTMLElement>('[data-phone="topbar"]')?.getBoundingClientRect() ?? null) : null;
+			const topBar = phone ? topBarEnd(bar !== null, bar ? bar.bottom - bodyTop : null) : TOP_BAR + (stripRect ? Math.round(stripRect.height) : 0);
+			const topClearance = stripRect
+				? (phone ? Math.round(stripRect.bottom - bodyTop + GAP) : Math.round(stripRect.height))
+				: undefined;
+			const next: PlacedAnchor = {
+				...dockAnchor(box ? box.top - bodyTop : null, topBar),
+				right: box ? Math.max(0, Math.round(window.innerWidth - box.right)) : 0,
+				dock,
+				...(topClearance !== undefined ? { topClearance } : {}),
+			};
 			setAnchor((prev) => (same(prev, next) ? prev : next));
 		};
 		const schedule = () => {

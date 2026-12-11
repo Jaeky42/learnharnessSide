@@ -10,6 +10,8 @@ import type { LhMessage } from "../native-messages.ts";
 import type { Phase3 } from "../phases.ts";
 import type { PlanNodeStatus, PlanTree } from "./plan.ts";
 import type { EmissionStats } from "./graph.ts";
+// FORK (multi-session topics)
+import type { ChatTopicLink } from "./topic.ts";
 
 // ─── Chat records (the session store's on-disk format) ───────────────────────
 
@@ -47,6 +49,8 @@ export interface ChatRecord {
 	 * shares one thread. Every main request appends new raw exchanges across
 	 * all threads; already-recorded teacher history is never rewritten. */
 	sideChats?: SideChatThread[];
+	// FORK (multi-session topics): per-session topic folder/unit link and pedagogical handoff brief.
+	topicLink?: ChatTopicLink;
 	/** Schema version. Absence denotes version 1; writes stamp the current
 	 * supported version. Reads refuse records stamped newer than this build
 	 * so a downgraded app cannot rewrite an unsupported record. */
@@ -310,6 +314,11 @@ export interface ChatSummary {
 	pendingProblem: boolean;
 	/** Saved per-session model/thinking choices included in the list payload. */
 	settings?: ChatSettings;
+	// FORK (multi-session topics): lightweight topic projections + compaction count (omits full topicLink/handoffBrief).
+	topicFolderId?: string;
+	topicUnitId?: string;
+	topicOrder?: number;
+	compactionCount?: number;
 }
 
 /** Session-list row combining a saved summary with live server state.

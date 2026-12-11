@@ -1,20 +1,49 @@
 "use client";
 
 import type { ReactNode, Ref } from "react";
-import { DumbbellIcon } from "lucide-react";
+import { DumbbellIcon, WaypointsIcon } from "lucide-react";
 
 /** Home and the draft share one wrapping action row. Picker controls lead;
  * setup is centered only when it is the sole action. */
-export function ComposerActions({ picker, setup }: { picker?: ReactNode; setup?: ReactNode }) {
-	if (!picker && !setup) return null;
+export function ComposerActions({ picker, multiSession, setup }: { picker?: ReactNode; multiSession?: ReactNode; setup?: ReactNode }) {
+	// FORK (multi-session topics): multiSession toggle sits on the left beside picker.
+	if (!picker && !multiSession && !setup) return null;
 	return (
 		<div
 			data-testid="composer-actions"
-			className={`pointer-events-auto mb-2 flex flex-wrap items-center gap-2 ${picker ? "justify-start" : "justify-center"}`}
+			className={`pointer-events-auto mb-2 flex flex-wrap items-center gap-2 ${picker || multiSession ? "justify-start" : "justify-center"}`}
 		>
+			{multiSession}
 			{picker}
 			{setup}
 		</div>
+	);
+}
+
+// FORK (multi-session topics): composer pill opting a new teach session into a multi-session Topic.
+export function MultiSessionControl({ active, onToggle, disabled }: {
+	active: boolean;
+	onToggle: () => void;
+	disabled?: boolean;
+}) {
+	return (
+		<button
+			type="button"
+			data-testid="multi-session-pill"
+			data-phone="multi-session-pill"
+			aria-pressed={active}
+			disabled={disabled}
+			onClick={onToggle}
+			className={
+				"flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 font-ui text-xs transition-colors disabled:opacity-40 " +
+				(active
+					? "border-primary/50 bg-accent text-foreground"
+					: "border-dashed border-border/80 bg-transparent text-muted-foreground hover:bg-accent hover:text-foreground")
+			}
+		>
+			<WaypointsIcon aria-hidden="true" className={`size-3.5 ${active ? "text-primary" : "text-muted-foreground"}`} />
+			Multi-session
+		</button>
 	);
 }
 

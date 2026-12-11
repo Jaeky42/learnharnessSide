@@ -1,5 +1,8 @@
+import type { TopicMeta } from "./contracts/topic.ts";
 import { fuzzyScore } from "./fuzzy.ts";
 import { placementOf, type SourceDirectory, type SourceFolder, type SourceOrganization } from "./source-organization.ts";
+// FORK (multi-session topics)
+import { unitOrderMap } from "./topic.ts";
 
 /**
  * Session-sidebar and graph views over the ONE shared source organization
@@ -12,6 +15,8 @@ export interface SidebarSession {
 	id: string;
 	title: string;
 	updatedAt: string;
+	// FORK (multi-session topics): fallback 1..N sequence number when session carries topicLink.order.
+	topicOrder?: number;
 }
 
 export type SessionTreeNode<T extends SidebarSession> =
@@ -71,6 +76,27 @@ export function buildSessionTree<T extends SidebarSession>(
 		if (query && a.score !== b.score) return b.score - a.score;
 		return ba.localeCompare(aa) || idOf(a).localeCompare(idOf(b));
 	};
+	// FORK (multi-session topics): sort sessions inside a Topic folder in 1..N topological unit order (subfolders still lead; unlinked sessions trail by recency).
+	const compareInTopic = (topic: TopicMeta) => {
+		const orderByUnit = unitOrderMap(topic.tree);
+		const sessionUnitOrder = new Map<string, number>();
+		for (const [unitId, order] of orderByUnit) {
+			const sid = topic.unitSessions[unitId];
+			if (sid && !sessionUnitOrder.has(sid)) sessionUnitOrder.set(sid, order);
+		}
+		const orderOf = (session: T): number | null =>
+			sessionUnitOrder.get(session.id) ??
+			(typeof session.topicOrder === "number" && Number.isFinite(session.topicOrder) ? session.topicOrder : null);
+		return (a: SessionTreeNode<T>, b: SessionTreeNode<T>): number => {
+			if (a.type !== b.type) return a.type === "folder" ? -1 : 1;
+			if (a.type === "folder" || b.type === "folder") return compare(a, b);
+			const oa = orderOf(a.session);
+			const ob = orderOf(b.session);
+			if (oa !== null && ob !== null) return (oa - ob) || compare(a, b);
+			if (oa !== null || ob !== null) return oa !== null ? -1 : 1;
+			return compare(a, b);
+		};
+	};
 	const holdsSessions = (id: string, seen: Set<string>): boolean => occupied.has(id)
 		|| folders.some((f) => f.parentId === id && !seen.has(f.id) && holdsSessions(f.id, new Set([...seen, f.id])));
 	const build = (parentId: string | null, seen: Set<string>): SessionTreeNode<T>[] => {
@@ -79,6 +105,7 @@ export function buildSessionTree<T extends SidebarSession>(
 			if (folder.parentId !== parentId || seen.has(folder.id)) continue;
 			const within = new Set([...seen, folder.id]);
 			const inner = build(folder.id, within);
+			if (folder.topic !== undefined && !query) inner.sort(compareInTopic(folder.topic));
 			let activity: string | null = null;
 			let score = 0;
 			for (const child of inner) {

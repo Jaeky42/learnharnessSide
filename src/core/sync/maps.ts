@@ -37,6 +37,8 @@
 import { createHash } from "node:crypto";
 import type { SourceFolder, SourceOrganization, SourcePlacement } from "../source-organization.ts";
 import { COLOR_OVERRIDE_KEYS, isBuiltinThemeId, isThemeId, sanitizeThemeFile } from "../themes.ts";
+// FORK (multi-session topics)
+import { isTopicMeta } from "../topic.ts";
 
 /** One item as it travels: `value: null` means "not there". */
 export interface MapChange {
@@ -235,7 +237,8 @@ export function withOrganizationItems(state: SourceOrganization, changes: Readon
 // ─── What may arrive ─────────────────────────────────────────────────────────
 
 const isFolder = (v: unknown): boolean => isObject(v) && typeof v.id === "string" && !!v.id && typeof v.name === "string" && !!v.name.trim()
-	&& (v.parentId === null || typeof v.parentId === "string") && typeof v.createdAt === "string" && (v.importPath === undefined || typeof v.importPath === "string");
+	&& (v.parentId === null || typeof v.parentId === "string") && typeof v.createdAt === "string" && (v.importPath === undefined || typeof v.importPath === "string")
+	&& (v.topic === undefined || isTopicMeta(v.topic));
 const isPlacement = (v: unknown): boolean => isObject(v) && (v.folderId === null || typeof v.folderId === "string") && (v.name === undefined || (typeof v.name === "string" && !!v.name.trim()));
 const isPosition = (v: unknown): boolean => isObject(v) && typeof v.x === "number" && Number.isFinite(v.x) && typeof v.y === "number" && Number.isFinite(v.y);
 

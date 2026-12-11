@@ -67,12 +67,27 @@ import {
 	kbdEventForAction as kbdEventForChat,
 	DISCLOSURE_KINDS,
 	DISCLOSURES,
+	// FORK (multi-session topics)
+	adjacentTopicUnits,
+	compactionCountOf,
+	deriveTopicUnitStatuses,
+	isTopicSeedMessage,
+	placementOf,
+	splitRemainingPlanTree,
+	subscribe,
 	type ChatInput,
 	type ChatSettings,
+	type ChatTopicLink,
 	type LhMessage,
 	type ModelSlotName,
+	type PlanTree,
+	type SourceOrganization,
+	type TopicAdvanceRequest,
+	type TopicAdvanceResponse,
+	type TopicPlanToolDetails,
+	type TopicUnitCompleteDetails,
 } from "@/src/core";
-import { PlanBlock, PlanPopup, latestTree } from "@/components/plan-block";
+import { PlanBlock, PlanPopup, latestTree, type TopicMapPopupConfig } from "@/components/plan-block";
 import { PlanMarginalia, planExists } from "@/components/plan-window";
 import { SideTutor } from "@/components/side-tutor";
 import { SessionStrip } from "@/components/cloud/session-strip";
@@ -82,7 +97,7 @@ import { fetchHere, onSessionArrival, prewarmSessionMove, useSessionMoveTriggers
 import { NotesDrawer, useNotesDrawerOpen } from "@/components/notes/notes-drawer";
 import { MermaidOverlay, SessionMermaidContext, type SessionImage } from "@/components/session-overlay";
 import { AbortTurnDialog, type AbortMode } from "@/components/abort-turn-dialog";
-import { ArrowRightIcon, DumbbellIcon, MessageCircleQuestionIcon, NotebookPenIcon, WaypointsIcon } from "lucide-react";
+import { ArrowRightIcon, DumbbellIcon, MessageCircleQuestionIcon, NotebookPenIcon, ScissorsIcon, WaypointsIcon, XIcon } from "lucide-react";
 import type { PlanBlockData } from "@/src/core";
 import { QuestionDock } from "@/components/question-dock";
 // FORK (phone): a plugin question is parked on a phone, upstream's dock everywhere else.
@@ -297,6 +312,9 @@ export function Chat({
 	initialConfigured = false,
 	kind = "teach",
 	initialStamp,
+	// FORK (multi-session topics)
+	initialTopicLink,
+	initialTree,
 }: {
 	chatId: string;
 	title: string;
@@ -323,6 +341,9 @@ export function Chat({
 	/** FORK (performance): the stamp of the record the page was rendered from;
 	 *  the cloud catch-up skips its full read while the record still has it. */
 	initialStamp?: string | null;
+	// FORK (multi-session topics)
+	initialTopicLink?: ChatTopicLink;
+	initialTree?: PlanTree;
 }) {
 	// Reattach plumbing (background-turn runner wave): the hook holds the
 	// settled terminal's callback — a stable ref assigned below, once
@@ -904,7 +925,7 @@ export function Chat({
 				const entry = readOpeningPromptEntry(chatId);
 				const prompt = initialPrompt || entry?.text; // Legacy links still work.
 				if (!initialPromptOwed(initialMessages, prompt)) {
-					if (initialMessages.some(m => m.role === "user" || m.role === "assistant")) clearOpeningPrompt(chatId);
+					if (initialMessages.some(m => (m.role === "user" || m.role === "assistant") && !isTopicSeedMessage(m))) clearOpeningPrompt(chatId);
 					return;
 				}
 				openingDraftRef.current = prompt!;
@@ -1175,12 +1196,23 @@ export function Chat({
 		}
 	}, []);
 
+	// FORK (multi-session topics): track record-level topicLink and tree when supplied or synced.
+	const [recordTopicLink, setRecordTopicLink] = useState<ChatTopicLink | undefined>(initialTopicLink);
+	const [recordTree, setRecordTree] = useState<PlanTree | undefined>(initialTree);
+	const adoptRecordTopicFields = useCallback((snapshot: unknown) => {
+		if (!snapshot || typeof snapshot !== "object") return;
+		const extra = snapshot as { topicLink?: ChatTopicLink; tree?: PlanTree };
+		if (extra.topicLink !== undefined) setRecordTopicLink(extra.topicLink);
+		if (extra.tree !== undefined) setRecordTree(extra.tree);
+	}, []);
+
 	const syncFromServer = useCallback(async () => {
 		// FORK (performance): rememberStamp, because this read also adopts the
 		// record's usage below, so the page then shows that record whole.
 		const record = await readRecord({ rememberStamp: true }).catch(() => undefined);
 		if (!record) return;
 		adoptUsage(record.turns, record.pricing);
+		adoptRecordTopicFields(record); // FORK (multi-session topics)
 		// The continuation seam (contracts.ts protocol §4): a job result
 		// landing in the record leaves the agent owing a continuation — the
 		// record ENDS on un-consumed results, the dock owns no question, and
@@ -1189,7 +1221,7 @@ export function Chat({
 		// Current model truth also guards retained/live failures: canonical
 		// sync must never automatically replace a reply that failed to save.
 		continueIfOwed(record.messages);
-	}, [readRecord, continueIfOwed, adoptUsage]);
+	}, [readRecord, continueIfOwed, adoptUsage, adoptRecordTopicFields]);
 
 	// FORK (seamless sessions): when this session arrives from another device,
 	// the page shows it as it arrived (read as syncFromServer reads it) and
@@ -1201,11 +1233,14 @@ export function Chat({
 		const shown = canonicalNow();
 		const known = new Set(shown.map((message) => message.id));
 		const record = await readRecord({ rememberStamp: true });
-		if (record) adoptUsage(record.turns, record.pricing);
+		if (record) {
+			adoptUsage(record.turns, record.pricing);
+			adoptRecordTopicFields(record); // FORK (multi-session topics)
+		}
 		const now = canonicalNow();
 		if (!record && now === shown) return true;
 		return now.some((message) => !known.has(message.id));
-	}), [chatId, canonicalNow, readRecord, adoptUsage]);
+	}), [chatId, canonicalNow, readRecord, adoptUsage, adoptRecordTopicFields]);
 
 	// The settled terminal's other half (stream-reattach wave): the
 	// transport resolved turn-settled — no turn running, the record is
@@ -1280,6 +1315,8 @@ export function Chat({
 	// The live plan popup (wave 4): opened by any transcript plan block, the
 	// top-bar plan chip, and the dock band's marginalia.
 	const [planOpen, setPlanOpen] = useState(false);
+	// FORK (multi-session topics): which tab PlanPopup opens on ("session" | "topic").
+	const [planInitialTab, setPlanInitialTab] = useState<"session" | "topic">("session");
 	// The notes drawer (private notes in the learner's Obsidian vault — never
 	// seen by any agent): the top-bar Notes chip and Ctrl+Shift+N toggle it.
 	const [notesOpen, setNotesOpen] = useNotesDrawerOpen();
@@ -1304,7 +1341,7 @@ export function Chat({
 	// element is always truthy; gating on the node alone mounted a phantom
 	// (invisible, clickable) button in the bottom-right whenever a question
 	// was pending with no plan yet (owner report, UI round 2026-10-01).
-	const hasPlan = useMemo(() => planExists(messages), [messages]);
+	const hasPlan = useMemo(() => planExists(messages, recordTree), [messages, recordTree]);
 	// The coverage ring's refresh chain (extraction-UX redesign): bumped at
 	// turn settle — the moment this session's uncovered mass changes.
 	const [coverageTick, setCoverageTick] = useState(0);
@@ -1334,9 +1371,196 @@ export function Chat({
 	planOpenRef.current = planOpen;
 	const setupOpenRef = useRef(setupOpen);
 	setupOpenRef.current = setupOpen;
-	// The session's live plan (drives the top-bar chip; the marginalia
-	// derives its own from the same transcript).
-	const planTree = useMemo(() => latestTree(messages), [messages]);
+	// The session's live plan (drives the top-bar chip; FORK (multi-session topics):
+	// prefers recordTree when a mid-lesson split trimmed record.tree and bumped its version).
+	const planTree = useMemo(() => {
+		const latest = latestTree(messages);
+		if (recordTree && (!latest || recordTree.version > latest.version)) return recordTree;
+		return latest ?? recordTree ?? null;
+	}, [messages, recordTree]);
+
+	// ── FORK (multi-session topics): Topic organization, navigation & 2-compaction split ──
+	// Zero-extra-request invariant: regular non-topic sessions NEVER fetch /api/sources/organization.
+	const latestTopicInit = useMemo(() => {
+		for (let mi = messages.length - 1; mi >= 0; mi--) {
+			const parts = messages[mi]?.parts;
+			if (!parts) continue;
+			for (let pi = parts.length - 1; pi >= 0; pi--) {
+				const part = parts[pi]!;
+				if (part.type === "tool-topic_plan_init" && part.state === "output-available") {
+					const out = part.output as TopicPlanToolDetails | undefined;
+					if (out?.ok && out.folderId && out.tree) return out;
+				}
+			}
+		}
+		return null;
+	}, [messages]);
+	const topicCompleteCount = useMemo(() => {
+		let count = 0;
+		for (const m of messages) {
+			for (const part of m.parts) {
+				if (part.type === "tool-topic_unit_complete" && part.state === "output-available") count++;
+			}
+		}
+		return count;
+	}, [messages]);
+	const hasTopicSeed = useMemo(
+		() =>
+			nativeMessages.some(
+				(m) =>
+					m.role === "assistant" &&
+					(m as { provider?: string; model?: string }).provider === "synthetic" &&
+					(m as { model?: string }).model === "topic-handoff",
+			),
+		[nativeMessages],
+	);
+	const topicFolderHint = recordTopicLink?.folderId ?? latestTopicInit?.folderId ?? null;
+	const shouldLoadTopicOrg = Boolean(topicFolderHint || hasTopicSeed);
+	const shouldLoadTopicOrgRef = useRef(shouldLoadTopicOrg);
+	shouldLoadTopicOrgRef.current = shouldLoadTopicOrg;
+	const [topicOrganization, setTopicOrganization] = useState<SourceOrganization | null>(null);
+	const topicOrgReqRef = useRef(0);
+	const fetchTopicOrganization = useCallback(async () => {
+		const ticket = ++topicOrgReqRef.current;
+		try {
+			const res = await fetch("/api/graph/sources", { cache: "no-store" });
+			if (!res.ok) return;
+			const body = (await res.json()) as { organization?: SourceOrganization };
+			if (ticket === topicOrgReqRef.current && body.organization && Array.isArray(body.organization.folders)) {
+				setTopicOrganization((prev) => (prev && sameJsonValue(prev, body.organization) ? prev : body.organization!));
+			}
+		} catch {
+			/* transient read failure preserves last good Topic organization */
+		}
+	}, []);
+	useEffect(() => {
+		if (!shouldLoadTopicOrg) return;
+		void fetchTopicOrganization();
+	}, [shouldLoadTopicOrg, topicFolderHint, topicCompleteCount, fetchTopicOrganization]);
+	useServerEvent("sources-changed", () => {
+		if (shouldLoadTopicOrgRef.current) void fetchTopicOrganization();
+	});
+	useServerResync(() => {
+		if (shouldLoadTopicOrgRef.current) void fetchTopicOrganization();
+	});
+	useEffect(() => {
+		if (!shouldLoadTopicOrg) return;
+		return subscribe((ev) => {
+			if (ev.type === "sources-changed") void fetchTopicOrganization();
+		});
+	}, [shouldLoadTopicOrg, fetchTopicOrganization]);
+
+	const topicFolder = useMemo(() => {
+		if (!topicOrganization) return null;
+		if (topicFolderHint) {
+			const exact = topicOrganization.folders.find((f) => f.id === topicFolderHint && f.topic !== undefined);
+			if (exact) return exact;
+		}
+		const placedId = placementOf(topicOrganization, chatId)?.folderId ?? null;
+		if (placedId) {
+			const placed = topicOrganization.folders.find((f) => f.id === placedId && f.topic !== undefined);
+			if (placed) return placed;
+		}
+		return topicOrganization.folders.find((f) => f.topic !== undefined && Object.values(f.topic.unitSessions).includes(chatId)) ?? null;
+	}, [topicOrganization, topicFolderHint, chatId]);
+	const topicMeta = topicFolder?.topic ?? null;
+	const topicStatuses = useMemo(() => (topicMeta ? deriveTopicUnitStatuses(topicMeta, chatId) : null), [topicMeta, chatId]);
+	const activeUnitId = recordTopicLink?.unitId ?? topicStatuses?.currentUnitId ?? latestTopicInit?.activeUnitId ?? null;
+	const adjacentUnits = useMemo(
+		() => (topicMeta && activeUnitId ? adjacentTopicUnits(topicMeta, activeUnitId) : null),
+		[topicMeta, activeUnitId],
+	);
+	const compactionCount = useMemo(() => compactionCountOf(nativeMessages), [nativeMessages]);
+	const canSplitRemaining = useMemo(
+		() => Boolean(kind !== "practice" && splitRemainingPlanTree(planTree ?? recordTree, nativeMessages)),
+		[kind, planTree, recordTree, nativeMessages],
+	);
+	const topicChatIds = useMemo(
+		() => (topicMeta ? Array.from(new Set([chatId, ...Object.values(topicMeta.unitSessions)])) : undefined),
+		[topicMeta, chatId],
+	);
+
+	const [advancingUnitId, setAdvancingUnitId] = useState<string | null>(null);
+	const [splittingTopic, setSplittingTopic] = useState(false);
+	const [topicAdvanceError, setTopicAdvanceError] = useState<string | null>(null);
+	const advancingTopicRef = useRef(false);
+	const advancingTopic = advancingUnitId !== null || splittingTopic;
+	const handleTopicAdvance = useCallback(async (req: TopicAdvanceRequest) => {
+		if (advancingTopicRef.current) return;
+		advancingTopicRef.current = true;
+		setTopicAdvanceError(null);
+		if (req.mode === "unit") setAdvancingUnitId(req.unitId);
+		else setSplittingTopic(true);
+		try {
+			const res = await fetchHere(chatId, `/api/chats/${encodeURIComponent(chatId)}/topic-advance`, {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify(req),
+			});
+			const body = (await res.json().catch(() => ({}))) as Partial<TopicAdvanceResponse> & { error?: unknown };
+			if (!res.ok || typeof body.chatId !== "string") {
+				throw new Error(typeof body.error === "string" ? body.error : `Could not open next session (${res.status}).`);
+			}
+			if (body.openingPrompt && !body.existing) {
+				stashOpeningPrompt(body.chatId, body.openingPrompt);
+			}
+			setPlanOpen(false);
+			router.push(`/chat/${body.chatId}`);
+		} catch (err) {
+			setTopicAdvanceError(err instanceof Error ? err.message : "Could not open next session.");
+		} finally {
+			advancingTopicRef.current = false;
+			setAdvancingUnitId(null);
+			setSplittingTopic(false);
+		}
+	}, [chatId, router]);
+	const openOrAdvanceUnit = useCallback((unitId: string, existingChatId?: string) => {
+		const knownChatId = existingChatId ?? topicMeta?.unitSessions[unitId];
+		if (knownChatId) {
+			setPlanOpen(false);
+			if (knownChatId !== chatId) router.push(`/chat/${knownChatId}`);
+			return;
+		}
+		void handleTopicAdvance({ mode: "unit", unitId });
+	}, [topicMeta, chatId, router, handleTopicAdvance]);
+
+	const topicPopupConfig = useMemo<TopicMapPopupConfig | undefined>(() => {
+		if (!topicFolder || !topicMeta || !topicStatuses) return undefined;
+		return {
+			title: topicFolder.name,
+			tree: topicMeta.tree,
+			currentUnitId: activeUnitId,
+			statusOf: topicStatuses.statusOf,
+			unitSessions: topicMeta.unitSessions,
+			onSelectUnit: (unitId) => openOrAdvanceUnit(unitId),
+			advancingUnitId,
+		};
+	}, [topicFolder, topicMeta, topicStatuses, activeUnitId, openOrAdvanceUnit, advancingUnitId]);
+
+	const splitDismissKey = `${chatId}:${compactionCount}`;
+	const [dismissedSplitKeys, setDismissedSplitKeys] = useState<ReadonlySet<string>>(() => new Set());
+	useEffect(() => {
+		try {
+			const raw: unknown = JSON.parse(window.localStorage.getItem("lh:topic-split-dismissed") ?? "[]");
+			if (Array.isArray(raw)) setDismissedSplitKeys(new Set(raw.filter((k): k is string => typeof k === "string")));
+		} catch {
+			/* storage blocked or corrupt */
+		}
+	}, []);
+	const dismissSplitBanner = useCallback((key: string) => {
+		setDismissedSplitKeys((prev) => {
+			const next = new Set(prev);
+			next.add(key);
+			try {
+				window.localStorage.setItem("lh:topic-split-dismissed", JSON.stringify([...next].slice(-200)));
+			} catch {
+				/* storage blocked */
+			}
+			return next;
+		});
+	}, []);
+	const splitBannerDismissed = dismissedSplitKeys.has(splitDismissKey);
+	const showSplitBanner = !busy && compactionCount >= 2 && canSplitRemaining && !splitBannerDismissed;
 
 	// ── Session usage (wave-4 stats bar) ──
 	// The money channel: the record's turns log and read-time server Pi
@@ -1368,13 +1592,14 @@ export function Chat({
 				const usage = await readUsage();
 				if (!usage) return;
 				adoptUsage(usage.turns, usage.pricing);
+				adoptRecordTopicFields(usage); // FORK (multi-session topics)
 			} catch {
 				// transient blip: stats stay on the last known figures
 			}
 		})().finally(() => { if (usageInFlightRef.current === run) usageInFlightRef.current = null; });
 		usageInFlightRef.current = run;
 		return run;
-	}, [readUsage, adoptUsage]);
+	}, [readUsage, adoptUsage, adoptRecordTopicFields]);
 	useEffect(() => {
 		void syncTurns();
 	}, [syncTurns]);
@@ -1828,8 +2053,9 @@ export function Chat({
 					)}
 					{/* The plan chip (owner, plan-placement round): session-level
 					    structure beside the phase chip — access to the full-DAG popup
-					    at every width; the marginalia is the wide-screen glance view. */}
-					{planTree && (
+					    at every width; the marginalia is the wide-screen glance view.
+					    FORK (multi-session topics): also shown whenever topicMeta exists. */}
+					{(planTree || topicMeta) && (
 						<Hint label={planOpen ? "Close the plan" : "Open the full plan"} side="bottom">
 							<button
 								type="button"
@@ -1837,6 +2063,7 @@ export function Chat({
 								aria-expanded={planOpen}
 								onClick={(e) => {
 									blurAfterPointerClick(e);
+									if (!planOpen) setPlanInitialTab(planTree ? "session" : "topic");
 									setPlanOpen((open) => !open);
 								}}
 								className={cn(
@@ -1895,6 +2122,61 @@ export function Chat({
 					)}
 					<PluginSessionTopBarActions readContext={actionContext} captureContext={captureActionContext} refreshRef={refreshPluginActions} />
 				</TopBar>
+				{/* FORK (multi-session topics): compact Topic unit breadcrumb strip below TopBar. */}
+				{topicFolder && topicMeta && adjacentUnits && (
+					<div
+						data-testid="topic-unit-bar"
+						data-phone="topic-strip"
+						className="flex items-center gap-2 border-b border-border/60 bg-card/40 px-3 py-1 text-xs text-muted-foreground"
+					>
+						<button
+							type="button"
+							data-testid="topic-unit-bar-map"
+							onClick={() => {
+								setPlanInitialTab("topic");
+								setPlanOpen(true);
+							}}
+							className="flex min-w-0 cursor-pointer items-center gap-1.5 rounded-sm px-1.5 py-0.5 text-left transition-colors hover:bg-accent hover:text-foreground"
+						>
+							<WaypointsIcon className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+							<span className="min-w-0 truncate">
+								{topicFolder.name} · Unit {adjacentUnits.index} of {adjacentUnits.total}
+							</span>
+						</button>
+						<div className="ml-auto flex shrink-0 items-center gap-1">
+							<button
+								type="button"
+								data-testid="topic-unit-prev"
+								disabled={!adjacentUnits.prev || advancingTopic}
+								onClick={() => {
+									if (adjacentUnits.prev) openOrAdvanceUnit(adjacentUnits.prev.unitId, adjacentUnits.prev.chatId);
+								}}
+								className="cursor-pointer rounded-sm px-2 py-0.5 font-ui text-xs transition-colors hover:bg-accent hover:text-foreground disabled:cursor-default disabled:opacity-40"
+							>
+								← Prev
+							</button>
+							<button
+								type="button"
+								data-testid="topic-unit-next"
+								disabled={!adjacentUnits.next || advancingTopic}
+								onClick={() => {
+									if (adjacentUnits.next) openOrAdvanceUnit(adjacentUnits.next.unitId, adjacentUnits.next.chatId);
+								}}
+								className="cursor-pointer rounded-sm px-2 py-0.5 font-ui text-xs transition-colors hover:bg-accent hover:text-foreground disabled:cursor-default disabled:opacity-40"
+							>
+								Next →
+							</button>
+						</div>
+					</div>
+				)}
+				{topicAdvanceError && (
+					<div role="alert" data-testid="topic-advance-error" className="flex items-center justify-between gap-2 border-b border-destructive/40 bg-destructive/10 px-3 py-1.5 text-xs text-destructive">
+						<span>{topicAdvanceError}</span>
+						<button type="button" aria-label="Dismiss error" onClick={() => setTopicAdvanceError(null)} className="rounded p-0.5 hover:bg-destructive/15">
+							<XIcon className="size-3.5" />
+						</button>
+					</div>
+				)}
 				{/* Cloud sync: the floating box (a failed move, sync trouble on a PC).
 				    Floats over the lesson, takes no room. Nothing where sync isn't in use. */}
 				<SessionStrip chatId={chatId} title={titleText} />
@@ -2092,9 +2374,96 @@ export function Chat({
 															<PlanBlock
 																key={pi}
 																data={part.data as PlanBlockData}
-																onOpen={() => setPlanOpen(true)}
+																onOpen={() => {
+																	setPlanInitialTab("session");
+																	setPlanOpen(true);
+																}}
 															/>
 														);
+													// FORK (multi-session topics): inline full-topic map & unit completion cards.
+													case "tool-topic_plan_init": {
+														if (part.state !== "output-available") return null;
+														const details = part.output as TopicPlanToolDetails | undefined;
+														if (!details?.ok || !details.tree) return null;
+														return (
+															<div key={pi} data-testid="topic-plan-init-card" className="my-2 flex flex-col gap-1.5">
+																<div className="flex items-center gap-1.5 font-ui text-xs font-medium uppercase tracking-wide text-muted-foreground">
+																	<WaypointsIcon className="size-3.5 text-primary" aria-hidden="true" />
+																	<span>Full topic map — {details.topicTitle}</span>
+																</div>
+																<PlanBlock
+																	data={{
+																		kind: "full",
+																		at: "",
+																		current: details.activeUnitId,
+																		nodes: details.tree.nodes.map((n) => ({
+																			...n,
+																			status: n.id === details.activeUnitId ? "current" : "upcoming",
+																		})),
+																		edges: details.tree.edges,
+																	}}
+																	onOpen={() => {
+																		setPlanInitialTab("topic");
+																		setPlanOpen(true);
+																	}}
+																/>
+															</div>
+														);
+													}
+													case "tool-topic_unit_complete": {
+														if (part.state !== "output-available") return null;
+														const details = part.output as TopicUnitCompleteDetails | undefined;
+														if (!details?.ok) return null;
+														return (
+															<div
+																key={pi}
+																data-testid="topic-unit-complete-card"
+																className="my-3 rounded-xl border border-border bg-card p-4 text-sm"
+															>
+																<div className="flex items-center gap-2 font-ui text-xs font-medium uppercase tracking-wide text-muted-foreground">
+																	<WaypointsIcon className="size-3.5 text-primary" aria-hidden="true" />
+																	<span>Unit complete: {details.completedUnitTitle}</span>
+																</div>
+																{details.summary && (
+																	<p className="mt-2 lh-prose text-sm text-foreground">{details.summary}</p>
+																)}
+																<div className="mt-3 flex flex-wrap items-center gap-2">
+																	{details.nextUnits.length > 0 ? (
+																		details.nextUnits.map((u) => {
+																			const targetChatId = u.chatId ?? topicMeta?.unitSessions[u.unitId];
+																			return (
+																				<button
+																					key={u.unitId}
+																					type="button"
+																					data-testid={`topic-continue-${u.unitId}`}
+																					disabled={advancingTopic}
+																					onClick={() => openOrAdvanceUnit(u.unitId, targetChatId)}
+																					className="cursor-pointer rounded-lg bg-primary px-3 py-1.5 font-ui text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:cursor-default disabled:opacity-40"
+																				>
+																					Continue to next session: {u.title} →
+																				</button>
+																			);
+																		})
+																	) : (
+																		<span className="rounded-full border border-border bg-accent px-2.5 py-1 font-ui text-xs font-medium text-foreground">
+																			Topic complete!
+																		</span>
+																	)}
+																	<button
+																		type="button"
+																		data-testid="topic-complete-open-map"
+																		onClick={() => {
+																			setPlanInitialTab("topic");
+																			setPlanOpen(true);
+																		}}
+																		className="cursor-pointer rounded-lg border border-border bg-background px-3 py-1.5 font-ui text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+																	>
+																		Open full topic map
+																	</button>
+																</div>
+															</div>
+														);
+													}
 													case "tool-quiz":
 													case "tool-probe":
 													case "tool-ask_user_question":
@@ -2228,8 +2597,11 @@ export function Chat({
 					onSubmitThinking={submitThinking}
 					chatId={chatId}
 					onModelChange={recordSelectedModel}
-					plan={hasPlan ? <PlanMarginalia messages={messages} /> : undefined}
-					onOpenPlan={() => setPlanOpen(true)}
+					plan={hasPlan ? <PlanMarginalia messages={messages} treeOverride={planTree} /> : undefined}
+					onOpenPlan={() => {
+						setPlanInitialTab("session");
+						setPlanOpen(true);
+					}}
 					requiresReveal={requiresReveal}
 					readingThinking={readingThinkingSeed.value}
 					readingThinkingRevision={readingThinkingSeed.revision}
@@ -2244,6 +2616,36 @@ export function Chat({
 					dictationCancel={dictation.cancel}
 					dictationError={dictation.error} // FORK (phone dictation error)
 					queuedSteers={visibleQueuedSteers(steerQueue, nativeMessages)}
+					splitBanner={ // FORK (multi-session topics): quiet dismissible 2-compaction split banner
+						showSplitBanner && (
+							<div
+								data-testid="topic-split-banner"
+								data-phone="split-banner"
+								className="pointer-events-auto mb-2 flex flex-wrap items-center gap-2 rounded-xl border border-border/80 bg-card/95 px-3 py-1.5 font-ui text-xs text-muted-foreground shadow-sm"
+							>
+								<ScissorsIcon className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+								<span>{compactionCount} compactions reached</span>
+								<button
+									type="button"
+									data-testid="topic-split-banner-action"
+									disabled={advancingTopic}
+									onClick={() => void handleTopicAdvance({ mode: "split" })}
+									className="cursor-pointer rounded-md bg-accent px-2.5 py-1 text-foreground transition-colors hover:bg-accent/80 disabled:cursor-default disabled:opacity-40"
+								>
+									{splittingTopic ? "Splitting…" : "Split remaining plan into next session →"}
+								</button>
+								<button
+									type="button"
+									data-testid="topic-split-banner-dismiss"
+									aria-label="Dismiss split suggestion"
+									onClick={() => dismissSplitBanner(splitDismissKey)}
+									className="ml-auto cursor-pointer rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+								>
+									<XIcon className="size-3.5" />
+								</button>
+							</div>
+						)
+					}
 					setupCta={
 						zeroKeys ? (
 							<ZeroKeysPill onOpen={() => setSetupOpen(true)} />
@@ -2325,7 +2727,17 @@ export function Chat({
 						onClose={() => setFigureFocus(null)}
 					/>
 				)}
-				{planOpen && <PlanPopup messages={messages} onClose={() => setPlanOpen(false)} />}
+				{planOpen && (
+					<PlanPopup
+						messages={messages}
+						treeOverride={planTree}
+						onClose={() => setPlanOpen(false)}
+						topic={topicPopupConfig}
+						initialView={planInitialTab}
+						onSplitRemaining={canSplitRemaining ? () => void handleTopicAdvance({ mode: "split" }) : undefined}
+						splitting={splittingTopic}
+					/>
+				)}
 				<SelectionToolbar viewport={transcriptElement} actions={selectionActions} blocked={undefined /* FORK (seamless sessions): never greyed */} />
 				{citationEdit && (
 					<CitationCommentPopover
@@ -2347,7 +2759,7 @@ export function Chat({
 			</div>
 			{/* The notes drawer: a full-height sibling of the session column, like
 			    the left sidebar. Teaching AND practice sessions (owner ruling). */}
-			{notesOpen && <NotesDrawer key={chatId} chatId={chatId} onClose={() => setNotesOpen(false)} landInEditor={notesByKey} />}
+			{notesOpen && <NotesDrawer key={chatId} chatId={chatId} topicChatIds={topicChatIds} onClose={() => setNotesOpen(false)} landInEditor={notesByKey} />}
 		</div>
 		{/* FORK (voice): the voice view over the lesson screen; mounted only while open.
 		    An answer by tap takes the text view's own answer path. */}
@@ -2452,9 +2864,9 @@ export type EscAbortTarget = "side-thread" | "mermaid" | "plan" | "setup" | "que
  * (owner report, 2026-10-04: the turn went dead behind it — the old
  * `length === 0` check saw the marker and refused to fire).
  */
-export function initialPromptOwed(messages: readonly { role: string }[], prompt: string | undefined): boolean {
+export function initialPromptOwed(messages: readonly { role: string; provider?: unknown; model?: unknown }[], prompt: string | undefined): boolean {
 	if (!prompt) return false;
-	return !messages.some((m) => m.role === "user" || m.role === "assistant");
+	return !messages.some((m) => (m.role === "user" || m.role === "assistant") && !isTopicSeedMessage(m));
 }
 
 export function escAbortTarget(s: {
@@ -2564,6 +2976,7 @@ export function DockOverlay({
 	dictationCancel,
 	dictationError,
 	setupCta,
+	splitBanner,
 	queuedSteers,
 }: {
 	viewReader?: SessionInputViewReader;
@@ -2642,6 +3055,8 @@ export function DockOverlay({
 	/** The persistent setup CTA (BYOK, owner 2026-09-22): the same pill
 	 *  home and /chat/new carry, above the composer while slots are unset. */
 	setupCta?: React.ReactNode;
+	// FORK (multi-session topics)
+	splitBanner?: React.ReactNode;
 }) {
 	const controller = useOptionalInteractionLayers();
 	// FORK (scroll into a check): the context object too, for its targetScrollTop.
@@ -3269,6 +3684,7 @@ export function DockOverlay({
 					<div ref={viewportRef} data-dock-viewport="" className="pointer-events-auto">
 					<div ref={bodyRef}>
 					{setupCta}
+					{splitBanner}
 					{reconciliation === "failed" && <div role="alert" className="mb-2 rounded-2xl border bg-card px-4 py-3 text-sm">Could not sync the saved session. <Button type="button" variant="ghost" onClick={onRetrySync}>Retry syncing</Button></div>}
 					{/* The queued-steer indicator (owner spec 2026-10-03): quiet
 					    one-liners above the shell - right-aligned to where its corner

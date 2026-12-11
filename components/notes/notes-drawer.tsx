@@ -149,8 +149,10 @@ export function useNotesDrawerOpen(): [boolean, (next: boolean | ((v: boolean) =
 	return [open, setOpen];
 }
 
-export function NotesDrawer({ chatId, onClose, landInEditor = false }: {
+export function NotesDrawer({ chatId, topicChatIds, onClose, landInEditor = false }: {
 	chatId: string;
+	// FORK (multi-session topics): when set, scopes the session filter across all sessions in the Topic.
+	topicChatIds?: readonly string[];
 	onClose: () => void;
 	/** Opened with the keyboard (Ctrl+Shift+N, owner's ask at the 0.6.0 merge,
 	 *  in place of a second shortcut): the cursor lands in the note's editor,
@@ -660,7 +662,16 @@ export function NotesDrawer({ chatId, onClose, landInEditor = false }: {
 
 	// ─── Derived view ───────────────────────────────────────────────────────
 	const fullTree = useMemo(() => buildTree(folders, notes), [folders, notes]);
-	const sessionTree = useMemo(() => filterTree(fullTree, (n) => n.sessions.includes(chatId)), [fullTree, chatId]);
+	// FORK (multi-session topics): include notes edited across any session in the active Topic.
+	const isTopicScope = Boolean(topicChatIds && topicChatIds.length > 0);
+	const scopeIds = useMemo(
+		() => new Set(topicChatIds && topicChatIds.length > 0 ? topicChatIds : [chatId]),
+		[topicChatIds, chatId],
+	);
+	const sessionTree = useMemo(
+		() => filterTree(fullTree, (n) => n.sessions.some((id) => scopeIds.has(id))),
+		[fullTree, scopeIds],
+	);
 	const q = query.trim().toLowerCase();
 	const results = useMemo(() => (q ? notes.filter((n) => n.name.toLowerCase().includes(q) || n.path.toLowerCase().includes(q)) : undefined), [notes, q]);
 	const shownTree = view === "session" ? sessionTree : fullTree;
@@ -852,7 +863,7 @@ export function NotesDrawer({ chatId, onClose, landInEditor = false }: {
 									view === v ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
 								)}
 							>
-								{v === "session" ? "This session" : "All topics"}
+								{v === "session" ? (isTopicScope ? "This topic" : "This session") : "All topics"}
 							</button>
 						))}
 					</div>
@@ -885,7 +896,7 @@ export function NotesDrawer({ chatId, onClose, landInEditor = false }: {
 							className="flex items-center gap-1 text-[11px] uppercase tracking-widest text-muted-foreground transition-colors hover:text-foreground"
 						>
 							<ChevronRightIcon className={cn("size-3 transition-transform", treeShown && "rotate-90")} aria-hidden />
-							{q ? "Results" : view === "session" ? "Notes from this session" : "Topics"}
+							{q ? "Results" : view === "session" ? (isTopicScope ? "Notes from this topic" : "Notes from this session") : "Topics"}
 						</button>
 						<div className="flex-1" />
 						{treeShown && !q && view === "all" && (

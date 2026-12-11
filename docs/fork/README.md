@@ -8,6 +8,7 @@ This repository is a fork of amosblomqvist/learnharness, based on upstream **v0.
 - phone and tablet layouts for the server's site, and its home-screen app;
 - Coding questions on the server (Python and SQLite in the image, an emptied environment for test programs) and on a phone (shipped with release 0.8.57, not yet confirmed on a device);
 - a voice view of a teaching lesson on the server's site (OpenAI's GPT-Live speaks and listens; the learner's own model teaches);
+- native multi-session topics (connected master topic maps, unit handoffs, mid-lesson 2-compaction splits, and shared topic notes);
 - smaller additions to the lesson screen, the model lists and the agents.
 
 Everything in `docs/fork/` is the fork's. Every other file under `docs/` is the upstream project's and is left as upstream wrote it, so that a later upstream release merges cleanly.
@@ -21,6 +22,7 @@ Everything in `docs/fork/` is the fork's. Every other file under `docs/` is the 
 | the Tutor: its window, bubble, look, Dictate button, conversations, phone sheet | `side-tutor.md` |
 | the notes drawer | `notes.md` |
 | the lesson screen: a check that opens by scrolling, where a lesson rests when it opens, money and formulas, demos and the theme, the highlight toolbar on touch, dictation | `lesson.md` |
+| multi-session topics: the `Multi-session` toggle, the `This session \| Full topic` map, unit handoffs, 2-compaction splits, shared `"This topic"` notes | `multi-session-topics.md` |
 | the voice view of a lesson: the call, what is spoken, the board, answers by voice, the teacher's note, the trial page | `voice.md` |
 | sync: pairing, sessions and leases, seamless sessions, the graph log, settings, session folders, deleting a folder with its sessions, timing, the sync screens, Flashcards sync, the protocol number | `cloud-sync.md` |
 | server mode: the login, model sign-ins, the Obsidian vault on the server, the image and hosting, accounts on one server, server updates | `server.md` |

@@ -10,6 +10,7 @@
 
 import { createHash } from "node:crypto";
 import { CURRENT_CHAT_VERSION } from "../contracts/chat.ts";
+import { isChatTopicLink } from "../topic.ts"; // FORK (multi-session topics)
 
 /** The server's own holder id (what the phone works through). */
 export const CLOUD_HOLDER = "cloud";
@@ -73,6 +74,7 @@ export function checkBundle(chatId: string, value: unknown): SessionBundle | nul
 	const raw = value as Record<string, unknown>;
 	const chat = parsedObject(raw.chat);
 	if (!chat || chat.id !== chatId || !Array.isArray(chat.messages) || chatFormatTooNew(chat)) return null;
+	if (chat.topicLink !== undefined && !isChatTopicLink(chat.topicLink)) return null; // FORK (multi-session topics)
 	if (raw.home !== null && !parsedObject(raw.home)) return null;
 	if (!raw.jobs || typeof raw.jobs !== "object" || Array.isArray(raw.jobs)) return null;
 	const jobs: Record<string, string> = {};

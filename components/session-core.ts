@@ -38,6 +38,7 @@ import {
 	type TurnUsage,
 	type SessionPricing,
 	isGuardedEmptyReply, // FORK (empty reply)
+	isTopicSeedMessage, // FORK (multi-session topics)
 } from "../src/core";
 
 import { copyImmutableData, pendingPluginQuestionOf, pluginQuestionCallsOf } from "../src/core/index.ts";
@@ -543,7 +544,8 @@ export class SessionModel {
 			messages: projectView(messages, live),
 			nativeMessages: messages,
 			canonicalMessages: this.base,
-			hasConfirmedConversation: this.base.some(m => m.role === "user" || m.role === "assistant"),
+			// FORK (multi-session topics): synthetic topic-handoff seed messages do not count as a started learner conversation.
+			hasConfirmedConversation: this.base.some(m => (m.role === "user" || m.role === "assistant") && !isTopicSeedMessage(m)),
 			contextTokens: measuredContextTokens(messages, this.incompleteUsageIds),
 			status: this.statusValue,
 			evaluating: this.statusValue === "submitted" && this.evaluationOwner !== null && this.evaluationOwner === this.consumeAbort,

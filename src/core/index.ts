@@ -144,3 +144,5 @@ export * from "./voice/speak.ts";
 export * from "./voice/hear.ts";
 export * from "./voice/no-interrupt.ts";
 export * from "./voice/interpret.ts";
+// FORK (multi-session topics): pure topic DAG, unit statuses, handoff brief, and seed message engine.
+export * from "./topic.ts";

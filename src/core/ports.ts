@@ -14,6 +14,8 @@ import type { PluginAgentRecord } from "./plugin-agents.ts";
 import type { PluginTaskRecord } from "./plugin-workers.ts";
 import type {
 	ChatRecord,
+	// FORK (multi-session topics)
+	ChatTopicLink,
 	ImageSnapshot,
 	ChatSettings,
 	ChatSummary,
@@ -95,6 +97,8 @@ export interface ChatStore {
 	 *  side-chat service announces its own changes. Not conversation
 	 *  activity — updatedAt stays put. */
 	updateSideChats(id: string, update: (threads: SideChatThread[]) => SideChatThread[]): SideChatThread[] | null;
+	// FORK (multi-session topics): persist or clear per-chat topic metadata without bumping updatedAt.
+	saveTopicLink?(id: string, topicLink: ChatTopicLink | undefined): void;
 }
 
 // ─── GraphStore — the append-only evidence ledgers (data/graph) ──────────────

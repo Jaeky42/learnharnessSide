@@ -14,7 +14,7 @@ import { SetupDialog } from "@/components/setup-dialog";
 import { useModelSetup, selectedModelUnavailable, openModelPicker, ZeroKeysPill } from "@/components/setup-cta";
 import { StatsBar } from "@/components/stats-bar";
 import { ChainTableOverlay } from "@/components/chain-table.tsx";
-import { ComposerActions, NodePickerControl } from "@/components/composer-actions";
+import { ComposerActions, MultiSessionControl, NodePickerControl } from "@/components/composer-actions"; // FORK (multi-session topics)
 import { OPENING_PROMPT_FAILURE } from "@/components/opening-prompt";
 import { SessionStarter } from "@/components/start-session";
 import { DictationErrorLine } from "@/components/phone/dictation-error-line"; // FORK (phone dictation error)
@@ -51,6 +51,8 @@ export async function startDraftSession(
 	picks?: readonly DraftPick[],
 	starter = new SessionStarter(),
 	settingsIdentity?: string,
+	// FORK (multi-session topics)
+	multiSession?: boolean,
 ): Promise<string | null> {
 	const t = text.trim();
 	if (!t) return null;
@@ -61,7 +63,9 @@ export async function startDraftSession(
 	return starter.start(
 		mode === "practice"
 			? { title: t, kind: "practice", ...(picks && picks.length > 0 ? { graphContext: { propositions: picks } } : {}) }
-			: { title: t },
+			: multiSession
+				? { title: t, multiSession: true }
+				: { title: t },
 		fetchLike,
 		settingsIdentity,
 	);
@@ -84,6 +88,9 @@ export function DraftShell({
 	onOpenPicker,
 	onClearPicks,
 	overlay,
+	// FORK (multi-session topics)
+	multiSession = false,
+	onToggleMultiSession,
 }: {
 	busy: boolean;
 	text: string;
@@ -111,6 +118,9 @@ export function DraftShell({
 	 *  the graph view (the overlay fills its column, never the sidebar).
 	 *  Passed as a node so the pick state stays in NewSession. */
 	overlay?: ReactNode;
+	// FORK (multi-session topics)
+	multiSession?: boolean;
+	onToggleMultiSession?: () => void;
 }) {
 	const controller = useOptionalInteractionLayers();
 	const pathname = usePathname();
@@ -183,7 +193,9 @@ export function DraftShell({
 									description={
 										mode === "practice"
 											? "Pick nodes from your knowledge graph, describe what you want to practice, or bring your own problem."
-											: "The teacher will open by probing what you already know."
+											: multiSession // FORK (multi-session topics)
+												? "The teacher will probe your background and map out a multi-session topic."
+												: "The teacher will open by probing what you already know."
 									}
 								/>
 							</ConversationContent>
@@ -194,6 +206,9 @@ export function DraftShell({
 							<DictationErrorLine error={dictation.error} className="mb-2" />
 							<div className={DOCK}>
 								<ComposerActions
+									multiSession={mode === "teach" && onToggleMultiSession && ( // FORK (multi-session topics)
+										<MultiSessionControl active={multiSession} onToggle={onToggleMultiSession} disabled={busy} />
+									)}
 									picker={(picks.length > 0 || mode === "practice") && (
 										<NodePickerControl count={picks.length} onOpen={onOpenPicker} onClear={onClearPicks} />
 									)}
@@ -258,6 +273,15 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 	const startingRef = useRef(false);
 	const starterRef = useRef(new SessionStarter());
 	const [startError, setStartError] = useState(false);
+	// FORK (multi-session topics)
+	const [multiSession, setMultiSession] = useState(false);
+	const multiSessionRef = useRef(false);
+	const toggleMultiSession = useCallback(() => {
+		setMultiSession((prev) => {
+			multiSessionRef.current = !prev;
+			return !prev;
+		});
+	}, []);
 	// THE PICK BAR (owner round 10): the draft's lifted pick set + the
 	// snapshot the standalone chain-table picker reads. Lazy — the graph
 	// is fetched on FIRST open only, then reused.
@@ -319,7 +343,7 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 		setBusy(true);
 		setStartError(false);
 		void startDraftSession(draft, fetch, mode === "practice" ? "practice" : undefined, mode === "practice" ? picksRef.current : undefined,
-			starterRef.current, JSON.stringify(catalog?.slots.strong))
+			starterRef.current, JSON.stringify(catalog?.slots.strong), mode === "teach" && multiSessionRef.current) // FORK (multi-session topics)
 			.then((target) => {
 				if (target) router.push(target);
 				else { startingRef.current = false; setBusy(false); }
@@ -340,6 +364,8 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 				onChange={applyText}
 				onSend={send}
 				mode={mode}
+				multiSession={multiSession}
+				onToggleMultiSession={toggleMultiSession}
 				picks={picks}
 				onOpenPicker={openPicker}
 				onClearPicks={() => applyPicks([])}

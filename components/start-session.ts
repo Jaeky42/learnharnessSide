@@ -3,6 +3,8 @@ import { clearOpeningPrompt, OPENING_PROMPT_FAILURE, stashOpeningPrompt } from "
 interface SessionCreation {
 	title: string;
 	kind?: "practice";
+	// FORK (multi-session topics)
+	multiSession?: boolean;
 	graphContext?: { propositions: readonly { id: string; name: string; statement: string }[] };
 }
 

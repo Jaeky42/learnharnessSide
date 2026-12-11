@@ -78,6 +78,8 @@ import {
 	voiceTurnRequested, // FORK (voice)
 } from "../core/input-events.ts";
 import { serverModeEnabled } from "./server-auth.ts"; // FORK (voice)
+import { emptySourceOrganization } from "../core/source-organization.ts"; // FORK (multi-session topics)
+import { buildTopicRuntimeInstruction, createTopicToolCoordinator } from "./topic-service.ts"; // FORK (multi-session topics)
 import { steerDelivered } from "../core/contracts.ts";
 import type {CallUsage} from "../core/contracts.ts";
 
@@ -699,8 +701,20 @@ export async function handleChatInput(
 		restoreAutomatic: (automaticIds, retainedIds) => restoreUncommittedAutomatic(chatId, constructed, automaticIds, retainedIds),
 	});
 	let pendingSideBudgetError: Error | undefined;
+	// FORK (multi-session topics): per-session topic context note (undefined for ordinary non-topic sessions).
+	const topicNote = (() => {
+		if (record.kind === "practice" || !record.topicLink) return undefined;
+		let org = emptySourceOrganization();
+		try {
+			org = stores.sourceOrganizationStore.read();
+		} catch {
+			/* bare unit-test fallback when graph format is uninitialized */
+		}
+		return buildTopicRuntimeInstruction({ ...record, messages: agentMessages }, org, teaching ? "teacher" : "prober");
+	})();
 	const agentOpts: AgentBuildOptions = {
 		...(turn.voiceNote && record.kind !== "practice" ? { voiceNote: true } : {}), // FORK (voice): teaching only
+		...(topicNote ? { extraInstructions: [topicNote] } : {}), // FORK (multi-session topics)
 		pluginContributions,
 		engine,
 		callPurpose,
@@ -795,6 +809,7 @@ export async function handleChatInput(
 						// The registry drop's signal (2026-09-20): no live engine
 						// = no research tool in the teacher's registry.
 						searchAvailable,
+						topic: createTopicToolCoordinator(), // FORK (multi-session topics)
 					},
 					agentOpts,
 				)

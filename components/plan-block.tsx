@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { flushSync } from "react-dom";
-import { MaximizeIcon, MinusIcon, PlusIcon, XIcon } from "lucide-react";
+import { MaximizeIcon, MinusIcon, PlusIcon, ScissorsIcon, XIcon } from "lucide-react"; // FORK (multi-session topics)
 import { cn } from "@/lib/utils";
 import { fitGraphView, fitZoomFor, zoomedGraphView, type Viewport } from "@/components/pan-zoom";
 import { usePinchZoom } from "@/components/phone/use-pinch-zoom";
@@ -318,6 +318,8 @@ export function PlanDiagram({
 	naturalSize,
 	monochrome,
 	fill,
+	onNodeClick,
+	disabledNodeIds,
 }: {
 	/** usePlanLayout's result for these same nodes + edges. */
 	layout: PlanLayout;
@@ -347,6 +349,9 @@ export function PlanDiagram({
 	 *  dock band's marginalia mode, where the diagram must fit BOTH the
 	 *  flank's width and the band's height rather than run width-first. */
 	fill?: boolean;
+	// FORK (multi-session topics): interactive unit nodes in the full-topic DAG tab.
+	onNodeClick?: (nodeId: string) => void;
+	disabledNodeIds?: ReadonlySet<string>;
 }) {
 	// Pad only the full-extent render — the plan window's override viewBox is
 	// a deliberate viewport crop, and the popup keeps its own fit margins.
@@ -456,12 +461,40 @@ export function PlanDiagram({
 				const h = layout.nodeH.get(n.id) ?? 0;
 				const w = layout.nodeW.get(n.id) ?? NODE_W_MIN;
 				const y0 = (h - lines.length * layout.lineH) / 2 + layout.lineH / 2;
+				const isDisabled = Boolean(onNodeClick && disabledNodeIds?.has(n.id));
+				const clickableProps = onNodeClick
+					? isDisabled
+						? {
+								role: "button" as const,
+								"aria-disabled": true,
+								"aria-label": n.title,
+								className: "cursor-default opacity-60",
+							}
+						: {
+								"data-plan-clickable": "true",
+								role: "button" as const,
+								tabIndex: 0,
+								"aria-label": n.title,
+								className: "cursor-pointer",
+								onClick: (e: React.MouseEvent<SVGGElement>) => {
+									e.stopPropagation();
+									onNodeClick(n.id);
+								},
+								onKeyDown: (e: React.KeyboardEvent<SVGGElement>) => {
+									if (e.key === "Enter" || e.key === " ") {
+										e.preventDefault();
+										onNodeClick(n.id);
+									}
+								},
+							}
+					: undefined;
 				return (
 					<g
 						key={n.id}
 						transform={`translate(${layout.x.get(n.id) ?? 0}, ${layout.y.get(n.id) ?? 0})`}
 						data-testid={`plan-node-${n.id}`}
 						data-status={status}
+						{...clickableProps}
 					>
 						{/* Rectangular — no corner rounding (owner). */}
 						<rect
@@ -578,6 +611,17 @@ const POPUP_PAD = GLOW_REACH;
 // fit-floor semantics: fully zoomed out IS the fit, panning locks at the
 // floor, zoom ceiling 4× for reading node titles closely.
 
+// FORK (multi-session topics): configuration for the Full-topic unit DAG tab inside PlanPopup.
+export interface TopicMapPopupConfig {
+	title: string;
+	tree: PlanTree;
+	currentUnitId: string | null;
+	statusOf: (unitId: string) => PlanNodeStatus;
+	unitSessions: Readonly<Record<string, string>>;
+	onSelectUnit: (unitId: string) => void;
+	advancingUnitId?: string | null;
+}
+
 /**
  * The full plan, live: latest tree + statuses derived at click time. Esc,
  * backdrop click, or the X close it; drag pans, wheel zooms to the cursor,
@@ -590,13 +634,43 @@ const POPUP_PAD = GLOW_REACH;
  * territory. Surface 80% + blur (owner decision): the transcript ghosts
  * through while the focus owns the session area.
  */
-export function PlanPopup({ messages, onClose }: { messages: readonly PopupMessage[]; onClose: () => void }) {
-	const tree = useMemo(() => latestTree(messages), [messages]);
+export function PlanPopup({
+	messages,
+	onClose,
+	treeOverride,
+	topic,
+	initialView,
+	onSplitRemaining,
+	splitting = false,
+}: {
+	messages: readonly PopupMessage[];
+	onClose: () => void;
+	// FORK (multi-session topics)
+	treeOverride?: PlanTree | null;
+	topic?: TopicMapPopupConfig;
+	initialView?: "session" | "topic";
+	onSplitRemaining?: () => void;
+	splitting?: boolean;
+}) {
+	const tree = useMemo(() => {
+		const latest = latestTree(messages);
+		if (treeOverride && (!latest || treeOverride.version > latest.version)) return treeOverride;
+		return latest ?? treeOverride ?? null;
+	}, [messages, treeOverride]);
 	const statuses = useMemo(
 		() => (tree ? derivePlanStatuses(tree, messages as Parameters<typeof derivePlanStatuses>[1]) : null),
 		[tree, messages],
 	);
 	const statusOf = (id: string): PlanNodeStatus => (statuses ? derivedNodeStatus(statuses, id) : "upcoming");
+
+	// FORK (multi-session topics): two-level switcher ("This session" | "Full topic").
+	const [activeTab, setActiveTab] = useState<"session" | "topic">(
+		() => initialView ?? (tree ? "session" : topic ? "topic" : "session"),
+	);
+	const isTopicTab = activeTab === "topic" && Boolean(topic);
+	const shownTree = isTopicTab && topic ? topic.tree : tree;
+	const shownStatusOf = isTopicTab && topic ? topic.statusOf : statusOf;
+	const shownGlowId = isTopicTab && topic ? topic.currentUnitId : (statuses?.current ?? null);
 
 	const rootRef = useRef<HTMLDivElement>(null);
 	const layer = useInteractionLayer({
@@ -617,16 +691,21 @@ export function PlanPopup({ messages, onClose }: { messages: readonly PopupMessa
 
 	// ONE layout for both the fit math and the drawing — measured once, so
 	// the zoom-to-fit frames exactly the boxes on screen.
-	const plan = usePlanLayout(tree);
+	const plan = usePlanLayout(shownTree);
 	const { layout } = plan;
 	// The fit box is the PADDED ink box — the diagram renders with POPUP_PAD
 	// (= the glow's reach) so the blurred glow never clips at the frame, and
 	// the fit must account for that padding.
 	const box = useMemo(
-		() => (tree ? { w: layout.width + 2 * POPUP_PAD, h: layout.height + 2 * POPUP_PAD } : { w: 0, h: 0 }),
-		[tree, layout],
+		() => (shownTree ? { w: layout.width + 2 * POPUP_PAD, h: layout.height + 2 * POPUP_PAD } : { w: 0, h: 0 }),
+		[shownTree, layout],
 	);
-	const fitZoom = useMemo(() => fitZoomFor(box, size), [box, size]);
+	const footerReserve = activeTab === "session" && onSplitRemaining ? 48 : 0;
+	const fitSize = useMemo(
+		() => (footerReserve > 0 && size.w && size.h ? { w: size.w, h: Math.max(40, size.h - footerReserve) } : size),
+		[size, footerReserve],
+	);
+	const fitZoom = useMemo(() => fitZoomFor(box, fitSize), [box, fitSize]);
 
 	const [view, setView] = useState<Viewport>({ x: 0, y: 0, zoom: 1 });
 	const userAdjustedRef = useRef(false);
@@ -636,19 +715,26 @@ export function PlanPopup({ messages, onClose }: { messages: readonly PopupMessa
 	// top-left zoom:1 state (owner, plan-graph round 4).
 	const [settled, setSettled] = useState(false);
 
+	const switchTab = (next: "session" | "topic") => {
+		if (next === activeTab) return;
+		userAdjustedRef.current = false;
+		setSettled(false);
+		setActiveTab(next);
+	};
+
 	useEffect(() => {
 		if (atFloor) userAdjustedRef.current = false;
 	}, [atFloor]);
 	useEffect(() => {
-		if (userAdjustedRef.current || !size.w || !size.h) return;
-		setView(fitGraphView(box, size, fitZoom));
+		if (userAdjustedRef.current || !fitSize.w || !fitSize.h) return;
+		setView(fitGraphView(box, fitSize, fitZoom));
 		// Enable the transition only AFTER the fit has painted: flipping
 		// settled in the SAME commit lets the browser animate from the
 		// initial top-left zoom:1 state — the fly-in the owner keeps
 		// seeing (round 4's gate wasn't enough; round 7 fix).
 		const raf = requestAnimationFrame(() => setSettled(true));
 		return () => cancelAnimationFrame(raf);
-	}, [fitZoom, size, box]);
+	}, [fitZoom, fitSize, box]);
 
 	useEffect(() => {
 		const el = viewportRef.current;
@@ -666,39 +752,76 @@ export function PlanPopup({ messages, onClose }: { messages: readonly PopupMessa
 		el.addEventListener("wheel", onWheel, { passive: false });
 		return () => el.removeEventListener("wheel", onWheel);
 	}, [fitZoom, box, size]);
-	// PHONE (Phase 3): two-finger pinch zooms around the fingers.
-	usePinchZoom(viewportRef, (factor, focus) => {
-		setView((v) => zoomedGraphView(v, factor, fitZoom, focus, box, size));
-		userAdjustedRef.current = true;
-	});
 
 	// Smooth zoom: the transform eases between states (CSS retargets from the
 	// current computed value, so chained wheel ticks stay fluid). Panning is
 	// per-frame — the transition is off while dragging or it rubber-bands.
+	// FORK (multi-session topics): defer pointer capture until pointer crosses
+	// tap slop (6px mouse/touch, 12px Apple Pencil) so zoomed-in node taps fire
+	// click cleanly while drags and 2-finger pinches suppress accidental clicks.
 	const [panning, setPanning] = useState(false);
-	const dragRef = useRef<{ px: number; py: number; x: number; y: number; moved: boolean } | null>(null);
+	const suppressClickUntilRef = useRef(0);
+	const dragRef = useRef<{ pointerId: number; slop: number; px: number; py: number; x: number; y: number; moved: boolean } | null>(null);
+	const cancelActiveDrag = () => {
+		const d = dragRef.current;
+		if (d) {
+			dragRef.current = null;
+			const el = viewportRef.current;
+			if (el) {
+				if (d.moved && el.hasPointerCapture?.(d.pointerId)) {
+					el.releasePointerCapture?.(d.pointerId);
+				}
+				el.classList.remove("cursor-grabbing");
+			}
+		}
+		setPanning(false);
+	};
+
+	// PHONE (Phase 3): two-finger pinch zooms around the fingers.
+	usePinchZoom(viewportRef, (factor, focus) => {
+		cancelActiveDrag();
+		suppressClickUntilRef.current = Date.now() + 350;
+		setView((v) => zoomedGraphView(v, factor, fitZoom, focus, box, size));
+		userAdjustedRef.current = true;
+	});
+
 	const startDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+		if (dragRef.current && dragRef.current.pointerId !== e.pointerId) {
+			// A second finger landed: cancel 1-finger pan so pinch owns the gesture cleanly.
+			cancelActiveDrag();
+			suppressClickUntilRef.current = Date.now() + 350;
+			return;
+		}
 		if (e.button !== 0) return;
-		if ((e.target as HTMLElement).closest("button")) return;
+		if ((e.target as Element).closest?.("button")) return;
 		if (atFloor) return;
-		dragRef.current = { px: e.clientX, py: e.clientY, x: view.x, y: view.y, moved: false };
-		setPanning(true);
-		e.currentTarget.classList.add("cursor-grabbing");
-		e.currentTarget.setPointerCapture(e.pointerId);
+		const slop = e.pointerType === "pen" ? 12 : 6;
+		dragRef.current = { pointerId: e.pointerId, slop, px: e.clientX, py: e.clientY, x: view.x, y: view.y, moved: false };
 	};
 	const moveDrag = (e: React.PointerEvent<HTMLDivElement>) => {
 		const d = dragRef.current;
-		if (!d) return;
-		d.moved = true;
+		if (!d || e.pointerId !== d.pointerId) return;
+		if (!d.moved) {
+			if (Math.hypot(e.clientX - d.px, e.clientY - d.py) < d.slop) return;
+			d.moved = true;
+			setPanning(true);
+			e.currentTarget.classList.add("cursor-grabbing");
+			e.currentTarget.setPointerCapture?.(e.pointerId);
+		}
 		setView((v) =>
 			v.zoom <= fitZoom + 1e-9 ? v : { ...v, x: d.x + (e.clientX - d.px), y: d.y + (e.clientY - d.py) },
 		);
 	};
 	const endDrag = (e: React.PointerEvent<HTMLDivElement>) => {
 		const d = dragRef.current;
-		if (d) {
-			dragRef.current = null;
-			if (d.moved) userAdjustedRef.current = true;
+		if (!d || e.pointerId !== d.pointerId) return;
+		dragRef.current = null;
+		if (d.moved) {
+			userAdjustedRef.current = true;
+			suppressClickUntilRef.current = Date.now() + 250;
+			if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+				e.currentTarget.releasePointerCapture?.(e.pointerId);
+			}
 		}
 		setPanning(false);
 		e.currentTarget.classList.remove("cursor-grabbing");
@@ -709,9 +832,21 @@ export function PlanPopup({ messages, onClose }: { messages: readonly PopupMessa
 	};
 	const fitView = () => {
 		userAdjustedRef.current = false;
-		if (!size.w || !size.h) return;
-		setView(fitGraphView(box, size, fitZoom));
+		if (!fitSize.w || !fitSize.h) return;
+		setView(fitGraphView(box, fitSize, fitZoom));
 	};
+
+	const disabledTopicNodeIds = useMemo(
+		() => (isTopicTab && topic?.advancingUnitId ? new Set(topic.tree.nodes.map((n) => n.id)) : undefined),
+		[isTopicTab, topic],
+	);
+	const handleTopicNodeClick = isTopicTab && topic
+		? (unitId: string) => {
+				if (Date.now() < suppressClickUntilRef.current) return;
+				if (topic.advancingUnitId) return;
+				topic.onSelectUnit(unitId);
+			}
+		: undefined;
 
 	const markerId = useId().replace(/[^a-zA-Z0-9-]/g, "");
 
@@ -732,16 +867,52 @@ export function PlanPopup({ messages, onClose }: { messages: readonly PopupMessa
 				if (e.target === e.currentTarget) onClose();
 			}}
 		>
-			<div className="mb-2 flex items-center gap-2">
-				<span className="text-sm font-medium">The plan</span>
-				<span className="text-xs text-muted-foreground">live — statuses derive from your check outcomes</span>
+			<div data-phone="plan-popup-head" className="mb-2 flex items-center gap-2">
+				<span data-phone="plan-popup-title" className="min-w-0 truncate text-sm font-medium">{isTopicTab && topic ? topic.title : "The plan"}</span>
+				<span data-phone="hide" className="text-xs text-muted-foreground">
+					{isTopicTab && topic
+						? (topic.advancingUnitId ? "opening session…" : "tap any unit to open or start that session")
+						: "live — statuses derive from your check outcomes"}
+				</span>
+				{topic && (
+					<div
+						data-testid="plan-popup-tabs"
+						data-phone="plan-popup-tabs"
+						className="flex shrink-0 items-center gap-0.5 rounded-md border border-border/60 bg-background p-0.5"
+					>
+						<button
+							type="button"
+							data-testid="plan-tab-session"
+							aria-pressed={activeTab === "session"}
+							onClick={() => switchTab("session")}
+							className={cn(
+								"cursor-pointer rounded-sm px-2 py-0.5 font-ui text-[11px] uppercase tracking-wider transition-colors",
+								activeTab === "session" ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
+							)}
+						>
+							This session
+						</button>
+						<button
+							type="button"
+							data-testid="plan-tab-topic"
+							aria-pressed={activeTab === "topic"}
+							onClick={() => switchTab("topic")}
+							className={cn(
+								"cursor-pointer rounded-sm px-2 py-0.5 font-ui text-[11px] uppercase tracking-wider transition-colors",
+								activeTab === "topic" ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
+							)}
+						>
+							Full topic
+						</button>
+					</div>
+				)}
 				<Hint label="Close" binding="escape" side="left">
 <button
 					type="button"
 					onClick={onClose}
 					aria-label="Close"
 					data-testid="plan-popup-close"
-					className="ml-auto rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+					className="ml-auto flex shrink-0 items-center justify-center rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
 				>
 					<XIcon className="size-4" />
 				</button>
@@ -749,6 +920,7 @@ export function PlanPopup({ messages, onClose }: { messages: readonly PopupMessa
 			</div>
 			<div
 				ref={viewportRef}
+				data-testid="plan-popup-viewport"
 				className={cn(
 					"relative min-h-0 flex-1 touch-none overflow-hidden rounded-xl border select-none",
 					atFloor ? "cursor-default" : "cursor-grab",
@@ -758,7 +930,7 @@ export function PlanPopup({ messages, onClose }: { messages: readonly PopupMessa
 				onPointerUp={endDrag}
 				onPointerCancel={endDrag}
 			>
-				{tree ? (
+				{shownTree ? (
 					<>
 						<div
 							className="absolute top-0 left-0 origin-top-left"
@@ -778,19 +950,36 @@ export function PlanPopup({ messages, onClose }: { messages: readonly PopupMessa
 						>
 							<PlanDiagram
 								layout={plan.layout}
-								nodes={tree.nodes}
-								edges={tree.edges}
-								statusOf={statusOf}
-								glowId={statuses?.current ?? null}
+								nodes={shownTree.nodes}
+								edges={shownTree.edges}
+								statusOf={shownStatusOf}
+								glowId={shownGlowId}
 								markerId={markerId}
 								pad={POPUP_PAD}
 								naturalSize
+								onNodeClick={handleTopicNodeClick}
+								disabledNodeIds={disabledTopicNodeIds}
 							/>
 						</div>
 						<PlanLayoutProbe probe={plan.probe} />
-						<div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-end justify-between p-2">
-							<span className="text-xs text-muted-foreground/60">Drag to pan · scroll to zoom</span>
-							<div className="flex gap-1">
+						<div data-phone="plan-popup-foot" className="pointer-events-none absolute inset-x-0 bottom-0 flex items-end justify-between gap-2 p-2">
+							{activeTab === "session" && onSplitRemaining ? (
+								<button
+									type="button"
+									data-testid="plan-split-remaining"
+									disabled={splitting}
+									onClick={onSplitRemaining}
+									className="pointer-events-auto flex min-w-0 cursor-pointer items-center gap-1.5 rounded-md border border-border/70 bg-card/85 px-2.5 py-1 font-ui text-xs text-foreground backdrop-blur transition-colors hover:bg-accent disabled:cursor-default disabled:opacity-40"
+								>
+									<ScissorsIcon className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+									<span className="truncate">
+										{splitting ? "Splitting…" : <>Split remaining<span data-phone="hide"> into next session</span></>}
+									</span>
+								</button>
+							) : (
+								<span data-phone="hide" className="text-xs text-muted-foreground/60">Drag to pan · scroll to zoom</span>
+							)}
+							<div className="ml-auto flex gap-1">
 								<Hint label="Zoom out" side="bottom">
 <button
 									type="button"

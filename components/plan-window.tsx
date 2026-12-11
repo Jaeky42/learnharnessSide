@@ -1,7 +1,7 @@
 "use client";
 
 import { useId, useMemo } from "react";
-import { derivedNodeStatus, derivePlanStatuses } from "@/src/core";
+import { derivedNodeStatus, derivePlanStatuses, type PlanTree } from "@/src/core"; // FORK (multi-session topics)
 import {
 	PlanDiagram,
 	PlanLayoutProbe,
@@ -38,14 +38,19 @@ const MARGIN_PAD = GRAPH_PAD + 16;
  *  always truthy, so gating on it alone left a phantom click target in
  *  the bottom-right whenever a question was pending with no plan
  *  (owner report, UI round 2026-10-01). */
-export function planExists(messages: readonly PopupMessage[]): boolean {
-	const tree = latestTree(messages);
+export function planExists(messages: readonly PopupMessage[], treeOverride?: PlanTree | null): boolean {
+	const latest = latestTree(messages);
+	const tree = treeOverride && (!latest || treeOverride.version > latest.version) ? treeOverride : (latest ?? treeOverride ?? null);
 	return !!tree && tree.nodes.length > 0;
 }
 
-export function PlanMarginalia({ messages }: { messages: readonly PopupMessage[] }) {
+export function PlanMarginalia({ messages, treeOverride }: { messages: readonly PopupMessage[]; treeOverride?: PlanTree | null }) {
 	const markerId = useId().replace(/[^a-zA-Z0-9-]/g, "");
-	const tree = useMemo(() => latestTree(messages), [messages]);
+	const tree = useMemo(() => {
+		const latest = latestTree(messages);
+		if (treeOverride && (!latest || treeOverride.version > latest.version)) return treeOverride;
+		return latest ?? treeOverride ?? null;
+	}, [messages, treeOverride]);
 	const statuses = useMemo(
 		() => (tree ? derivePlanStatuses(tree, messages as Parameters<typeof derivePlanStatuses>[1]) : null),
 		[tree, messages],

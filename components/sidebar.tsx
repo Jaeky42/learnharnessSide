@@ -488,6 +488,29 @@ function SessionsSidebar() {
 	const { directory, failure: folderFailure, clearFailure: clearFolderFailure, reportFailure: reportFolderFailure, change: changeFolders } = useSourceDirectory(open);
 	const organization = directory?.organization;
 	const { openFolders, setOpen: setFolderOpen } = useOpenFolders();
+	// FORK (multi-session topics): auto-expand the active Topic folder once per folder id on mount/navigation.
+	const activeChatId = pathname.startsWith("/chat/") && pathname !== "/chat/new" ? decodeURIComponent(pathname.slice("/chat/".length)) : null;
+	const autoExpandedTopicRef = useRef<string | null>(null);
+	useEffect(() => {
+		if (!activeChatId || !organization) return;
+		const placedId = placementOf(organization, activeChatId)?.folderId ?? null;
+		const topicFolder =
+			(placedId ? organization.folders.find((f) => f.id === placedId && f.topic !== undefined) : undefined) ??
+			organization.folders.find((f) => f.topic !== undefined && Object.values(f.topic.unitSessions).includes(activeChatId));
+		if (!topicFolder) {
+			autoExpandedTopicRef.current = null;
+			return;
+		}
+		if (autoExpandedTopicRef.current === topicFolder.id) return;
+		autoExpandedTopicRef.current = topicFolder.id;
+		const seen = new Set<string>();
+		let cur: string | null = topicFolder.id;
+		while (cur !== null && !seen.has(cur)) {
+			seen.add(cur);
+			setFolderOpen(cur, true);
+			cur = organization.folders.find((f) => f.id === cur)?.parentId ?? null;
+		}
+	}, [activeChatId, organization, setFolderOpen]);
 	const searching = query.trim() !== "";
 	// Search shows every folder open; collapsing one there affects only that
 	// search, never the remembered open/closed state.

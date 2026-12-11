@@ -1,4 +1,7 @@
 import type { ChatKind } from "./contracts/chat.ts";
+// FORK (multi-session topics)
+import type { TopicMeta } from "./contracts/topic.ts";
+import { isTopicMeta } from "./topic.ts";
 
 /** Source organization is presentation metadata, never graph/extraction identity.
  * A source has one parent; folders have stable IDs independent of names/paths. */
@@ -9,6 +12,8 @@ export interface SourceFolder {
 	createdAt: string;
 	/** Original picker-relative directory, retained through renames/moves. */
 	importPath?: string;
+	// FORK (multi-session topics): folder-owned unit dependency DAG and session mapping.
+	topic?: TopicMeta;
 }
 export interface SourcePlacement {
 	folderId: string | null;
@@ -77,7 +82,9 @@ export function parseSourceOrganization(raw: unknown): SourceOrganization {
 	for (const f of r.folders) {
 		if (!f || typeof f.id !== "string" || !f.id || ids.has(f.id) || typeof f.name !== "string" || !f.name.trim()
 			|| (f.parentId !== null && typeof f.parentId !== "string") || typeof f.createdAt !== "string"
-			|| (f.importPath !== undefined && typeof f.importPath !== "string")) return fail();
+			|| (f.importPath !== undefined && typeof f.importPath !== "string")
+			// FORK (multi-session topics)
+			|| (f.topic !== undefined && !isTopicMeta(f.topic))) return fail();
 		ids.add(f.id);
 	}
 	const state = r as SourceOrganization;

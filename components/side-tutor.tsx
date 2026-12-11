@@ -631,12 +631,14 @@ export function SideTutor({ chatId, messages, side, dictation, openRequest = 0, 
 	const bubbleStyle = (phone
 		? anchor.place === "above-dock"
 			? { top: anchor.top }
-			: {}
+			: anchor.topClearance !== undefined
+				? { top: anchor.topClearance }
+				: {}
 		: onDock
 			? { right: BUBBLE_EDGE_GAP, bottom: `calc(100% + ${BUBBLE_BAR_GAP}px)`, WebkitAppRegion: "no-drag" }
 			: overSurface
 				? { right: anchor.right + BUBBLE_EDGE_GAP, bottom: BUBBLE_BAR_GAP, WebkitAppRegion: "no-drag", ...raised }
-				: { right: anchor.right + BUBBLE_EDGE_GAP, top: `calc(${BUBBLE_TOP}px + var(--lh-tablet-top, 0px))`, WebkitAppRegion: "no-drag" }) as React.CSSProperties;
+				: { right: anchor.right + BUBBLE_EDGE_GAP, top: `calc(${BUBBLE_TOP + (anchor.topClearance ?? 0)}px + var(--lh-tablet-top, 0px))`, WebkitAppRegion: "no-drag" }) as React.CSSProperties;
 	// The dock lets clicks through to the lesson; the bubble takes its own.
 	const bubblePosition = onDock ? "absolute" : "fixed";
 	const atBubblePlace = (node: React.ReactElement) => (onDock && anchor.dock ? createPortal(node, anchor.dock) : node);

@@ -13,11 +13,13 @@ import { createHash } from "node:crypto";
 import { PATHS } from "../../config.ts";
 import { emit } from "../core/events.ts";
 import type { ChatStore } from "../core/ports.ts";
-import type { ChatRecord, ChatSettings, ChatSummary, ExtractionRunUsage, ImageSnapshot, PlanTree, SideChatThread, TurnUsage } from "../core/contracts.ts";
+import type { ChatRecord, ChatSettings, ChatSummary, ChatTopicLink, ExtractionRunUsage, ImageSnapshot, PlanTree, SideChatThread, TurnUsage } from "../core/contracts.ts";
 import { CURRENT_CHAT_VERSION } from "../core/contracts.ts";
 import type { LhMessage } from "../core/native-messages.ts";
 import { activeProblemOf, danglingQuestionOf } from "../core/native-messages.ts";
 import { phaseAt3Lh } from "../core/phases.ts";
+// FORK (multi-session topics)
+import { compactionCountOf } from "../core/topic.ts";
 import { removeLeftoverTemps, writeFileAtomicSync } from "./atomic-write.ts";
 
 function chatFile(id: string): string {
@@ -105,7 +107,8 @@ export function chatStamp(id: string): string | null {
 
 /** The session list's row for one record (null when its projection fails). */
 function summarize(record: ChatRecord): ChatSummary | null {
-	const { messages, tree, turns, extractions, imageSnapshots: _imageSnapshots, sideChats: _sideChats, ...summary } = record;
+	// FORK (multi-session topics): destructure topicLink out so handoffBrief never leaks into GET /api/chats.
+	const { messages, tree, turns, extractions, imageSnapshots: _imageSnapshots, sideChats: _sideChats, topicLink: _topicLink, ...summary } = record;
 	// Per-record isolation (Wave B): a record whose messages fail the
 	// projection (e.g. pre-Wave-B UIMessage-format scratch — the
 	// zero-back-compat wipe makes these "corrupt") must not blank the
@@ -132,6 +135,11 @@ function summarize(record: ChatRecord): ChatSummary | null {
 			// "Problem waiting"); false on teaching sessions, which
 			// have no problem tool.
 			pendingProblem: activeProblemOf(messages) !== null,
+			// FORK (multi-session topics)
+			...(record.topicLink?.folderId ? { topicFolderId: record.topicLink.folderId } : {}),
+			...(record.topicLink?.unitId ? { topicUnitId: record.topicLink.unitId } : {}),
+			...(typeof record.topicLink?.order === "number" ? { topicOrder: record.topicLink.order } : {}),
+			compactionCount: compactionCountOf(messages),
 		};
 	} catch (err) {
 		console.error(`[chat ${summary.id}] summary projection failed:`, err);
@@ -295,6 +303,17 @@ function updateSideChats(id: string, update: (threads: SideChatThread[]) => Side
 	return next;
 }
 
+// FORK (multi-session topics): persist or clear per-chat topic linkage without bumping updatedAt.
+function saveTopicLink(id: string, topicLink: ChatTopicLink | undefined): void {
+	const record = getChat(id);
+	if (!record) throw new Error(`Chat not found: ${id}`);
+	if (topicLink !== undefined) record.topicLink = topicLink;
+	else delete record.topicLink;
+	writeChat(record);
+	emit("chats-changed", {});
+	emit("record-changed", { chatId: id });
+}
+
 export const chatStore: ChatStore = {
 	createChat,
 	getChat,
@@ -308,4 +327,5 @@ export const chatStore: ChatStore = {
 	appendTurnUsage,
 	appendExtractionUsage,
 	updateSideChats,
+	saveTopicLink,
 };

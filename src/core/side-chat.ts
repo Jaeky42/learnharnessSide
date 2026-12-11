@@ -454,8 +454,16 @@ function problemMarkdown(args: { statement?: unknown } | undefined, open: boolea
  * thinking, answered/open questions and practice problems render; other
  * tool traffic and scaffolding markers do not.
  */
-export function sideChatLessonDocument(messages: readonly LhMessage[]): string {
+export function sideChatLessonDocument(
+	messages: readonly LhMessage[],
+	// FORK (multi-session topics): optional cross-session topic handoff brief for the Side Tutor.
+	options?: { topicHandoffBrief?: string },
+): string {
 	const blocks: string[] = [];
+	const topicBrief = options?.topicHandoffBrief?.trim();
+	if (topicBrief) {
+		blocks.push(`### Earlier sessions in this topic\n\n${topicBrief}`);
+	}
 	let start = 0;
 	const marker = activeCompactionOf(messages);
 	if (marker) {

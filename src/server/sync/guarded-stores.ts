@@ -56,6 +56,7 @@ export function guardChatStore(inner: ChatStore, holds: (chatId: string) => bool
 			const record = inner.getChat(id);
 			return record ? record.sideChats ?? [] : null;
 		},
+		saveTopicLink(id, topicLink) { if (!held("a topic link", id)) inner.saveTopicLink?.(id, topicLink); },
 	};
 }
 

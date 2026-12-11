@@ -43,6 +43,9 @@ export default async function ChatPage({
 			// attach (busy shimmer + poll), never resurrect the stale record.
 			initiallyInFlight={isTurnRunning(chat.id)}
 			initiallyCompacting={compactionInFlight(chat.id)}
+			// FORK (multi-session topics): hydrate topic link and plan tree on SSR load.
+			initialTopicLink={chat.topicLink}
+			initialTree={chat.tree}
 		/>
 	);
 }
