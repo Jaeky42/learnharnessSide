@@ -403,6 +403,11 @@ Status: **Phases 1–4 done (server mode, sign-in on the server, phone layouts, 
   - `inline-auto-artifacts.test.tsx`, `inline-auto-artifacts-server.test.ts`, `demos.test.tsx`, `artifact-theme-default.test.tsx`, `artifact-ui.test.ts`, `jobs.test.ts` (133/133 pass), plus Gate 2 independent verification across `sign-out-storage`, `sync-inert`, `plugin-api-reference`, `check-blank-space`, `rest-on-open`, and `dock-touch-reveal` (100/100 pass);
   - `npm run typecheck`, `npm run lint`, `npm run build`, `node scripts/build-server.mjs`, and `node scripts/smoke-server.mjs` (all exit 0);
   - live standalone server browser verification at Desktop (`1280x800`) and iPhone (`390x664`) viewports confirming inline demo + figure rendering above a folded waiting `check`, pre-answer `Invert colors` reload persistence, zero post-answer duplicate cards, and zero horizontal overflow.
-- **Shipped** at the owner's word ("yes commit and push"), fast-forwarding both `claude/pensive-goldberg-7dty2m` (server image `:dev` + auto-deploy to the owner's VPS) and `side-tutor` (Windows auto-update release `0.8.<run>` + `:latest`) from `9bed370`.
-- **Way back:** the server image tagged `dev-48579df` and Windows release `0.8.59`, or `git revert` of the ship commit. No stored format version or sync protocol changed.
+- **Shipped** at the owner's word ("yes commit and push"), fast-forwarding both `claude/pensive-goldberg-7dty2m` and `side-tutor` from `9bed370` to `742d5f5`. No file under `deploy/` changed.
+- **The workflows' results:**
+  - **Windows**, "Side Tutor Windows build" run 60 on `side-tutor` (`742d5f5`): succeeded and published **release 0.8.60** (`LearnHarness-Side-Tutor-0.8.60-x64-setup.exe`, `.blockmap`, `latest.yml`).
+  - **Server image on `claude/pensive-goldberg-7dty2m`**, run 147 (`742d5f5`): quality, image build + smoke + 111-case multi-account crossing tests, and GHCR `:dev` (`dev-742d5f5`) publish all succeeded. The `deploy` job updated the owner's server over SSH: `files: ok`, `update: ok`, `site: answers`, `result: ok`.
+  - **Server image on `side-tutor`**, run 148 (`:latest`): attempt 1 hit the known upstream `plugins/coding-questions/tests/runner.test.ts` `assertDead` timing race (passed in run 147 on the same commit) and was re-triggered (`gh run rerun --failed`).
+- **Way back:** the server image tagged `dev-48579df` and Windows release `0.8.59`, or `git revert 742d5f5`. No stored format version or sync protocol changed.
 - **The owner's word:** asked whether demos can auto-load on completion before a question is answered; chose `demo` + `visual` scope and inline expansion at the original dispatch box; approved `implementation_plan.md`; approved push with "yes commit and push".
+
