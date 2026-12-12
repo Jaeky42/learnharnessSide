@@ -21,8 +21,8 @@ const DEFAULT_DISCOVERED_THINKING_MAP = {
 	low: "low",
 	medium: "medium",
 	high: "high",
-	xhigh: "xhigh",
-	max: "xhigh",
+	xhigh: null,
+	max: null,
 } as const;
 
 export const RETIRED_ANTIGRAVITY_MODELS: ReadonlySet<string> = new Set([
@@ -30,42 +30,57 @@ export const RETIRED_ANTIGRAVITY_MODELS: ReadonlySet<string> = new Set([
 	"gemini-3.8-flash",
 ]);
 
+/**
+ * Curated Gemini models and their exact `agy acp` `thought_level` options
+ * (verified against `agy` v1.5.29 `session/set_config_option`):
+ *   - gemini-4-neon:     low, medium, high, xhigh
+ *   - gemini-4-carbon:   low, medium, high
+ *   - gemini-4-hydrogen: low, medium, high, xhigh
+ *   - gemini-3.1-pro:    low, high
+ *   - gemini-3.7-flash:  low, medium, high
+ *   - gemini-3.6-flash:  low, medium, high
+ *
+ * NOTE: `getSupportedThinkingLevels(model)` in `@earendil-works/pi-ai` treats
+ * every non-null entry in `thinkingLevelMap` as a selectable UI effort level;
+ * unsupported levels MUST be `null` (clamping uses `clampThinkingLevel`).
+ */
 export const ANTIGRAVITY_MODELS: readonly Model<Api>[] = [
 	{
 		...SHARED_MODEL_FIELDS,
 		id: "gemini-4-neon",
 		name: "Gemini 4 Neon",
-		thinkingLevelMap: { off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "xhigh" },
+		thinkingLevelMap: { off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: null },
 	},
 	{
 		...SHARED_MODEL_FIELDS,
 		id: "gemini-4-carbon",
 		name: "Gemini 4 Carbon",
-		thinkingLevelMap: { off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: "high", max: "high" },
+		maxTokens: 32_768,
+		thinkingLevelMap: { off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: null, max: null },
 	},
 	{
 		...SHARED_MODEL_FIELDS,
 		id: "gemini-4-hydrogen",
 		name: "Gemini 4 Hydrogen",
-		thinkingLevelMap: { off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "xhigh" },
+		thinkingLevelMap: { off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: null },
 	},
 	{
 		...SHARED_MODEL_FIELDS,
 		id: "gemini-3.1-pro",
 		name: "Gemini 3.1 Pro",
-		thinkingLevelMap: { off: null, minimal: null, low: "low", medium: "high", high: "high", xhigh: "high", max: "high" },
+		thinkingLevelMap: { off: null, minimal: null, low: "low", medium: null, high: "high", xhigh: null, max: null },
 	},
 	{
 		...SHARED_MODEL_FIELDS,
 		id: "gemini-3.7-flash",
 		name: "Gemini 3.7 Flash",
-		thinkingLevelMap: { off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: "high", max: "high" },
+		thinkingLevelMap: { off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: null, max: null },
 	},
 	{
 		...SHARED_MODEL_FIELDS,
 		id: "gemini-3.6-flash",
 		name: "Gemini 3.6 Flash",
-		thinkingLevelMap: { off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: "high", max: "high" },
+		thinkingLevelMap: { off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: null, max: null },
 	},
 ];
 
@@ -90,14 +105,38 @@ export function recordDiscoveredAntigravityModels(options: readonly { value: str
 		const lower = id.toLowerCase();
 		if (!lower.startsWith("gemini-")) continue;
 		if (CURATED_IDS.has(lower) || RETIRED_ANTIGRAVITY_MODELS.has(lower)) continue;
-		const displayName = typeof option.name === "string" && option.name.trim() ? option.name.trim() : id;
+		const existing = map.get(id);
+		const displayName = typeof option.name === "string" && option.name.trim() ? option.name.trim() : existing?.name ?? id;
 		map.set(id, {
 			...SHARED_MODEL_FIELDS,
+			...(existing ? { reasoning: existing.reasoning, thinkingLevelMap: existing.thinkingLevelMap } : { thinkingLevelMap: { ...DEFAULT_DISCOVERED_THINKING_MAP } }),
 			id,
 			name: displayName,
-			thinkingLevelMap: { ...DEFAULT_DISCOVERED_THINKING_MAP },
 		});
 	}
+}
+
+/** Sync a dynamically discovered model's `thinkingLevelMap` with the live `thought_level` options returned by `agy acp`. */
+export function recordDiscoveredAntigravityThinkingLevels(modelId: string, advertisedValues: readonly string[]): void {
+	const map = discoveredMap();
+	const existing = map.get(modelId);
+	if (!existing) return;
+	const set = new Set(advertisedValues.map((v) => v.trim().toLowerCase()).filter(Boolean));
+	const nextMap = {
+		off: null,
+		minimal: set.has("minimal") ? "minimal" : null,
+		low: set.has("low") ? "low" : null,
+		medium: set.has("medium") ? "medium" : null,
+		high: set.has("high") ? "high" : null,
+		xhigh: set.has("xhigh") ? "xhigh" : null,
+		max: set.has("max") ? "max" : null,
+	};
+	const hasAdjustable = Object.values(nextMap).some((v) => v !== null);
+	map.set(modelId, {
+		...existing,
+		reasoning: hasAdjustable,
+		thinkingLevelMap: nextMap,
+	});
 }
 
 export function getAntigravityModels(): readonly Model<Api>[] {

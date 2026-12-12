@@ -2,6 +2,7 @@ import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 
 import {
+	clampThinkingLevel,
 	createAssistantMessageEventStream,
 	type Api,
 	type AssistantMessage,
@@ -39,7 +40,7 @@ import {
 import { createAgentFiles, LEARNHARNESS_AGENT_NAME, removeAgentFiles, type AntigravityTurnFiles } from "./agent-files.ts";
 import { AntigravityError } from "./constants.ts";
 import { AntigravityLaunchError, createAntigravityLauncher, type RunAntigravity } from "./launch.ts";
-import { recordDiscoveredAntigravityModels } from "./provider.ts";
+import { recordDiscoveredAntigravityModels, recordDiscoveredAntigravityThinkingLevels } from "./provider.ts";
 import { createToolBridge, type PendingToolCall, type ToolBridge } from "./tool-bridge.ts";
 import { toAntigravityInput, type AcpContentBlock } from "./transcript.ts";
 
@@ -55,14 +56,14 @@ const ABORT_MESSAGE = "Request was aborted";
 const START_FAILED_MESSAGE = "agy CLI failed to start";
 const NO_STOP_REASON_MESSAGE = "agy CLI ended the message without a stop reason";
 
-const EFFORT_SCALE = ["low", "medium", "high", "xhigh"] as const;
+const EFFORT_SCALE = ["low", "medium", "high", "xhigh", "max"] as const;
 const FALLBACK_EFFORTS: Record<ThinkingLevel, string> = {
 	minimal: "low",
 	low: "low",
 	medium: "medium",
 	high: "high",
 	xhigh: "xhigh",
-	max: "xhigh",
+	max: "max",
 };
 
 export function mapThinkingEffort(
@@ -71,12 +72,13 @@ export function mapThinkingEffort(
 	advertisedOptions?: readonly string[],
 ): string {
 	const requested: ThinkingLevel = level ?? "medium";
-	const mappedFromModel = model.thinkingLevelMap?.[requested];
+	const clamped = clampThinkingLevel(model, requested);
+	const mappedFromModel = clamped === "off" ? null : model.thinkingLevelMap?.[clamped];
 	const mapped = typeof mappedFromModel === "string"
 		? mappedFromModel
-		: mappedFromModel === null
+		: clamped === "off"
 			? "low"
-			: FALLBACK_EFFORTS[requested];
+			: FALLBACK_EFFORTS[clamped];
 
 	if (!advertisedOptions || advertisedOptions.length === 0) return mapped;
 	if (advertisedOptions.includes(mapped)) return mapped;
@@ -514,10 +516,13 @@ class AntigravityProcess implements LiveProcess {
 		}
 
 		const thoughtOption = findConfigOption(this.latestConfigOptions, "thought_level");
-		if (!Array.isArray(this.latestConfigOptions) || thoughtOption) {
-			const advertised = thoughtOption?.options
-				? flattenSelectOptions(thoughtOption.options).map((opt) => opt.value)
-				: undefined;
+		const advertised = thoughtOption?.options
+			? flattenSelectOptions(thoughtOption.options).map((opt) => opt.value)
+			: undefined;
+		if (Array.isArray(this.latestConfigOptions)) {
+			recordDiscoveredAntigravityThinkingLevels(model.id, advertised ?? []);
+		}
+		if (!Array.isArray(this.latestConfigOptions) || (thoughtOption && (!advertised || advertised.length > 0))) {
 			const chosenEffort = mapThinkingEffort(model, requestedReasoning, advertised);
 			await client.request<AcpSetConfigOptionResult>("session/set_config_option", {
 				sessionId: this.acpSessionId,

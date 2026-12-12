@@ -17,7 +17,7 @@ const { ANTIGRAVITY_MINIMUM_VERSION, ANTIGRAVITY_PROVIDER } = await import("../s
 const { newCompactionMarker } = await import("../src/core/compaction.ts");
 const { ANTIGRAVITY_API } = await import("../src/agent/antigravity/constants.ts");
 const { antigravityAvailable, antigravityBackgroundAllowed, antigravityEnabled } = await import("../src/server/antigravity-config.ts");
-const { createAntigravityLogin } = await import("../src/server/antigravity-login.ts");
+const { createAntigravityLogin, parseAntigravityAccount } = await import("../src/server/antigravity-login.ts");
 const { antigravityControlResponse, antigravityOpenResponse, antigravityStatusResponse } = await import("../src/server/antigravity-http.ts");
 const { GET: routeGet, POST: routePost } = await import("../app/api/antigravity/route.ts");
 const { GET: routeOpenGet } = await import("../app/api/antigravity/open/route.ts");
@@ -63,7 +63,11 @@ if (args === "--version") {
 	process.exit(0);
 }
 if (args === "login --status") {
-	process.exit(process.env.FAKE_SIGNED_IN === "1" ? 0 : 1);
+	if (process.env.FAKE_SIGNED_IN === "1") {
+		if (process.env.FAKE_ACCOUNT) console.log("Signed in as " + process.env.FAKE_ACCOUNT + ".");
+		process.exit(0);
+	}
+	process.exit(1);
 }
 if (args === "logout") {
 	console.log("Logged out");
@@ -281,9 +285,10 @@ describe("catalog, pricing, keys, side context budget & background consent wirin
 		};
 		const dto = toModelDto(placeholder);
 		assert.equal(dto.cost, null);
-		assert.equal(dto.contextWindow, null);
-		assert.equal(dto.maxTokens, null);
+		assert.equal(dto.contextWindow, 1_000_000);
+		assert.equal(dto.maxTokens, 64_000);
 
+		const savedProvider = piModels().getProvider(ANTIGRAVITY_PROVIDER);
 		piModels().setProvider(createProvider({
 			id: ANTIGRAVITY_PROVIDER,
 			name: "Google Antigravity",
@@ -294,10 +299,11 @@ describe("catalog, pricing, keys, side context budget & background consent wirin
 		try {
 			await withTempBin(true, () => {
 				writeSettings({ version: 1, antigravity: { enabled: true } });
-				assert.equal(catalogContextLimits().has(`${ANTIGRAVITY_PROVIDER}:gemini-3-pro`), false);
+				assert.equal(catalogContextLimits().get(`${ANTIGRAVITY_PROVIDER}:gemini-3-pro`), 1_000_000);
 			});
 		} finally {
-			piModels().deleteProvider(ANTIGRAVITY_PROVIDER);
+			if (savedProvider) piModels().setProvider(savedProvider);
+			else piModels().deleteProvider(ANTIGRAVITY_PROVIDER);
 		}
 
 		assert.equal(callCost({ inputTokens: 1000, outputTokens: 200 }, `${ANTIGRAVITY_PROVIDER}:gemini-3-pro`), null);
@@ -309,7 +315,10 @@ describe("catalog, pricing, keys, side context budget & background consent wirin
 			steps: [{ inputTokens: 1000, outputTokens: 200, cacheReadTokens: undefined, cacheWriteTokens: undefined, reasoningTokens: undefined }],
 		};
 		assert.equal(turnCost(turn), null);
-		assert.equal(sessionCost({ turns: [turn] }).unpriced, 1);
+		const sessionPricing = sessionCost({ turns: [turn] });
+		assert.equal(sessionPricing.unpriced, 0);
+		assert.equal(sessionPricing.subscription, 1);
+		assert.deepEqual(sessionPricing.subscriptionProviders, ["Google Antigravity"]);
 		assert.equal(jobCost({ usage: { model: `${ANTIGRAVITY_PROVIDER}:gemini-3-pro`, inputTokens: 1000, outputTokens: 200, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, steps: 1 } }), null);
 	});
 
@@ -382,7 +391,13 @@ describe("unified Desktop + VPS Antigravity login manager", () => {
 		assert.equal(outRes.ok, false);
 		if (!outRes.ok) assert.match(outRes.error, /v1\.5\.17\+ is required/);
 
-		const signedIn = makeDeps({ isServer: false, env: { FAKE_SIGNED_IN: "1" } });
+		assert.equal(parseAntigravityAccount("Signed in as learner@gmail.com."), "learner@gmail.com");
+		assert.equal(parseAntigravityAccount("Signed in as Jane Learner (jane@example.org)."), "jane@example.org");
+		assert.equal(parseAntigravityAccount("Logged in as dev@school.edu."), "dev@school.edu");
+		assert.equal(parseAntigravityAccount("Signed in as Service Profile."), "Service Profile");
+		assert.equal(parseAntigravityAccount("Logged in."), null);
+
+		const signedIn = makeDeps({ isServer: false, env: { FAKE_SIGNED_IN: "1", FAKE_ACCOUNT: "Jane Learner (learner@gmail.com)" } });
 		const manager = createAntigravityLogin(signedIn.deps);
 		const connected = await manager.connect(false);
 		assert.equal(connected.ok, true);
@@ -391,11 +406,13 @@ describe("unified Desktop + VPS Antigravity login manager", () => {
 			assert.equal(connected.status.enabled, true);
 			assert.equal(connected.status.allowBackgroundUse, false);
 			assert.equal(connected.status.signedIn, true);
+			assert.equal(connected.status.account, "learner@gmail.com");
 			assert.equal(connected.status.login.phase, "done");
 		}
 		const disconnected = await manager.disconnect();
 		assert.equal(disconnected.enabled, false);
 		assert.equal(disconnected.allowBackgroundUse, false);
+		assert.equal(disconnected.account, "learner@gmail.com");
 		assert.ok(!signedIn.runs.some((args) => args[0] === "logout"), "Desktop disconnect must NOT call agy logout");
 	});
 

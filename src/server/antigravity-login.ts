@@ -107,13 +107,27 @@ function defaultRun(binary: string, args: string[]): Promise<{ code: number | nu
 				maxBuffer: 64 * 1024,
 				windowsHide: true,
 			},
-			(error, stdout) =>
+			(error, stdout, stderr) => {
+				const out = String(stdout);
+				const err = String(stderr);
 				resolve({
 					code: error ? (typeof error.code === "number" ? error.code : 1) : 0,
-					stdout: String(stdout),
-				}),
+					stdout: err ? (out ? `${out}\n${err}` : err) : out,
+				});
+			},
 		);
 	});
+}
+
+/** Extract the signed-in email or account identity printed by `agy login --status` without reading credential files. */
+export function parseAntigravityAccount(output: string): string | null {
+	const clean = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").trim();
+	if (!clean) return null;
+	const emailMatch = /\b([^\s()<>,"':;]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b/.exec(clean);
+	if (emailMatch?.[1]) return emailMatch[1].replace(/\.+$/, "");
+	const identityMatch = /(?:Signed|Logged)\s+in\s+as\s+([^\r\n]+?)\.?\s*$/im.exec(clean);
+	if (identityMatch?.[1]?.trim()) return identityMatch[1].trim();
+	return null;
 }
 
 async function installAntigravityOnServer(): Promise<boolean> {
@@ -246,13 +260,18 @@ export function createAntigravityLogin(overrides: Partial<AntigravityLoginDeps> 
 		};
 	}
 
-	async function checkSignedIn(binary: string | null = deps.binary()): Promise<boolean | null> {
-		if (!binary) return null;
-		const { code } = await deps.run(binary, ["login", "--status"]);
-		return code === 0;
+	async function checkAuthStatus(binary: string | null = deps.binary()): Promise<{ signedIn: boolean | null; account: string | null }> {
+		if (!binary) return { signedIn: null, account: null };
+		const { code, stdout } = await deps.run(binary, ["login", "--status"]);
+		if (code !== 0) return { signedIn: false, account: null };
+		return { signedIn: true, account: parseAntigravityAccount(stdout) };
 	}
 
-	function buildStatus(installation: AntigravityInstallationStatus, isSignedIn: boolean | null): AntigravityStatus {
+	async function checkSignedIn(binary: string | null = deps.binary()): Promise<boolean | null> {
+		return (await checkAuthStatus(binary)).signedIn;
+	}
+
+	function buildStatus(installation: AntigravityInstallationStatus, isSignedIn: boolean | null, account: string | null = null): AntigravityStatus {
 		const settings = deps.readSettings()?.antigravity;
 		return {
 			isServer: deps.isServer(),
@@ -261,6 +280,7 @@ export function createAntigravityLogin(overrides: Partial<AntigravityLoginDeps> 
 			installation,
 			installing: installPromise !== null,
 			signedIn: isSignedIn,
+			account: isSignedIn === true ? account : null,
 			login: view(),
 		};
 	}
@@ -269,8 +289,8 @@ export function createAntigravityLogin(overrides: Partial<AntigravityLoginDeps> 
 		const installing = installPromise !== null;
 		const installation = await deps.inspectInstallation();
 		const binary = installation.state === "not-found" || installing ? null : deps.binary();
-		const isSignedIn = binary ? await checkSignedIn(binary) : null;
-		return buildStatus(installation, isSignedIn);
+		const auth = binary ? await checkAuthStatus(binary) : { signedIn: null, account: null };
+		return buildStatus(installation, auth.signedIn, auth.account);
 	}
 
 	function startLoginProcess(binary: string): void {
@@ -438,15 +458,15 @@ export function createAntigravityLogin(overrides: Partial<AntigravityLoginDeps> 
 				error: `Antigravity CLI v${ANTIGRAVITY_MINIMUM_VERSION}+ is required (found v${inst.version}). Run agy update first.`,
 			};
 		}
-		const isSignedIn = await checkSignedIn(binary);
-		if (isSignedIn === true) {
+		const auth = await checkAuthStatus(binary);
+		if (auth.signedIn === true) {
 			if (attempt) end(attempt, "idle");
 			updateSettings({ enabled: true });
 			last = { phase: "done", error: null };
-			return { ok: true, status: buildStatus(inst, true) };
+			return { ok: true, status: buildStatus(inst, true, auth.account) };
 		}
 		startLoginProcess(binary);
-		return { ok: true, status: buildStatus(inst, false) };
+		return { ok: true, status: buildStatus(inst, false, null) };
 	}
 
 	function takeLink(token: string): string | null {

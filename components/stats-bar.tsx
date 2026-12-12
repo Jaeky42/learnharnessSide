@@ -7,9 +7,8 @@ import { ModelControl, catalogLimits, useModelCatalog } from "@/components/model
 import { usePopoverDismiss } from "@/components/popover-dismiss";
 import { INTERACTION_LAYER_Z_BASE } from "@/components/host-dialog";
 
-// FORK (antigravity): both CLI providers report live context windows and CLI billing.
 function isCliModel(model: string | undefined): boolean {
-	return !!model && (model.startsWith(`${CLAUDE_CODE_PROVIDER}:`) || model.startsWith(`${ANTIGRAVITY_PROVIDER}:`));
+	return !!model && model.startsWith(`${CLAUDE_CODE_PROVIDER}:`);
 }
 
 export function formatContextMeasurement(tokens: number | null, limit: number | null): string {
@@ -22,7 +21,9 @@ export function formatContextMeasurement(tokens: number | null, limit: number | 
 export function contextLimitForModel(model: string | undefined, limits: ReadonlyMap<string, number> | undefined,
 	cliWindow: ReturnType<typeof cliContextWindowOf> = null): number | null {
 	if (!model) return null;
-	if (isCliModel(model)) return cliWindow?.model === model ? cliWindow.tokens : null; // FORK (antigravity)
+	if (isCliModel(model)) return cliWindow?.model === model ? cliWindow.tokens : null;
+	// FORK (antigravity): prefer live ACP cliContextWindow when reported, else fall back to catalog 1M limit.
+	if (cliWindow?.model === model) return cliWindow.tokens;
 	return limits?.get(model) ?? null;
 }
 
@@ -98,7 +99,7 @@ export function StatsBar({
 	// otherwise "—" (never a fake $0.0000).
 	const pricedCount = turns.length - unpriced - subscription;
 	const providers = pricing?.subscriptionProviders ?? subscriptionLabels(turns.map((turn) => turn.model));
-	const cliBilled = turns.some((turn) => isCliModel(turn.model)); // FORK (antigravity)
+	const cliBilled = turns.some((turn) => isCliModel(turn.model));
 	const costLabel = planCostLabel(pricedCount > 0 ? cost : null, cliBilled ? [...providers, "CLI"] : providers);
 
 	return (
@@ -160,7 +161,8 @@ export function StatsBar({
 							{selectedModel?.startsWith(`${CLAUDE_CODE_PROVIDER}:`) && (
 								<p>Window reported by Claude Code; may be lower for auto-compaction.</p>
 							)}
-							{selectedModel?.startsWith(`${ANTIGRAVITY_PROVIDER}:`) && (
+							{/* FORK (antigravity): show live CLI window note only when ACP reported one for this model. */}
+							{selectedModel?.startsWith(`${ANTIGRAVITY_PROVIDER}:`) && cliContextWindow?.model === selectedModel && (
 								<p>Window reported by Google Antigravity CLI.</p>
 							)}
 							<div className="flex justify-between gap-2">

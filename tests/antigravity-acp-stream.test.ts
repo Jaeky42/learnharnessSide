@@ -38,6 +38,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { Type } from "typebox";
 
 import {
+	AcpClient,
 	flattenSelectOptions,
 	isPermissionAllowed,
 	selectPermissionOutcome,
@@ -345,24 +346,50 @@ test("provider exposes curated 6 Gemini models with 1M context, 64K maxTokens, z
 		["Gemini 4 Neon", "Gemini 4 Carbon", "Gemini 4 Hydrogen", "Gemini 3.1 Pro", "Gemini 3.7 Flash", "Gemini 3.6 Flash"],
 	);
 
+	const expectedLevels: Record<string, string[]> = {
+		"gemini-4-neon": ["low", "medium", "high", "xhigh"],
+		"gemini-4-carbon": ["low", "medium", "high"],
+		"gemini-4-hydrogen": ["low", "medium", "high", "xhigh"],
+		"gemini-3.1-pro": ["low", "high"],
+		"gemini-3.7-flash": ["low", "medium", "high"],
+		"gemini-3.6-flash": ["low", "medium", "high"],
+	};
+
 	for (const model of models) {
 		assert.equal(model.contextWindow, 1_048_576);
-		assert.equal(model.maxTokens, 65_536);
+		assert.equal(model.maxTokens, model.id === "gemini-4-carbon" ? 32_768 : 65_536);
 		assert.deepEqual(model.input, ["text", "image"]);
 		assert.deepEqual(model.cost, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
 		assert.equal(model.reasoning, true);
-		assert.deepEqual(getSupportedThinkingLevels(model), ["low", "medium", "high", "xhigh", "max"]);
+		assert.deepEqual(getSupportedThinkingLevels(model), expectedLevels[model.id], `supported levels for ${model.id}`);
 		assert.equal(clampThinkingLevel(model, "off"), "low");
 		assert.equal(clampThinkingLevel(model, "minimal"), "low");
 	}
 
+	// Verify exact clamping and wire effort resolution across every model family.
+	assert.equal(clampThinkingLevel(getModel("gemini-3.1-pro"), "medium"), "high");
+	assert.equal(clampThinkingLevel(getModel("gemini-3.1-pro"), "xhigh"), "high");
+	assert.equal(clampThinkingLevel(getModel("gemini-4-carbon"), "xhigh"), "high");
+	assert.equal(clampThinkingLevel(getModel("gemini-4-carbon"), "max"), "high");
+	assert.equal(clampThinkingLevel(getModel("gemini-4-neon"), "max"), "xhigh");
+	assert.equal(clampThinkingLevel(getModel("gemini-4-hydrogen"), "max"), "xhigh");
+
+	assert.equal(mapThinkingEffort(getModel("gemini-3.1-pro"), "low"), "low");
 	assert.equal(mapThinkingEffort(getModel("gemini-3.1-pro"), "medium"), "high");
+	assert.equal(mapThinkingEffort(getModel("gemini-3.1-pro"), "high"), "high");
+	assert.equal(mapThinkingEffort(getModel("gemini-3.1-pro"), "xhigh"), "high");
+	assert.equal(mapThinkingEffort(getModel("gemini-3.1-pro"), undefined), "high");
+	assert.equal(mapThinkingEffort(getModel("gemini-4-neon"), "xhigh"), "xhigh");
 	assert.equal(mapThinkingEffort(getModel("gemini-4-neon"), "max"), "xhigh");
+	assert.equal(mapThinkingEffort(getModel("gemini-4-hydrogen"), "xhigh"), "xhigh");
 	assert.equal(mapThinkingEffort(getModel("gemini-4-carbon"), "xhigh"), "high");
+	assert.equal(mapThinkingEffort(getModel("gemini-3.7-flash"), "xhigh"), "high");
+	assert.equal(mapThinkingEffort(getModel("gemini-3.6-flash"), "max"), "high");
 	assert.equal(mapThinkingEffort(getModel("gemini-4-neon"), "medium", ["low", "high"]), "high");
+	assert.equal(mapThinkingEffort(getModel("gemini-4-neon"), "xhigh", ["low", "medium", "high"]), "high");
 });
 
-test("provider auth resolves without keys and dynamically discovers new gemini-* models while excluding retired/non-gemini ones", async (t) => {
+test("provider auth resolves without keys and dynamically discovers new gemini-* models and their live thought_level options", async (t) => {
 	clearDiscoveredModels();
 	t.after(clearDiscoveredModels);
 
@@ -394,16 +421,34 @@ test("provider auth resolves without keys and dynamically discovers new gemini-*
 		"gemini-4-plasma",
 	]);
 	assert.equal(collection.getAllModels(ANTIGRAVITY_PROVIDER).length, 7);
-	assert.equal(collection.getModel(ANTIGRAVITY_PROVIDER, "gemini-4-plasma")?.name, "Gemini 4 Plasma");
+	const plasmaInitial = collection.getModel(ANTIGRAVITY_PROVIDER, "gemini-4-plasma")!;
+	assert.equal(plasmaInitial.name, "Gemini 4 Plasma");
+	assert.deepEqual(getSupportedThinkingLevels(plasmaInitial), ["low", "medium", "high"]);
+
+	// Dynamic thought_level update syncs discovered model's supported levels without losing custom map on re-discovery.
+	const { recordDiscoveredAntigravityThinkingLevels } = await import("../src/agent/antigravity/provider.ts");
+	recordDiscoveredAntigravityThinkingLevels("gemini-4-plasma", ["low", "medium", "high", "xhigh", "max"]);
+	recordDiscoveredAntigravityModels([{ value: "gemini-4-plasma", name: "Gemini 4 Plasma" }]);
+	const plasmaUpdated = collection.getModel(ANTIGRAVITY_PROVIDER, "gemini-4-plasma")!;
+	assert.deepEqual(getSupportedThinkingLevels(plasmaUpdated), ["low", "medium", "high", "xhigh", "max"]);
 });
 
-test("piModels registers antigravity provider and piEngineForSpec resolves it", () => {
+test("piModels registers antigravity provider and piEngineForSpec clamps unsupported levels per model", () => {
 	const provider = piModels().getProvider(ANTIGRAVITY_PROVIDER);
 	assert.ok(provider);
-	const engine = piEngineForSpec({ provider: ANTIGRAVITY_PROVIDER, id: "gemini-4-neon", thinkingLevel: "xhigh" });
-	assert.equal(engine.model.provider, ANTIGRAVITY_PROVIDER);
-	assert.equal(engine.model.id, "gemini-4-neon");
-	assert.equal(engine.level, "xhigh");
+	const neon = piEngineForSpec({ provider: ANTIGRAVITY_PROVIDER, id: "gemini-4-neon", thinkingLevel: "xhigh" });
+	assert.equal(neon.model.provider, ANTIGRAVITY_PROVIDER);
+	assert.equal(neon.model.id, "gemini-4-neon");
+	assert.equal(neon.level, "xhigh");
+
+	const carbon = piEngineForSpec({ provider: ANTIGRAVITY_PROVIDER, id: "gemini-4-carbon", thinkingLevel: "xhigh" });
+	assert.equal(carbon.level, "high");
+
+	const pro31 = piEngineForSpec({ provider: ANTIGRAVITY_PROVIDER, id: "gemini-3.1-pro", thinkingLevel: "medium" });
+	assert.equal(pro31.level, "high");
+
+	const pro31Default = piEngineForSpec({ provider: ANTIGRAVITY_PROVIDER, id: "gemini-3.1-pro" });
+	assert.equal(pro31Default.level, "low");
 });
 
 // ─── Agent Files & Transcript Tests ──────────────────────────────────────────
@@ -1278,3 +1323,68 @@ test("optional real agy binary smoke test drives offline mock Gemini SSE + loopb
 	assert.equal(spawns, 1, "real agy process should resume without respawning");
 	await once(children[0]!, "exit", { signal: AbortSignal.timeout(3000) });
 });
+
+test("real agy acp advertises and accepts the exact supported effort levels declared for every curated Gemini model", { skip: !REAL_AGY && "agy binary not installed" }, async (t) => {
+	if (!REAL_AGY) return;
+	const home = mkdtempSync(join(tmpdir(), "antigravity-real-efforts-"));
+	t.after(() => rmSync(home, { recursive: true, force: true }));
+
+	const child = spawn(REAL_AGY, ["acp", "--process-per-session", "--include-default-customizations=false", "--disable-telemetry"], {
+		cwd: home,
+		env: {
+			...process.env,
+			HOME: home,
+			XDG_CONFIG_HOME: join(home, ".config"),
+			GEMINI_API_KEY: "offline-effort-parity-key",
+		},
+		stdio: ["pipe", "pipe", "pipe"],
+		windowsHide: true,
+		shell: false,
+	}) as ChildProcessWithoutNullStreams;
+	t.after(() => child.kill("SIGKILL"));
+
+	const client = new AcpClient(child, {
+		harnessToolNames: new Set(),
+		onUpdate: () => {},
+		onMalformedOutput: (err) => assert.fail(err.message),
+	});
+
+	await client.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
+	await client.request("authenticate", { methodId: "gemini-api-key" });
+	const newSession = await client.request<{ sessionId: string; configOptions: Array<{ id: string; category?: string; options?: Array<{ value: string }> }> }>("session/new", {
+		cwd: home,
+		mcpServers: [],
+	});
+	const modelOpt = newSession.configOptions.find((o) => o.id === "model" || o.category === "model")!;
+	assert.ok(modelOpt, "model configOption present");
+
+	for (const model of ANTIGRAVITY_MODELS) {
+		const setModel = await client.request<{ configOptions: Array<{ id: string; category?: string; currentValue?: string; options?: Array<{ value: string }> }> }>("session/set_config_option", {
+			sessionId: newSession.sessionId,
+			configId: modelOpt.id,
+			value: model.id,
+		});
+		const thoughtOpt = setModel.configOptions.find((o) => o.id === "thought_level" || o.category === "thought_level")!;
+		assert.ok(thoughtOpt, `thought_level configOption present for ${model.id}`);
+		const liveLevels = (thoughtOpt.options ?? []).map((o) => o.value);
+		const declaredLevels = getSupportedThinkingLevels(model);
+		assert.deepEqual(declaredLevels, liveLevels, `${model.id} declared levels must match real agy acp thought_level options`);
+
+		for (const level of declaredLevels) {
+			if (level === "off") assert.fail(`${model.id} should not expose "off"`);
+			const mapped = mapThinkingEffort(model, level, liveLevels);
+			assert.equal(mapped, level);
+			const setThought = await client.request<{ configOptions: Array<{ id: string; category?: string; currentValue?: string }> }>("session/set_config_option", {
+				sessionId: newSession.sessionId,
+				configId: thoughtOpt.id,
+				value: mapped,
+			});
+			const updated = setThought.configOptions.find((o) => o.id === "thought_level" || o.category === "thought_level");
+			assert.equal(updated?.currentValue, level, `real agy acp accepted thought_level=${level} on ${model.id}`);
+		}
+	}
+
+	child.kill();
+	await once(child, "exit", { signal: AbortSignal.timeout(3000) }).catch(() => {});
+});
+

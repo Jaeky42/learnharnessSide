@@ -19,11 +19,11 @@ const POST_HEADERS = { "Content-Type": "application/json", "x-learnharness-antig
 const CONTROL_ERROR = "The Google Antigravity connection could not be changed. Try again.";
 const NETWORK_ERROR = "The server couldn't be reached. Check your connection and try again.";
 
-export const ANTIGRAVITY_BACKGROUND_HINT = "Allow LearnHarness helper agents and automatic follow-ups to use this connection.";
-export const ANTIGRAVITY_DESKTOP_NOTICE = "LearnHarness invokes the unmodified Google Antigravity CLI (agy acp) with your Google account's Gemini plan (Free, Google AI Pro, or Google AI Ultra). Credentials remain inside agy on this device and never fall back to an API key.";
-export const ANTIGRAVITY_SERVER_NOTICE = "LearnHarness invokes the unmodified Google Antigravity CLI (agy acp) with your Google account's Gemini plan (Free, Google AI Pro, or Google AI Ultra). Credentials remain inside agy on this server container and never fall back to an API key.";
-export const ANTIGRAVITY_DISCONNECT_DESKTOP_COPY = "Disconnect Google Antigravity from LearnHarness? This turns off Google Antigravity in LearnHarness without signing out your local Antigravity IDE or CLI.";
-export const ANTIGRAVITY_DISCONNECT_SERVER_COPY = "Disconnect Google Antigravity from this server? This turns off Google Antigravity and signs out Antigravity CLI on this server container.";
+export const ANTIGRAVITY_BACKGROUND_HINT = "Background work counts toward your Google Antigravity plan usage.";
+export const ANTIGRAVITY_DESKTOP_NOTICE = "LearnHarness connects to your Google Antigravity account through the local Antigravity CLI on this device. When this connection is used, relevant conversation context, learning material, and tool results are sent directly to Google. Google Antigravity plan limits apply; any additional quota or credits are authorized and managed in Google Antigravity, not LearnHarness.";
+export const ANTIGRAVITY_SERVER_NOTICE = "LearnHarness stores your Google Antigravity sign-in in your isolated account container on this LearnHarness server. When this connection is used, relevant conversation context, learning material, and tool results are sent directly to Google. Google Antigravity plan limits apply; any additional quota or credits are authorized and managed in Google Antigravity, not LearnHarness.";
+export const ANTIGRAVITY_DISCONNECT_DESKTOP_COPY = "This turns off Google Antigravity in LearnHarness on this device without signing out your local Antigravity app or CLI.";
+export const ANTIGRAVITY_DISCONNECT_SERVER_COPY = "This removes the saved Google Antigravity account and signs out Antigravity CLI on this server container.";
 
 const INSTALLATION_STATES = new Set(["not-found", "meets-minimum", "update-required", "version-unchecked"]);
 const LOGIN_PHASES = new Set(["idle", "installing", "starting", "waiting", "verifying", "done", "failed"]);
@@ -33,6 +33,7 @@ function isAntigravityStatus(value: unknown): value is AntigravityStatus {
 	const s = value as AntigravityStatus;
 	if (typeof s.isServer !== "boolean" || typeof s.enabled !== "boolean" || typeof s.allowBackgroundUse !== "boolean" || typeof s.installing !== "boolean") return false;
 	if (s.signedIn !== null && typeof s.signedIn !== "boolean") return false;
+	if (s.account !== null && typeof s.account !== "string") return false;
 	if (!s.installation || typeof s.installation !== "object") return false;
 	if (!INSTALLATION_STATES.has(s.installation.state)) return false;
 	if (s.installation.version !== null && typeof s.installation.version !== "string") return false;
@@ -57,17 +58,6 @@ export function isAntigravityActive(status: AntigravityStatus | null): boolean {
 
 export function isAntigravityConnected(status: AntigravityStatus | null): boolean {
 	return status !== null && status.enabled && status.installation.state === "meets-minimum";
-}
-
-export function antigravityInstallLabel(status: AntigravityStatus | null): string {
-	if (!status) return "Checking…";
-	if (status.installing || status.login.phase === "installing") return "Installing on this server…";
-	switch (status.installation.state) {
-		case "not-found": return "Not installed";
-		case "meets-minimum": return `Version ${status.installation.version} · meets minimum`;
-		case "update-required": return `Version ${status.installation.version} · update required`;
-		default: return "Version could not be checked";
-	}
 }
 
 function formatTimeLeft(ms: number): string {
@@ -325,7 +315,6 @@ export function AntigravityUIProvider({ children }: { children: React.ReactNode 
 		&& !active
 		&& (status.installation.state === "meets-minimum" || (status.isServer && status.installation.state === "not-found")),
 	);
-	const connectLabel = status?.isServer && status.installation.state === "not-found" ? "Install & sign in" : "Connect";
 
 	return (
 		<Context.Provider
@@ -352,13 +341,16 @@ export function AntigravityUIProvider({ children }: { children: React.ReactNode 
 
 					{confirm && status ? (
 						<div data-testid="antigravity-disconnect-confirm">
-							<p className="mt-3 text-sm font-semibold text-error">Disconnect Google Antigravity?</p>
-							<p className="mt-3 text-xs leading-relaxed text-muted-foreground">
+							<p className="mt-3 text-sm font-semibold text-error">Disconnect account?</p>
+							<p className="mt-3 text-xs text-foreground" data-testid="antigravity-disconnect-identity">
+								{status.account || "Google Antigravity account"}
+							</p>
+							<p className="mt-3 text-xs text-muted-foreground">
 								{status.isServer ? ANTIGRAVITY_DISCONNECT_SERVER_COPY : ANTIGRAVITY_DISCONNECT_DESKTOP_COPY}
 							</p>
 							{shownError && <p role="alert" className="mt-3 text-xs text-error" data-testid="antigravity-error">{shownError}</p>}
-							<ConnectionFooter testid="antigravity-connection-footer">
-								<Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => { setConfirm(false); setError(null); }}>
+							<div className="mt-4 flex items-center justify-end gap-2">
+								<Button type="button" variant="ghost" size="sm" disabled={busy} onClick={close}>
 									Cancel
 								</Button>
 								<Button
@@ -369,117 +361,23 @@ export function AntigravityUIProvider({ children }: { children: React.ReactNode 
 									data-testid="antigravity-confirm-disconnect"
 									onClick={() => void mutate({ op: "disconnect" })}
 								>
-									Disconnect
-								</Button>
-							</ConnectionFooter>
-						</div>
-					) : !status ? (
-						<>
-							<p className="mt-3 text-xs leading-relaxed text-muted-foreground">
-								{ANTIGRAVITY_DESKTOP_NOTICE}
-							</p>
-							<div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-sm border border-border px-3 py-2" data-testid="antigravity-cli-status">
-								<span role="status" className="text-xs text-muted-foreground">Checking…</span>
-								<Button
-									type="button"
-									size="xs"
-									variant="outline"
-									className="cursor-pointer disabled:cursor-not-allowed"
-									disabled={checking || busy}
-									onClick={() => void checkAgain()}
-									data-testid="antigravity-check-again"
-								>
-									Check again
+									Disconnect account
 								</Button>
 							</div>
-							{shownError && <p role="alert" className="mt-3 text-xs text-error" data-testid="antigravity-error">{shownError}</p>}
-							<ConnectionFooter testid="antigravity-connection-footer">
-								<Button type="button" variant="ghost" size="sm" disabled={busy} onClick={close}>Cancel</Button>
-								<Button type="button" variant="outline" size="sm" disabled>Connect</Button>
-							</ConnectionFooter>
-						</>
+						</div>
 					) : (
 						<>
-							{connected && !active ? (
-								status.signedIn === false ? (
-									<div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-sm border border-border px-3 py-2">
-										<span role="status" className="text-xs text-error" data-testid="antigravity-signed-out-warning">
-											Google Antigravity is not signed in. Sign in again to use Gemini models.
-										</span>
-										<Button
-											type="button"
-											variant="outline"
-											size="xs"
-											disabled={busy}
-											data-testid="antigravity-sign-in-again"
-											onClick={() => void mutate({ op: "connect", allowBackgroundUse: status.allowBackgroundUse })}
-										>
-											Sign in again
-										</Button>
-									</div>
-								) : (
-									<p role="status" className="mt-3 text-xs text-foreground" data-testid="antigravity-connected-status">
-										Connected · Signed in ✓
-									</p>
-								)
-							) : (
+							{!connected && (
 								<p className="mt-3 text-xs leading-relaxed text-muted-foreground" data-testid="antigravity-notice">
-									{status.isServer ? ANTIGRAVITY_SERVER_NOTICE : ANTIGRAVITY_DESKTOP_NOTICE}
-								</p>
-							)}
-
-							<div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-sm border border-border px-3 py-2" data-testid="antigravity-cli-status">
-								<span role="status" className="text-xs text-muted-foreground">
-									{checking ? "Checking…" : antigravityInstallLabel(status)}
-								</span>
-								<Button
-									type="button"
-									size="xs"
-									variant="outline"
-									className="cursor-pointer disabled:cursor-not-allowed"
-									disabled={checking || active || busy}
-									onClick={() => void checkAgain()}
-									data-testid="antigravity-check-again"
-								>
-									Check again
-								</Button>
-							</div>
-
-							{!active && !status.isServer && status.installation.state === "not-found" && (
-								<div className="mt-3 space-y-2 text-xs leading-relaxed text-muted-foreground" data-testid="antigravity-desktop-install-help">
-									<p>Install Antigravity CLI (v{status.installation.minimumVersion || ANTIGRAVITY_MINIMUM_VERSION}+), then click Check again:</p>
-									<code className="block max-w-full overflow-x-auto rounded-sm bg-muted px-2 py-1 font-mono text-[11px] text-foreground select-all">
-										irm https://antigravity.google/cli/install.ps1 | iex
-									</code>
-									<p>
-										macOS / Linux: <code className="rounded-sm bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground break-all select-all">curl -fsSL https://antigravity.google/cli/install.sh | bash</code>{" "}
-										<a href="https://antigravity.google/docs/getting-started" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-foreground">
-											Setup ↗
-										</a>
-									</p>
-								</div>
-							)}
-
-							{!active && status.installation.state === "update-required" && (
-								<p className="mt-3 text-xs leading-relaxed text-muted-foreground">
-									Requires <code className="font-mono">agy</code> v{status.installation.minimumVersion}+. Run <code className="font-mono">agy update</code> and click Check again.{" "}
-									<a href="https://antigravity.google/docs/getting-started" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-foreground">
-										Setup ↗
-									</a>
-								</p>
-							)}
-
-							{!active && status.isServer && status.installation.state === "not-found" && (
-								<p className="mt-3 text-xs leading-relaxed text-muted-foreground" data-testid="antigravity-server-install-help">
-									Clicking <strong>Install &amp; sign in</strong> downloads Antigravity CLI onto this account&apos;s server container automatically.
+									{status?.isServer ? ANTIGRAVITY_SERVER_NOTICE : ANTIGRAVITY_DESKTOP_NOTICE}
 								</p>
 							)}
 
 							<div className="mt-4 flex items-center gap-3 text-xs text-foreground" data-testid="antigravity-background-toggle">
 								<Toggle
 									label="Allow background use"
-									checked={connected ? status.allowBackgroundUse : draftBackground}
-									disabled={busy || active}
+									checked={connected && status ? status.allowBackgroundUse : draftBackground}
+									disabled={!status || busy || active}
 									onChange={(next) => {
 										if (connected) {
 											void mutate({ op: "consent", allowBackgroundUse: next });
@@ -494,9 +392,68 @@ export function AntigravityUIProvider({ children }: { children: React.ReactNode 
 								</span>
 							</div>
 
+							<div className="mt-3 flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+								<a href="https://policies.google.com/privacy" target="_blank" rel="noreferrer" className="underline underline-offset-2">
+									Google privacy
+								</a>
+								<a href="https://antigravity.google/" target="_blank" rel="noreferrer" className="underline underline-offset-2">
+									Antigravity
+								</a>
+							</div>
+
+							{status && !active && !status.isServer && status.installation.state === "not-found" && (
+								<div className="mt-3 space-y-2 rounded-sm border border-border p-3 text-xs leading-relaxed text-muted-foreground" data-testid="antigravity-desktop-install-help">
+									<div className="flex flex-wrap items-center justify-between gap-2">
+										<p>Install Antigravity CLI (v{status.installation.minimumVersion || ANTIGRAVITY_MINIMUM_VERSION}+), then check again:</p>
+										<Button
+											type="button"
+											size="xs"
+											variant="outline"
+											className="cursor-pointer disabled:cursor-not-allowed"
+											disabled={checking || busy}
+											onClick={() => void checkAgain()}
+											data-testid="antigravity-check-again"
+										>
+											{checking ? "Checking…" : "Check again"}
+										</Button>
+									</div>
+									<code className="block max-w-full overflow-x-auto rounded-sm bg-muted px-2 py-1 font-mono text-[11px] text-foreground select-all">
+										irm https://antigravity.google/cli/install.ps1 | iex
+									</code>
+									<p>
+										macOS / Linux: <code className="rounded-sm bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground break-all select-all">curl -fsSL https://antigravity.google/cli/install.sh | bash</code>{" "}
+										<a href="https://antigravity.google/docs/getting-started" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-foreground">
+											Setup ↗
+										</a>
+									</p>
+								</div>
+							)}
+
+							{status && !active && status.installation.state === "update-required" && (
+								<div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-sm border border-border p-3 text-xs leading-relaxed text-muted-foreground" data-testid="antigravity-update-help">
+									<p>
+										Requires <code className="font-mono">agy</code> v{status.installation.minimumVersion}+. Run <code className="font-mono">agy update</code> and check again.{" "}
+										<a href="https://antigravity.google/docs/getting-started" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-foreground">
+											Setup ↗
+										</a>
+									</p>
+									<Button
+										type="button"
+										size="xs"
+										variant="outline"
+										className="cursor-pointer disabled:cursor-not-allowed"
+										disabled={checking || busy}
+										onClick={() => void checkAgain()}
+										data-testid="antigravity-check-again"
+									>
+										{checking ? "Checking…" : "Check again"}
+									</Button>
+								</div>
+							)}
+
 							{isInstalling && (
 								<p role="status" className="mt-3 text-xs text-muted-foreground" data-testid="antigravity-installing-status">
-									Installing Antigravity CLI on this server… (usually takes ~15 seconds)
+									Preparing Google Antigravity…
 								</p>
 							)}
 
@@ -506,81 +463,84 @@ export function AntigravityUIProvider({ children }: { children: React.ReactNode 
 								</p>
 							)}
 
-							{!isInstalling && isWaitingOrVerifying && (
-								<form
-									className="mt-3 flex flex-col gap-2 rounded-sm border border-border p-3"
-									data-testid="antigravity-code-step"
-									onSubmit={(event) => {
-										event.preventDefault();
-										if (status.login.attemptId) {
-											void mutate({ op: "code", attemptId: status.login.attemptId, code });
-										}
-									}}
-								>
-									<p className="text-xs text-foreground">
-										1.{" "}
-										{status.login.openPath ? (
-											<>
-												<a
-													href={status.login.openPath}
-													target="_blank"
-													rel="noreferrer"
-													onClick={() => setOpened(true)}
-													className="underline underline-offset-2"
-													data-testid="antigravity-open-link"
-												>
-													Open Google sign-in ↗
-												</a>
-												{opened && <span className="ml-2 text-muted-foreground">Sign-in page opened</span>}
-											</>
-										) : (
-											<span className="text-muted-foreground">
-												{opened ? "Sign-in page opened." : "Sign-in page already opened."} Closed it by mistake? Cancel and start again.
-											</span>
-										)}
-									</p>
-									<label htmlFor="antigravity-code-input" className="text-xs text-foreground">
-										2. After you authorize, paste the code Google shows you:
-									</label>
-									<input
-										id="antigravity-code-input"
-										type="text"
-										data-testid="antigravity-code-input"
-										value={code}
-										onChange={(event) => setCode(event.target.value)}
-										autoComplete="off"
-										spellCheck={false}
-										disabled={busy || phase === "verifying"}
-										className="w-full min-w-0 rounded-sm border border-input bg-background px-2.5 py-1.5 font-ui text-xs text-foreground"
-									/>
-									<div className="flex flex-wrap items-center gap-3">
-										<Button
-											type="submit"
-											size="xs"
-											variant="outline"
-											disabled={busy || phase === "verifying" || !code.trim() || !status.login.attemptId}
-											data-testid="antigravity-finish"
-										>
-											Finish
-										</Button>
-										<Button
-											type="button"
-											size="xs"
-											variant="ghost"
+							{!isInstalling && isWaitingOrVerifying && status && (
+								<>
+									<p role="status" className="mt-3 text-xs text-muted-foreground">Waiting for browser sign-in…</p>
+									<form
+										className="mt-3 flex flex-col gap-2 rounded-sm border border-border p-3"
+										data-testid="antigravity-code-step"
+										onSubmit={(event) => {
+											event.preventDefault();
+											if (status.login.attemptId) {
+												void mutate({ op: "code", attemptId: status.login.attemptId, code });
+											}
+										}}
+									>
+										<p className="text-xs text-foreground">
+											1.{" "}
+											{status.login.openPath ? (
+												<>
+													<a
+														href={status.login.openPath}
+														target="_blank"
+														rel="noreferrer"
+														onClick={() => setOpened(true)}
+														className="underline underline-offset-2"
+														data-testid="antigravity-open-link"
+													>
+														Open Google sign-in ↗
+													</a>
+													{opened && <span className="ml-2 text-muted-foreground">Sign-in page opened</span>}
+												</>
+											) : (
+												<span className="text-muted-foreground">
+													{opened ? "Sign-in page opened." : "Sign-in page already opened."} Closed it by mistake? Cancel and start again.
+												</span>
+											)}
+										</p>
+										<label htmlFor="antigravity-code-input" className="text-xs text-foreground">
+											2. After you authorize, paste the code Google shows you:
+										</label>
+										<input
+											id="antigravity-code-input"
+											type="text"
+											data-testid="antigravity-code-input"
+											value={code}
+											onChange={(event) => setCode(event.target.value)}
+											autoComplete="off"
+											spellCheck={false}
 											disabled={busy || phase === "verifying"}
-											onClick={() => void mutate({ op: "cancel" })}
-										>
-											Cancel
-										</Button>
-										<span role="timer" className="font-ui text-xs tabular-nums text-muted-foreground">
-											{phase === "verifying"
-												? "Checking the code…"
-												: status.login.expiresAt
-													? `${formatTimeLeft(status.login.expiresAt - now)} left`
-													: ""}
-										</span>
-									</div>
-								</form>
+											className="w-full min-w-0 rounded-sm border border-input bg-background px-2.5 py-1.5 font-ui text-xs text-foreground"
+										/>
+										<div className="flex flex-wrap items-center gap-3">
+											<Button
+												type="submit"
+												size="sm"
+												variant="outline"
+												disabled={busy || phase === "verifying" || !code.trim() || !status.login.attemptId}
+												data-testid="antigravity-finish"
+											>
+												Finish sign-in
+											</Button>
+											<Button
+												type="button"
+												size="sm"
+												variant="ghost"
+												disabled={busy || phase === "verifying"}
+												onClick={() => void mutate({ op: "cancel" })}
+											>
+												Cancel
+											</Button>
+											<span role="timer" className="font-ui text-xs tabular-nums text-muted-foreground">
+												{phase === "verifying"
+													? "Finishing sign-in…"
+													: status.login.expiresAt
+														? `${formatTimeLeft(status.login.expiresAt - now)} left`
+														: ""}
+											</span>
+										</div>
+									</form>
+								</>
 							)}
 
 							{shownError && (
@@ -589,10 +549,25 @@ export function AntigravityUIProvider({ children }: { children: React.ReactNode 
 								</p>
 							)}
 
+							{status && connected && !active && (
+								<>
+									{status.signedIn === false && (
+										<p role="status" className="mt-3 text-xs text-error" data-testid="antigravity-signed-out-warning">
+											Google Antigravity is not signed in. Sign in again to use Gemini models.
+										</p>
+									)}
+									<div className="mt-4 flex flex-wrap items-center justify-between gap-3" data-testid="antigravity-account-strip">
+										<div data-testid="antigravity-managed-identity" className="flex min-w-0 items-center gap-2 text-xs text-foreground">
+											<span className="break-all">{status.account || "Google Antigravity account"}</span>
+										</div>
+									</div>
+								</>
+							)}
+
 							{!isWaitingOrVerifying && (
 								<ConnectionFooter
 									testid="antigravity-connection-footer"
-									leading={!active && (connected || status.enabled) && (
+									leading={!active && Boolean(connected || status?.enabled) && (
 										<Button
 											type="button"
 											variant="ghost"
@@ -606,6 +581,18 @@ export function AntigravityUIProvider({ children }: { children: React.ReactNode 
 										</Button>
 									)}
 								>
+									{connected && !active && status?.signedIn === false && (
+										<Button
+											type="button"
+											variant="outline"
+											size="sm"
+											disabled={busy}
+											data-testid="antigravity-sign-in-again"
+											onClick={() => void mutate({ op: "connect", allowBackgroundUse: status.allowBackgroundUse })}
+										>
+											Sign in again
+										</Button>
+									)}
 									<Button
 										type="button"
 										variant={connected && !active ? "outline" : "ghost"}
@@ -616,16 +603,10 @@ export function AntigravityUIProvider({ children }: { children: React.ReactNode 
 										{connected && !active ? "Close" : isInstalling ? "Close" : "Cancel"}
 									</Button>
 									{!connected && !active && (
-										<Button
-											type="button"
-											variant="outline"
-											size="sm"
-											disabled={busy || !canConnect}
-											data-testid="antigravity-connect-submit"
+										<ContinueButton
+											disabled={!status || busy || !canConnect}
 											onClick={() => void mutate({ op: "connect", allowBackgroundUse: draftBackground })}
-										>
-											{connectLabel}
-										</Button>
+										/>
 									)}
 								</ConnectionFooter>
 							)}
@@ -634,6 +615,28 @@ export function AntigravityUIProvider({ children }: { children: React.ReactNode 
 				</ConnectionDialog>
 			)}
 		</Context.Provider>
+	);
+}
+
+function ContinueButton({ onClick, disabled }: { onClick: () => void; disabled: boolean }) {
+	return (
+		<Button
+			type="button"
+			variant="outline"
+			size="sm"
+			data-testid="antigravity-connect-submit"
+			onClick={onClick}
+			disabled={disabled}
+			className="cursor-pointer disabled:cursor-not-allowed"
+		>
+			<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
+				<path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
+				<path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
+				<path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" />
+				<path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" />
+			</svg>
+			Continue with Google Antigravity
+		</Button>
 	);
 }
 
@@ -653,7 +656,16 @@ export function AntigravityConnection({ labelClassName }: { setup?: boolean; lab
 				actionTestid="antigravity-connect-action"
 				disabled={ui.busy}
 				onAction={ui.openDialog}
-			/>
+			>
+				{ui.isConnected && (
+					<span
+						data-testid="antigravity-account-chip"
+						className="min-w-0 max-w-56 truncate rounded-sm border border-border bg-background px-2 py-1 text-xs text-foreground"
+					>
+						{ui.status?.account || "Google Antigravity account"}
+					</span>
+				)}
+			</ConnectionRow>
 			{ui.inlineError && <p role="alert" className="text-xs text-error">{ui.inlineError}</p>}
 		</div>
 	);

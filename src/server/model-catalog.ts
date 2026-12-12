@@ -182,8 +182,7 @@ function keyedProviderIds(): Set<string> {
 
 /** Project one catalog model to the client DTO. */
 export function toModelDto(model: Model<Api>): ModelDto {
-	// FORK (antigravity): CLI-managed providers omit cost and placeholder window/token limits.
-	const cliManaged = model.provider === CLAUDE_CODE_PROVIDER || model.provider === ANTIGRAVITY_PROVIDER;
+	const cliManaged = model.provider === CLAUDE_CODE_PROVIDER;
 	return {
 		id: model.id,
 		name: model.name,
@@ -191,7 +190,8 @@ export function toModelDto(model: Model<Api>): ModelDto {
 		reasoning: model.reasoning,
 		input: [...model.input],
 		supportedLevels: getSupportedThinkingLevels(model),
-		cost: cliManaged || model.provider === CUSTOM_PROVIDER.id ? null : {
+		// FORK (antigravity): Google Antigravity is a subscription connection (no USD rate), while keeping its 1M contextWindow.
+		cost: cliManaged || model.provider === ANTIGRAVITY_PROVIDER || model.provider === CUSTOM_PROVIDER.id ? null : {
 			input: model.cost.input,
 			output: model.cost.output,
 			cacheRead: model.cost.cacheRead,
@@ -214,7 +214,7 @@ export function catalogContextLimits(): Map<string, number> {
 	const keyed = keyedProviderIds();
 	const index = new Map<string, number>();
 	for (const provider of piModels().getProviders()) {
-		if (!keyed.has(provider.id) || provider.id === CLAUDE_CODE_PROVIDER || provider.id === ANTIGRAVITY_PROVIDER) continue; // FORK (antigravity)
+		if (!keyed.has(provider.id) || provider.id === CLAUDE_CODE_PROVIDER) continue;
 		for (const model of piModels().getModels(provider.id)) {
 			index.set(`${provider.id}:${model.id}`, model.contextWindow);
 		}

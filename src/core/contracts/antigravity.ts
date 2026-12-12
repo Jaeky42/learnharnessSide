@@ -52,5 +52,7 @@ export interface AntigravityStatus {
 	installing: boolean;
 	/** True if `agy login --status` reports an active session, false if not, null if binary missing. */
 	signedIn: boolean | null;
+	/** Signed-in account email or identity reported by `agy login --status`, or null when unavailable. */
+	account: string | null;
 	login: AntigravityLoginView;
 }
