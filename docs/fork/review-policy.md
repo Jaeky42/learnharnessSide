@@ -18,14 +18,26 @@ The lead makes these choices for each task without asking the owner to size the 
 
 **Size the team by independence.** Identify the outcomes that can be worked on separately. Use as many workers as have useful, distinct assignments, including multiple workers with the same role or model. A difficult change to one shared interface may need one strong implementer. A broad migration can split across many independent modules once the interface is agreed. Queue work that exceeds host capacity or shares files, data or services. Start verification on the integrated result.
 
-**Choose strength by difficulty and risk.** Prefer Gemini from the host's live catalog. Exclude Carbon (`gemini-4-carbon`), Hydrogen (`gemini-4-hydrogen`) and all variants of both from assignments, retries and fallbacks. These examples are starting points for any role.
+### Important reviews
+
+Select **GPT-6.3 Astra (`gpt-6.3-astra`) at `xhigh`** for the following assignments, including retries, replacements and rechecks of material fixes. The responsibility determines the model, regardless of the worker's title.
+
+- Every `deep-reviewer` assignment.
+- Independent verification of substantive changes, including the `test-verifier` deciding whether an integrated change meets its acceptance criteria.
+- Reviews of consequential plans, architecture, code, PRs and release readiness. Examples include account isolation, privacy, sync, data integrity, migrations and deployment changes.
+
+A worker running a known test and reporting its output can use a lighter model. If the same brief includes an important review decision, use Astra at `xhigh` for the whole assignment. Keep the verifier independent of the implementer and the specialist review separate where required.
+
+### Other assignments
+
+Prefer Gemini from the host's live catalog. Exclude Carbon (`gemini-4-carbon`), Hydrogen (`gemini-4-hydrogen`) and all variants of both from assignments, retries and fallbacks. Use these starting points for work outside important reviews.
 
 | Assignment | Suggested starting point |
 | --- | --- |
 | Locate a symbol, check a link or run a known test | Gemini Helium at low effort |
-| Implement a bounded change or verify a well-defined result | Helium at medium effort |
-| Diagnose an intermittent failure, reconcile contracts or review a risky change | Gemini Neon at high effort |
-| Resolve persistent uncertainty in a consequential decision | Increase reasoning effort where supported, such as Neon at `xhigh`, or get a second independent assessment |
+| Implement a bounded change or check a routine result | Helium at medium effort |
+| Diagnose an intermittent failure or implement a complex change | Gemini Neon at high effort |
+| Work through a persistent implementation problem | Increase reasoning effort where supported, such as Neon at `xhigh` |
 
 Adjust the mix as evidence changes. Narrow a stalled assignment or increase reasoning effort when the problem needs deeper analysis. Add workers when independent work opens up. Reduce parallelism when contention, quotas or duplicated effort slow progress. A stronger model can handle several dependent steps in sequence.
 
@@ -33,14 +45,20 @@ Adjust the mix as evidence changes. Narrow a stalled assignment or increase reas
 
 Before each launch, select a specific model and a reasoning effort that model supports. Pass both as launch arguments for every worker, including scouts, reviewers, parallel workers, retries and replacements. Even when reusing the same pair, supply both values again. Never omit a value, use `inherit`, `auto` or `default`, or rely on a role preset or text in the brief to set either value.
 
-- **T3 Code.** Check `orchestrator_capabilities` for enabled providers and supported options. For cross-provider delegation, set `target.providerInstanceId`, `target.model` and the provider's effort field in `target.options` on `delegate_task`. For example, a focused edit could use this Antigravity target.
+- **T3 Code.** Check `orchestrator_capabilities` for enabled providers, models and supported options. For `delegate_task`, set `target.providerInstanceId`, `target.model` and the provider's effort field in `target.options`. Use this Codex target for important reviews.
+
+  ```json
+  {"providerInstanceId":"codex","model":"gpt-6.3-astra","options":{"reasoningEffort":"xhigh"}}
+  ```
+
+  A focused edit could use this Antigravity target.
 
   ```json
   {"providerInstanceId":"antigravity","model":"gemini-helium","options":{"thought_level":"medium"}}
   ```
 
 - **Native delegation.** Pass both controls on the spawn call, such as `model` and `reasoning_effort` for Codex or `model` and `effort` for Claude. Use a launch mode that accepts both. Supply the brief directly when the worker starts without conversation history.
-- **Fallback.** If a route cannot honor both choices, skip that route. Try another eligible model or host within the user's constraints, explicitly setting both values. If none qualifies, work locally and report any missing independent checks. Never launch with implicit settings.
+- **Fallback.** For important reviews, try another supported route to the same Astra model and effort. If unavailable or the host reports a mismatch, leave that review outstanding and explain why. Continue independent work that can proceed. For other assignments, try another eligible model or host within the user's constraints, explicitly setting both values. If none qualifies, work locally and report any missing independent checks.
 - **Verification.** Compare the reported model and effort with the request when the host exposes them. Flag mismatches and distinguish requested settings from confirmed ones in the handoff.
 
 ## Assign a worker
