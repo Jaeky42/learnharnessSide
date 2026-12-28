@@ -34,10 +34,27 @@ env:
   NEXT_TELEMETRY_DISABLED: "1"
 
 jobs:
+  # FORK (CI): image needs every member of this matrix to succeed.
+  # Finish the other groups on failure so a rerun can target just the failed jobs.
   quality:
-    name: Typecheck, tests, lint
+    name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: quality
+            name: Typecheck, SDK tests, lint
+          - lane: shard
+            shard: 1
+            name: Tests (shard 1/3)
+          - lane: shard
+            shard: 2
+            name: Tests (shard 2/3)
+          - lane: shard
+            shard: 3
+            name: Tests (shard 3/3)
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -49,14 +66,51 @@ jobs:
       # the typecheck read them).
       - run: npm run plugins:setup
       - run: npm run typecheck
+        if: matrix.lane == 'quality'
       # FORK (upstream 0.9.3): keep external skill coverage in our Linux checks.
       - run: python3 -B -m unittest discover -s tests/skills -v
+        if: matrix.lane == 'quality'
+      # Upstream's plugin SDK type tests (tests/plugin-*types.test.ts) each run
+      # the TypeScript compiler with a 30-second limit. Beside the fork's larger
+      # suite on this runner one of them ran out of time, twice in a row. They
+      # run on their own here, one at a time; nothing is skipped.
+      - name: Plugin SDK type tests, on their own
+        if: matrix.lane == 'quality'
+        run: npx tsx --test --test-concurrency=1 tests/plugin-*types.test.ts
+        env:
+          NODE_ENV: test
+      # The Coding questions plugin's runner and the allow-listed environment
+      # its test programs get (plugins/coding-questions/src/test-environment.ts).
+      # plugins/*/tests aren't in the tests/ glob below. The real-spawn cases
+      # start node, python3 and sh with a canary secret set in this process.
+      - name: Coding questions runner and test-environment tests
+        if: matrix.lane == 'quality'
+        run: npx tsx --test plugins/coding-questions/tests/test-environment.test.ts plugins/coding-questions/tests/runner.test.ts
+        env:
+          NODE_ENV: test
+      - run: npm run lint
+        if: matrix.lane == 'quality'
+      - name: Select the app tests for this runner
+        id: select
+        if: matrix.lane == 'shard'
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          node scripts/server-image-shards.mjs "$SHARD" > "$RUNNER_TEMP/app-tests"
+          if grep -Fxq 'tests/obsidian-sync.test.ts' "$RUNNER_TEMP/app-tests"; then
+            echo "needs_obsidian=true" >> "$GITHUB_OUTPUT"
+          else
+            # Only status 1 means no match. A read error must fail this runner.
+            test "$?" -eq 1
+          fi
       # tests/obsidian-sync.test.ts drives the real Obsidian sync program
       # (obsidian-headless) against a stand-in for Obsidian's servers. It is
       # not a dependency of the app (the server installs it onto its volume,
       # deploy/docker-entrypoint.sh), so it is fetched here, at the same
-      # pinned version, only for those tests.
+      # pinned version, only for any shard that needs it.
       - name: Fetch the pinned Obsidian sync program for its tests
+        if: matrix.lane == 'shard' && steps.select.outputs.needs_obsidian == 'true'
         run: |
           version="$(sed -n 's/^OB_VERSION="\(.*\)"$/\1/p' deploy/docker-entrypoint.sh)"
           test -n "$version"
@@ -64,35 +118,18 @@ jobs:
           # only on a global install.
           npm install -g --prefix "$RUNNER_TEMP/ob" --no-audit --no-fund --allow-scripts=better-sqlite3 "obsidian-headless@$version"
           test "$("$RUNNER_TEMP/ob/bin/ob" --version)" = "$version"
+          test -f "$RUNNER_TEMP/ob/lib/node_modules/obsidian-headless/cli.js"
           echo "LH_TEST_OB_CLI=$RUNNER_TEMP/ob/lib/node_modules/obsidian-headless/cli.js" >> "$GITHUB_ENV"
-      # Upstream's plugin SDK type tests (tests/plugin-*-types.test.ts) each run
-      # the TypeScript compiler with a 30-second limit. Beside the fork's larger
-      # suite on this runner one of them ran out of time, twice in a row. They
-      # run on their own first, one at a time; nothing is skipped.
-      - name: Plugin SDK type tests, on their own
-        run: npx tsx --test --test-concurrency=1 tests/plugin-*types.test.ts
+      - name: Run selected app tests
+        if: matrix.lane == 'shard'
         env:
           NODE_ENV: test
-      - name: Every other test
         run: |
-          shopt -s nullglob
-          files=()
-          for f in tests/*.test.ts tests/*.test.tsx; do
-            case "$f" in tests/plugin-*types.test.ts) ;; *) files+=("$f") ;; esac
-          done
+          set -euo pipefail
+          mapfile -t files < "$RUNNER_TEMP/app-tests"
+          test "${#files[@]}" -gt 0 || { echo "::error::Empty test shard"; exit 1; }
           echo "${#files[@]} test files"
           npx tsx --test "${files[@]}"
-        env:
-          NODE_ENV: test
-      # The Coding questions plugin's runner and the allow-listed environment
-      # its test programs get (plugins/coding-questions/src/test-environment.ts).
-      # plugins/*/tests aren't in the tests/ glob above. The real-spawn cases
-      # start node, python3 and sh with a canary secret set in this process.
-      - name: Coding questions runner and test-environment tests
-        run: npx tsx --test plugins/coding-questions/tests/test-environment.test.ts plugins/coding-questions/tests/runner.test.ts
-        env:
-          NODE_ENV: test
-      - run: npm run lint
 
   image:
     name: Build, smoke-test and publish

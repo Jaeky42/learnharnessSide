@@ -25,17 +25,35 @@ async function assertEmptyWorkspace(dataDirectory: string, questionId: string) {
   assert.deepEqual(await readdir(path.join(dataDirectory, "test-runs", questionId)), []);
 }
 
-function assertDead(pid: number) {
-  if (process.platform === "win32") return;
-  try { process.kill(pid, 0); }
-  catch (error) { assert.equal((error as NodeJS.ErrnoException).code, "ESRCH"); return; }
+// FORK (CI): a descendant can be reaped between the PID probe and ps.
+function pidExists(pid: number) {
+  try { process.kill(pid, 0); return true; }
+  catch (error) { assert.equal((error as NodeJS.ErrnoException).code, "ESRCH"); return false; }
+}
+
+function assertDead(pid: number, exists = pidExists) {
+  if (process.platform === "win32" || !exists(pid)) return;
   // Linux may retain a killed process as a zombie until its init reaps it.
   if (process.platform === "linux") {
     const observation = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
-    if (observation.stdout.trim().startsWith("Z")) return;
+    assert.ifError(observation.error);
+    const state = observation.stdout.trim();
+    if (state.startsWith("Z")) return;
+    if (observation.status === 1 && !state && !exists(pid)) return;
   }
   assert.fail(`Process ${pid} is still running`);
 }
+
+test("a missing ps row requires confirmation that the process disappeared", { skip: process.platform !== "linux" }, () => {
+  const child = spawnSync(process.execPath, ["-e", ""], { stdio: "ignore" });
+  assert.equal(child.status, 0);
+  // Simulate only the earlier positive probe. ps and the second probe are real.
+  let probes = 0;
+  assertDead(child.pid, pid => ++probes === 1 || pidExists(pid));
+  assert.equal(probes, 2);
+  assert.throws(() => assertDead(child.pid, () => true), /still running/);
+  assert.throws(() => assertDead(process.pid), /still running/);
+});
 
 async function waitForFile(file: string): Promise<string> {
   for (let attempt = 0; attempt < 200; attempt++) {

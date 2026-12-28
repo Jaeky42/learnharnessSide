@@ -11,7 +11,7 @@ Follow [AGENTS.md](../../../AGENTS.md) for task scope and approvals and the [rev
 
 - **Small fix.** Start with the specific regression test, for example `NODE_ENV=test npx tsx --test tests/side-tutor-install.test.ts` for Windows install settings. Expand coverage if the change affects other paths.
 - **Documentation or automation.** Validate references, syntax and the behavior affected. For workflow edits, run the [release rule's contract tests](../../rules/electron-and-releases.md). An app build is unnecessary for instructions or filters alone.
-- **Significant app change.** Run targeted tests, `npm test`, `NODE_OPTIONS="--max-old-space-size=4096" npm run typecheck` and `npm run lint`. Include relevant builds and browser checks. For timeouts in the plugin SDK type tests, use the two test steps in [server CI](../../../.github/workflows/server-image.yml) to run those files serially and then every other file.
+- **Significant app change.** Run targeted tests, `npm test`, `NODE_OPTIONS="--max-old-space-size=4096" npm run typecheck` and `npm run lint`. Include relevant builds and browser checks. For timeouts in the plugin SDK type tests, follow [server CI](../../../.github/workflows/server-image.yml). Run the SDK files serially and run all three groups of remaining tests. The groups can run one at a time locally.
 
 For a fresh dependency install, use `npm ci && npm run plugins:setup`. CI uses Node 26 and npm 11. Check the [development notes](../../../docs/fork/development.md) for environment-specific failures, memory limits, the Obsidian test CLI and Docker isolation. Record every skipped check and reason.
 

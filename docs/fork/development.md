@@ -6,7 +6,7 @@
 - A local `npm run build` needs network access to Google Fonts (next/font).
 - **`npm run plugins:setup`** after `npm ci`, or the build and several tests fail.
 - **A browser run against the production standalone server needs `node scripts/build-server.mjs` after `npm run build`**, or the core plugins don't load (a coding problem then shows "Problem unavailable"). The 0.8.0 round's browser run used `npm run build`, then `node scripts/build-server.mjs`, then the server in server mode with its own scratch data folder.
-- **Upstream's plugin SDK type tests** (`tests/plugin-*types.test.ts`) each run the TypeScript compiler with a 30-second limit. Beside the fork's larger suite on GitHub's runner one of them ran out of time, twice in a row. `server-image.yml` runs those seven on their own first, one at a time, then every other test. `npm test` locally still runs everything together.
+- **Plugin SDK type tests** (`tests/plugin-*types.test.ts`) run the TypeScript compiler under a timeout. Linux CI runs these serially in the quality job, separate from three parallel groups of other root tests. Locally, `npm test` still runs everything together. For a low-memory run, follow the [CI partition checks](releases.md#linux-release-checks) and run one group at a time.
 - **`docs/plugin-api/`** is generated: `node scripts/build-plugin-types.mjs <dir>`, then `node scripts/build-plugin-api-reference.mjs <dir> docs/plugin-api`. A test fails when it is stale, which happens whenever the fork adds an event (`cloud-changed`).
 - **On Node 22**, `tests/subscription-auth.test.ts` has one known failure. CI uses Node 26.
 - On Node 22, `tests/subscription-auth.test.ts` has one failure that also happens without any fork changes (a Node-version difference).
