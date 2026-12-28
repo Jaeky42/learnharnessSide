@@ -18,13 +18,13 @@ The lead makes these choices for each task without asking the owner to size the 
 
 **Size the team by independence.** Identify the outcomes that can be worked on separately. Use as many workers as have useful, distinct assignments, including multiple workers with the same role or model. A difficult change to one shared interface may need one strong implementer. A broad migration can split across many independent modules once the interface is agreed. Queue work that exceeds host capacity or shares files, data or services. Start verification on the integrated result.
 
-**Choose strength by difficulty and risk.** Prefer Gemini from the host's live catalog. Exclude Hydrogen (`gemini-4-hydrogen` and its variants) from all assignments and retries. If an inherited model, alias or automatic fallback could select Hydrogen, choose an explicit eligible model instead. These examples are starting points for any role.
+**Choose strength by difficulty and risk.** Prefer Gemini from the host's live catalog. Exclude Carbon (`gemini-4-carbon`), Hydrogen (`gemini-4-hydrogen`) and all variants of both from assignments and retries. If an inherited model, alias, orchestrator or automatic fallback could select either, choose an explicit eligible model instead. These examples are starting points for any role.
 
 | Assignment | Suggested starting point |
 | --- | --- |
 | Locate a symbol, check a link or run a known test | Gemini Helium at low effort |
 | Implement a bounded change or verify a well-defined result | Helium at medium effort |
-| Diagnose an intermittent failure, reconcile contracts or review a risky change | Gemini Carbon or Neon at high effort |
+| Diagnose an intermittent failure, reconcile contracts or review a risky change | Gemini Neon at high effort |
 | Resolve persistent uncertainty in a consequential decision | Increase reasoning effort where supported, such as Neon at `xhigh`, or get a second independent assessment |
 
 Adjust the mix as evidence changes. Narrow a stalled assignment or increase reasoning effort when the problem needs deeper analysis. Add workers when independent work opens up. Reduce parallelism when contention, quotas or duplicated effort slow progress. A stronger model can handle several dependent steps in sequence.
