@@ -48,4 +48,6 @@ The owner decides product behavior, UX, wording, scope, public contracts, storag
 
 The lead reviews the final diff, runs `git diff --check`, stages only verified task changes, inspects the staged diff and commits them locally unless the user directs otherwise. Preserve unrelated staged changes. Report the branch, commit, checks, limitations and any useful device checks. Keep incomplete work clearly identified.
 
-**Get explicit owner approval for each push, PR, remote workflow run or deployment.** Plan approval covers local work only. A push to `claude/pensive-goldberg-7dty2m` can deploy the live server (`:dev`). A push to `side-tutor` can publish Windows auto-updates and `:latest`. Follow [the release guide](docs/fork/releases.md) before shipping.
+**Get explicit owner approval for each push, PR, new remote workflow run or deployment.** Plan approval covers local work only. A push to `claude/pensive-goldberg-7dty2m` can deploy the live server (`:dev`). A push to `side-tutor` can publish Windows auto-updates and `:latest`. Follow [the release guide](docs/fork/releases.md) before shipping.
+
+For a routine transient failure in an authorized run, **retry just the failed jobs once without asking again**. Confirm the branch still points to the same commit and the retry stays within the approved scope. Verify the result and investigate any repeat failure.
