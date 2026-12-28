@@ -1,8 +1,6 @@
 ---
 name: complex-implementer
 description: Implement cross-component changes involving sync, account isolation, persistence, packaging or migrations.
-model: opus
-effort: high
 disallowedTools: Agent
 ---
 

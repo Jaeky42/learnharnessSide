@@ -12,9 +12,32 @@
 
 Choose by consequences even for short patches. A change to a release filter deserves review of both missed releases and accidental publication. Use the [verification skill](../../.agents/skills/verify-and-ship/SKILL.md) for commands and environment caveats.
 
+## Choose workers and models
+
+The lead makes these choices for each task without asking the owner to size the team. An explicit user choice of provider, model, effort, budget or number of workers takes priority. Keep the user's selected lead in charge.
+
+**Size the team by independence.** Identify the outcomes that can be worked on separately. Use as many workers as have useful, distinct assignments, including multiple workers with the same role or model. A difficult change to one shared interface may need one strong implementer. A broad migration can split across many independent modules once the interface is agreed. Queue work that exceeds host capacity or shares files, data or services. Start verification on the integrated result.
+
+**Choose strength by difficulty and risk.** Prefer Gemini from the host's live catalog. Exclude Hydrogen (`gemini-4-hydrogen` and its variants) from all assignments and retries. If an inherited model, alias or automatic fallback could select Hydrogen, choose an explicit eligible model instead. These examples are starting points for any role.
+
+| Assignment | Suggested starting point |
+| --- | --- |
+| Locate a symbol, check a link or run a known test | Gemini Helium at low effort |
+| Implement a bounded change or verify a well-defined result | Helium at medium effort |
+| Diagnose an intermittent failure, reconcile contracts or review a risky change | Gemini Carbon or Neon at high effort |
+| Resolve persistent uncertainty in a consequential decision | Increase reasoning effort where supported, such as Neon at `xhigh`, or get a second independent assessment |
+
+Adjust the mix as evidence changes. Narrow a stalled assignment or increase reasoning effort when the problem needs deeper analysis. Add workers when independent work opens up. Reduce parallelism when contention, quotas or duplicated effort slow progress. A stronger model can handle several dependent steps in sequence.
+
+### Apply the choices on this host
+
+- In T3 Code, check `orchestrator_capabilities` for enabled providers, models and supported options. For cross-provider assignments, use `delegate_task` with the selected provider, model and its supported effort option, such as Antigravity's `thought_level`. Give each child its role brief and context directly.
+- For native delegation, use the host's per-agent model and effort controls where available. Only use tiers or inherited settings that meet the model restrictions. If no compatible worker is available, follow the verification fallback below. Follow the host's permission and concurrency limits. Keep all delegation with the lead.
+- When Gemini is unavailable or another model better fits the assignment, choose a supported alternative within the user's constraints. Respect specific model requests and surface any unavailable requirement. Report actual worker assignments and important fallbacks briefly. Distinguish requested settings from confirmed ones.
+
 ## Assign a worker
 
-Use project roles in `.codex/agents/`, `.claude/agents/` or `.agents/agents/` (Antigravity). Codex profiles leave model selection to the session. The other tools keep model routing in their native role files. Respect the host's permissions and concurrency limit, with at most five workers and no nested delegation.
+Project roles live in `.codex/agents/`, `.claude/agents/` and `.agents/agents/` (Antigravity). Each role defines responsibilities and tool boundaries. The lead selects the model separately.
 
 | Role | Assignment |
 | --- | --- |
@@ -35,7 +58,7 @@ For example, a verifier checking release filters can work from this brief.
 
 > Read both release workflows and their tests. Verify that a push changing only coding instructions skips publishing, while a push that also edits the teacher still runs. Check the server branch, the Windows branch and manual runs separately. Report the commands and any uncovered paths. Leave the checkout unchanged and run no remote jobs.
 
-Run independent writers concurrently only when they own disjoint files. Settle shared interfaces first. Assign one owner for shared tests, generated files and lockfiles. Keep conflicting edits and tests that share a service or data directory sequential. Return unresolved choices to the lead before changing scope.
+Give each writer exclusive files. Assign one owner for shared tests, generated files and lockfiles. Return unresolved choices to the lead before changing scope.
 
 ## Integrate, verify and repair
 

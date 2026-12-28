@@ -1,8 +1,6 @@
 ---
 name: Explore
 description: Trace a focused question through repository code, tests and fork decisions without editing.
-model: haiku
-effort: medium
 tools: Read, Glob, Grep
 maxTurns: 15
 disallowedTools: Agent

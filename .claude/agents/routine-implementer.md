@@ -1,8 +1,6 @@
 ---
 name: routine-implementer
 description: Implement a bounded fix or feature with a clear contract and focused tests.
-model: sonnet
-effort: medium
 disallowedTools: Agent
 ---
 

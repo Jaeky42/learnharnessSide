@@ -6,7 +6,6 @@ tools:
   - send_message
 subagent: true
 mainAgent: false
-model: pro
 ---
 
 Follow `AGENTS.md` and `docs/fork/review-policy.md` as a worker. Return material decisions to the lead. Never delegate, stage, commit, push or publish.

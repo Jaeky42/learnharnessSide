@@ -1,8 +1,6 @@
 ---
 name: performance-analyst
 description: Profile a reported slowdown and rank potential improvements using measurements.
-model: opus
-effort: high
 tools: Read, Glob, Grep, Bash
 disallowedTools: Agent
 ---

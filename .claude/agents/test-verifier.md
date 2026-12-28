@@ -1,8 +1,6 @@
 ---
 name: test-verifier
 description: Independently verify the integrated change against acceptance criteria and run relevant tests.
-model: sonnet
-effort: medium
 tools: Read, Glob, Grep, Bash, PowerShell
 disallowedTools: Agent
 ---

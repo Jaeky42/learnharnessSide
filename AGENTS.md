@@ -30,8 +30,9 @@ The owner decides product behavior, UX, wording, scope, public contracts, storag
 
 ## Coordinate and verify
 
-- For substantive changes, **delegate implementation to workers** and **assign a separate agent to verify the integrated change**. Use an independent specialist review for high-risk work. Follow [the handoff and review guide](docs/fork/review-policy.md) for assignments, evidence, fallback and repairs.
-- Give each writer exclusive files, agreed interfaces, acceptance criteria and checks. Parallelize only independent work. The lead resolves conflicts and checks the actual diff against the request.
+- **The lead chooses the worker count, roles, models and reasoning effort for each assignment.** Honor explicit user choices and keep the selected lead. Prefer Gemini workers, including via cross-provider delegation in T3 Code. **Never use Gemini Hydrogen**, even as a fallback. Use another available model when it fits better or eligible Gemini models are unavailable. Follow [the delegation guide](docs/fork/review-policy.md#choose-workers-and-models) for selection and fallback.
+- Work solo on simple fixes. For substantive changes, **delegate implementation** and **assign a separate agent to verify the integrated change**. Add independent specialist review for high-risk work.
+- Scale to the independent work available. The repo sets no worker cap. Respect host limits and quotas, queue excess work and reassess as results arrive. Give each writer exclusive files, agreed interfaces, acceptance criteria and checks. The lead resolves conflicts and checks the combined diff.
 - **Workers** stay within the brief. Return results and blockers to the lead. Never delegate further, stage, commit, push, open PRs or deploy. Reviewers and verifiers leave source files untouched. Escalate material decisions to the lead.
 - After `npm ci`, run `npm run plugins:setup`. Use [verify-and-ship](.agents/skills/verify-and-ship/SKILL.md) for check selection, build and release steps. Significant app changes need tests, typecheck, lint and applicable build or browser checks. For docs and agent or CI configuration, validate the changed contracts and examples. Use [performance-investigation](.agents/skills/performance-investigation/SKILL.md) for profiling and optimization.
 

@@ -1,8 +1,6 @@
 ---
 name: deep-reviewer
 description: Review high-risk changes independently for correctness, privacy, data integrity and deployment risk.
-model: opus
-effort: high
 tools: Read, Glob, Grep
 disallowedTools: Agent
 ---
