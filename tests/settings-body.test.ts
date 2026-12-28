@@ -1,3 +1,4 @@
+// FORK (antigravity consent)
 /**
  * Tests for the section parsers (settings-storage wave, 2026-09-19):
  * src/server/settings-body.ts — general/agent/appearance/graph strictness.
@@ -11,6 +12,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
 	parseAgentSettingsBody,
+	parseAntigravitySettingsBody,
 	parseModelsSettingsBody,
 	parseAppearanceSettingsBody,
 	parseGeneralSettingsBody,
@@ -93,6 +95,9 @@ describe("parseAgentSettingsBody", () => {
 		const ollama = parseAgentSettingsBody({ search: { engine: "ollama" } });
 		assert.ok(ollama.ok);
 		assert.deepEqual(ollama.settings.search, { engine: "ollama" });
+		const deepseek = parseAgentSettingsBody({ search: { engine: "deepseek-search" } });
+		assert.ok(deepseek.ok);
+		assert.deepEqual(deepseek.settings.search, { engine: "deepseek-search" });
 		assert.equal(parseAgentSettingsBody({ search: { engine: "deepseek" } }).ok, false);
 		assert.equal(parseAgentSettingsBody({ search: { engine: "chatgpt" } }).ok, false);
 		const clear = parseAgentSettingsBody({ search: {} });
@@ -285,15 +290,34 @@ describe("parseCompactionSettingsBody (owner round 14)", () => {
 	});
 });
 
+describe("parseAntigravitySettingsBody", () => {
+	it("parses explicit opt-in and background consent booleans and rejects unknown keys", () => {
+		assert.deepEqual(parseAntigravitySettingsBody({}), { ok: true, settings: {} });
+		assert.deepEqual(parseAntigravitySettingsBody({ enabled: true }), { ok: true, settings: { enabled: true } });
+		assert.deepEqual(parseAntigravitySettingsBody({ enabled: false }), { ok: true, settings: { enabled: false } });
+		assert.deepEqual(parseAntigravitySettingsBody({ enabled: true, allowBackgroundUse: false }), {
+			ok: true,
+			settings: { enabled: true, allowBackgroundUse: false },
+		});
+		assert.deepEqual(parseAntigravitySettingsBody({ allowBackgroundUse: true }), {
+			ok: true,
+			settings: { allowBackgroundUse: true },
+		});
+		assert.equal(parseAntigravitySettingsBody({ enabled: "true" }).ok, false);
+		assert.equal(parseAntigravitySettingsBody({ allowBackgroundUse: "false" }).ok, false);
+		assert.equal(parseAntigravitySettingsBody({ enabled: true, unknown: 1 }).ok, false);
+	});
+});
+
 describe("SETTINGS_SECTIONS (the route's section map)", () => {
-	it("maps exactly the eight record sections", () => {
+	it("maps exactly the supported record sections", () => {
 		// compaction joined (owner round 14): its own section PUT — the
 		// threshold is engine behavior, not an agent-section key. The custom
 		// endpoint is NOT a section: it is one more provider in the Keys list,
 		// connected through POST /api/custom-provider.
 		assert.deepEqual(
 			Object.keys(SETTINGS_SECTIONS),
-			["general", "chat", "agent", "appearance", "graph", "compaction", "models", "dictation", "claudeCode", "antigravity"], // FORK (antigravity)
+			["general", "chat", "agent", "appearance", "graph", "compaction", "models", "dictation", "claudeCode", "antigravity"],
 		);
 	});
 });

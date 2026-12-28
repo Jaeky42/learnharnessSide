@@ -1,3 +1,4 @@
+// FORK (Cloud Sync)
 /**
  * Side questions (inline clarification threads, owner design 2026-11-02):
  * the pure lesson view (spoiler rule, compaction cut), input validation,
@@ -581,5 +582,43 @@ describe("side chat provider routing", () => {
 		const lines = await readAll(await service.ask(chat.id, { anchor, text: "why?", quotes: [] }));
 		assert.equal(lines.at(-1)!.type, "done");
 		assert.equal(seen, chat.id);
+	});
+
+	it("refuses held-elsewhere asks before preflight or writes, and again if lease drops during engineFor", async () => {
+		const faux = createFauxCore({});
+		faux.appendResponses([() => fauxAssistantMessage("Should never run.")]);
+		const engine: PiEngine = { model: faux.getModel(), streamFn: faux.streamSimple };
+		const chat = chatStore.createChat("side lease guard");
+		const prose = assistant([text("A held paragraph."), call("q-lease", "quiz", QUIZ_ARGS)]);
+		chatStore.saveMessages(chat.id, [newUserMessage("teach me"), prose]);
+		const anchor: SideChatAnchor = { messageId: prose.id, partId: `${prose.id}-t0`, blockIndex: 0, blockText: "A held paragraph." };
+
+		let held = false;
+		let beforeAskCalls = 0;
+		const service = createSideChatService({
+			chatStore,
+			checkHeld: () => (held ? null : Response.json({ error: "Held elsewhere" }, { status: 409 })),
+			beforeAsk: async () => { beforeAskCalls++; },
+			engineFor: async () => {
+				// Simulate losing the lease while resolving the engine.
+				held = false;
+				return engine;
+			},
+			instructions: () => "SIDE-INSTRUCTIONS",
+		});
+
+		// Case 1: already held elsewhere before beforeAsk.
+		const res1 = await service.ask(chat.id, { anchor, text: "why?", quotes: [] });
+		assert.equal(res1.status, 409);
+		assert.equal(beforeAskCalls, 0);
+		assert.equal(chatStore.getChat(chat.id)!.sideChats, undefined);
+
+		// Case 2: held initially, lost during engineFor before thread write / inference.
+		held = true;
+		const res2 = await service.ask(chat.id, { anchor, text: "why now?", quotes: [] });
+		assert.equal(res2.status, 409);
+		assert.equal(beforeAskCalls, 1);
+		assert.equal(chatStore.getChat(chat.id)!.sideChats, undefined);
+		assert.equal(faux.state.callCount, 0);
 	});
 });

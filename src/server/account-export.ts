@@ -19,6 +19,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { PATHS } from "../../config.ts";
 import { nameShapeProblem } from "../core/accounts.ts";
+import { exportRecord } from "./export-resume.ts";
 import { behindGateway } from "./server-auth.ts";
 import { isSafeEntryName, ZIP_LIMITS, zipStream, type ZipSource } from "./zip-writer.ts";
 
@@ -38,6 +39,18 @@ export const EXPORT_PARTS: readonly string[] = [
 /** A temporary file the atomic writers leave beside a target (src/store/atomic-write.ts). */
 const TEMP_MARKER = ".tmp-";
 
+// FORK (Antigravity): the plugin record writer uses .<id>.<uuid>.tmp,
+// unlike the app's regular .tmp- files. Neither belongs in a download.
+const PLUGIN_AGENT_TEMP = /^core-plugin-data\/[^/]+\/agents\/\.[\w-]+\.[\da-f-]{36}\.tmp$/i;
+
+function exportSourceFor(name: string, full: string): ZipSource {
+	const chat = name.startsWith("chats/") && name.endsWith(".json");
+	if (chat || /^core-plugin-data\/[^/]+\/agents\/[^/]+\.json$/.test(name)) {
+		return { name, path: full, prepare: (handle, size) => exportRecord(handle, size, chat) };
+	}
+	return { name, path: full };
+}
+
 export interface ExportList { files: ZipSource[]; bytes: number; skipped: number }
 
 /** The files to send: the allowed parts, no links, sorted so the archive is the same each time. */
@@ -53,8 +66,8 @@ export async function listExportFiles(dataDir: string): Promise<ExportList> {
 		try { info = await fs.promises.lstat(/* turbopackIgnore: true */ full); } catch { return; }
 		if (info.isSymbolicLink()) return;
 		if (info.isFile()) {
-			if (path.basename(full).includes(TEMP_MARKER)) return;
-			files.push({ name, path: full });
+			if (path.basename(full).includes(TEMP_MARKER) || PLUGIN_AGENT_TEMP.test(name)) return;
+			files.push(exportSourceFor(name, full));
 			bytes += info.size;
 			return;
 		}

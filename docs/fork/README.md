@@ -1,6 +1,6 @@
 # The fork's docs
 
-This repository is a fork of amosblomqvist/learnharness, merged through upstream **v0.8.0**. See [upstream.md](upstream.md) for merge decisions and [status.md](status.md) for releases and device checks. The fork includes these features.
+This repository is a fork of amosblomqvist/learnharness, merged through upstream **v0.9.3**. See [upstream.md](upstream.md) for merge decisions and [status.md](status.md) for releases and device checks. The fork includes these features.
 
 - the side tutor and the notes drawer;
 - a separately installed Windows app that updates itself from this fork's releases;
@@ -33,7 +33,7 @@ Codex, Claude Code and Gemini share [AGENTS.md](../../AGENTS.md). Start there fo
 | the phone layout, touch behaviour on a phone or a tablet (session folders included), the keyboard, the home-screen app, plugins on a phone | `phone-and-tablet.md` |
 | the model lists (Fable, GPT-6.2) or the research agent | `models-and-agents.md` |
 | plugins: the Drawing Pad, the core plugins (Coding questions' languages), plugin security (the catalog, Restricted mode), the test program's environment | `plugins.md` |
-| a file that upstream also has, or anything at the next upstream release | `upstream.md` (the 0.6.0, 0.7.0 and 0.8.0 decisions, and the list of the fork's edits to upstream files) |
+| a file that upstream also has, or anything at the next upstream release | `upstream.md` (the merge decisions through 0.9.3, and the list of the fork's edits to upstream files) |
 | anything for speed on long sessions | `performance.md` |
 
 Use the following references for setup, history and previous plans.

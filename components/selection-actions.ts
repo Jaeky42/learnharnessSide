@@ -147,17 +147,20 @@ export function observeSelectionActions({ element, getActionElement, restoreAfte
 		if (shown) dismiss("cancel");
 		settleTouch();
 	};
+	const clearScroll = () => {
+		if (scrollTimer !== undefined) view.clearTimeout(scrollTimer);
+		scrollTimer = undefined;
+	};
 	// FORK (touch): end the following also while a scroll has the
 	// toolbar hidden (shown and the timers are then off, so the dismissals
 	// below don't run); the scroll's restore then doesn't show it.
 	const stopFollowing = () => {
 		if (!following) return;
 		following = false;
-		if (scrollTimer !== undefined) view.clearTimeout(scrollTimer);
-		scrollTimer = undefined;
+		clearScroll();
 	};
 	const dismiss = (reason: SelectionDismissReason, keepFollowing = false) => {
-		clearPending();
+		clearPending(); clearScroll();
 		shown = false;
 		if (!keepFollowing) following = false;
 		onDismiss(reason);
@@ -169,12 +172,12 @@ export function observeSelectionActions({ element, getActionElement, restoreAfte
 
 	const pointerDownCapture = (event: PointerEvent) => {
 		if (onAction(event.target)) {
-			clearPending();
+			clearPending(); clearScroll();
 			// FORK (touch): hold the toolbar through this press.
 			if (isTouchPointer(event)) { endActionPress(); actionPress = event.pointerId; changedInPress = false; }
 			return;
 		}
-		if (shown || timer !== undefined) dismiss("interaction");
+		if (shown || timer !== undefined || frame !== undefined || scrollTimer !== undefined) dismiss("interaction");
 		stopFollowing();
 		// FORK (touch): a touch or pen never sets pointerDown; it
 		// is never cleared on iOS (no mouseup) and blocked the toolbar for good.
@@ -206,12 +209,18 @@ export function observeSelectionActions({ element, getActionElement, restoreAfte
 	const actionClick = (event: MouseEvent) => {
 		if (actionPress !== null && onAction(event.target)) view.setTimeout(endActionPress, 0);
 	};
+	// The toolbar owns Escape admission (the interaction controller has
+	// captured its original owner before this listener). Don't dismiss here
+	// before it can claim the same event.
+	// FORK (touch): while hidden by a scroll (not shown), Escape still ends
+	// following so the scroll restore does not bring the toolbar back; any
+	// other key reports as upstream's keyboard selection.
 	const keyDown = (event: KeyboardEvent) => {
-		if (event.key === "Escape") { if (shown || timer !== undefined) dismiss("cancel"); stopFollowing(); return; }
+		if (event.key === "Escape") { if (!event.isComposing && !shown) stopFollowing(); return; }
 		pointerDown = false;
-		touch = false; // FORK (touch): keyboard selection reports as upstream's
+		touch = false;
 	};
-	const cancel = () => { if (shown || timer !== undefined) dismiss("cancel"); stopFollowing(); };
+	const cancel = () => { if (shown || timer !== undefined || frame !== undefined || scrollTimer !== undefined) dismiss("cancel"); stopFollowing(); };
 	// FORK (touch): the system taking a touch (a press-and-hold
 	// selection) must not drop a selection that is settling.
 	const pointerCancel = (event: PointerEvent) => {
@@ -236,10 +245,10 @@ export function observeSelectionActions({ element, getActionElement, restoreAfte
 		// A toolbar that was following (a handle dragged to the lesson's edge
 		// autoscrolls) is hidden while the lesson moves and placed again as soon
 		// as scrolling settles, with no settle wait on top.
-		const wasShown = shown || (touch && (timer !== undefined || following));
-		if (shown || timer !== undefined) dismiss("cancel", touch && following);
+		const wasShown = shown || scrollTimer !== undefined || (touch && (timer !== undefined || following));
+		clearScroll();
+		if (shown || timer !== undefined || frame !== undefined) dismiss("cancel", touch && following);
 		if (!restoreAfterScroll || !wasShown) return;
-		if (scrollTimer !== undefined) view.clearTimeout(scrollTimer);
 		scrollTimer = view.setTimeout(() => { scrollTimer = undefined; if (touch && following) followTouch(); else if (touch) settleTouch(); else schedule(0, null); }, SCROLL_SETTLE_MS);
 	};
 
@@ -266,10 +275,9 @@ export function observeSelectionActions({ element, getActionElement, restoreAfte
 			if (pointerDown) { if (shown) dismiss("cancel"); return; }
 			if (timer === undefined && frame === undefined) schedule(0, null);
 		},
-		cancel() { clearPending(); shown = false; following = false; },
+		cancel() { clearPending(); clearScroll(); shown = false; following = false; },
 		dispose() {
-			clearPending();
-			if (scrollTimer !== undefined) view.clearTimeout(scrollTimer);
+			clearPending(); clearScroll();
 			if (actionTimer !== undefined) view.clearTimeout(actionTimer);
 			document.removeEventListener("pointerdown", pointerDownCapture, true);
 			document.removeEventListener("mouseup", mouseUp, true);

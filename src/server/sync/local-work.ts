@@ -13,6 +13,7 @@
  * in the agents.
  */
 
+import { closeLiveAcpSession } from "../../agent/antigravity/acp-agent.ts";
 import { fireJobAbort } from "../../agent/subagents/aborts.ts";
 import { abortExtraction, clearExtractionError } from "../../agent/subagents/extraction.ts";
 import { subscribe } from "../../core/events.ts";
@@ -50,6 +51,9 @@ registerLocalWork({
 	replying: (chatId) => isTurnRunning(chatId) || sideAnswering.has(chatId),
 	stop(chatId, options) {
 		if (options?.turn) abortTurn(chatId);
+		// Retire any local live native ACP process/candidate state for a session
+		// leaving this device (hand-over, take-over, or discard).
+		void closeLiveAcpSession(chatId);
 		abortExtraction(chatId);
 		// This copy's last extraction failure for it (upstream 0.8.0's error line under the
 		// ring) is about work this copy no longer does: the holder's extraction is its own.

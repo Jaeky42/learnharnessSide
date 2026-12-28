@@ -6,7 +6,7 @@ import type { Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { parseHTML } from "linkedom";
 import { installModalDom } from "./modal-dom.ts";
-import type { AntigravityStatus } from "../src/core/contracts/antigravity.ts";
+import type { AntigravityConnectionStatus } from "../src/core/contracts/antigravity.ts";
 import type { ModelCatalogEntry } from "../src/core/contracts/models.ts";
 import { sessionCost } from "../src/core/prices.ts";
 import type { TurnUsage } from "../src/core/contracts.ts";
@@ -53,12 +53,12 @@ const originalClearInterval = globalThis.clearInterval;
 let root: Root | undefined;
 let host: HTMLDivElement | undefined;
 
-function baseStatus(overrides: Partial<AntigravityStatus> = {}): AntigravityStatus {
+function baseStatus(overrides: Partial<AntigravityConnectionStatus> = {}): AntigravityConnectionStatus {
 	return {
 		isServer: false,
 		enabled: false,
 		allowBackgroundUse: true,
-		installation: { state: "not-found", version: null, minimumVersion: "1.5.17" },
+		installation: { state: "not-found", version: null, minimumVersion: "1.5.28" },
 		installing: false,
 		signedIn: null,
 		account: null,
@@ -176,7 +176,7 @@ describe("AntigravityUIProvider lazy overhead and row placement", () => {
 			return Response.json(baseStatus({
 				enabled: true,
 				allowBackgroundUse: false,
-				installation: { state: "meets-minimum", version: "1.5.29", minimumVersion: "1.5.17" },
+				installation: { state: "meets-minimum", version: "1.5.29", minimumVersion: "1.5.28" },
 				signedIn: true,
 				account: "learner@gmail.com",
 			}));
@@ -221,7 +221,7 @@ describe("Antigravity desktop install check and immediate already-signed-in conn
 				gets++;
 				if (gets >= 2 && current.installation.state === "not-found") {
 					current = baseStatus({
-						installation: { state: "meets-minimum", version: "1.5.29", minimumVersion: "1.5.17" },
+						installation: { state: "meets-minimum", version: "1.5.29", minimumVersion: "1.5.28" },
 						signedIn: true,
 						account: "learner@gmail.com",
 					});
@@ -300,7 +300,7 @@ describe("Antigravity server on-demand install, no-browser sign-in, polling, and
 					if (step === 1) {
 						current = baseStatus({
 							isServer: true,
-							installation: { state: "meets-minimum", version: "1.5.29", minimumVersion: "1.5.17" },
+							installation: { state: "meets-minimum", version: "1.5.29", minimumVersion: "1.5.28" },
 							installing: false,
 							signedIn: false,
 							login: { phase: "starting", attemptId: "att_1", expiresAt: null, openPath: null, error: null },
@@ -392,7 +392,7 @@ describe("Antigravity server on-demand install, no-browser sign-in, polling, and
 		makeIntervals();
 		const posts: unknown[] = [];
 		let current = baseStatus({
-			installation: { state: "meets-minimum", version: "1.5.29", minimumVersion: "1.5.17" },
+			installation: { state: "meets-minimum", version: "1.5.29", minimumVersion: "1.5.28" },
 			signedIn: false,
 		});
 		globalThis.fetch = (async (_input, init) => {
@@ -426,7 +426,7 @@ describe("Antigravity Manage view, background consent, signed-out warning, and D
 				isServer,
 				enabled: true,
 				allowBackgroundUse: false,
-				installation: { state: "meets-minimum", version: "1.5.29", minimumVersion: "1.5.17" },
+				installation: { state: "meets-minimum", version: "1.5.29", minimumVersion: "1.5.28" },
 				signedIn: true,
 				account: accountEmail,
 			});
@@ -501,7 +501,7 @@ describe("Antigravity Manage view, background consent, signed-out warning, and D
 	it("shows Sign in again warning in Manage footer when enabled and signedIn === false", async () => {
 		const current = baseStatus({
 			enabled: true,
-			installation: { state: "meets-minimum", version: "1.5.29", minimumVersion: "1.5.17" },
+			installation: { state: "meets-minimum", version: "1.5.29", minimumVersion: "1.5.28" },
 			signedIn: false,
 			account: null,
 		});
@@ -529,7 +529,7 @@ describe("Antigravity Manage view, background consent, signed-out warning, and D
 		let current = baseStatus({
 			isServer: true,
 			enabled: true,
-			installation: { state: "meets-minimum", version: "1.5.29", minimumVersion: "1.5.17" },
+			installation: { state: "meets-minimum", version: "1.5.29", minimumVersion: "1.5.28" },
 			signedIn: true,
 			account: "learner@gmail.com",
 		});
@@ -591,7 +591,7 @@ describe("SetupDialog, ModelMenuList, and StatsBar integration", () => {
 				return Response.json(baseStatus({
 					enabled: antigravityConnected,
 					allowBackgroundUse: false,
-					installation: { state: "meets-minimum", version: "1.5.29", minimumVersion: "1.5.17" },
+					installation: { state: "meets-minimum", version: "1.5.29", minimumVersion: "1.5.28" },
 					signedIn: true,
 					account: "learner@gmail.com",
 				}));
@@ -713,6 +713,6 @@ describe("SetupDialog, ModelMenuList, and StatsBar integration", () => {
 			/>,
 		);
 		assert.equal(byTest("stats-context").textContent, "42k / 500k");
-		assert.ok(byTest("stats-detail").textContent?.includes("Window reported by Google Antigravity CLI."));
+		assert.ok(byTest("stats-detail").textContent?.includes("Window reported by Antigravity."));
 	});
 });

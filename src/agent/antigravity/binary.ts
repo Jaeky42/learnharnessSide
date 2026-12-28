@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
+// FORK (antigravity) Share binary discovery with the server login flow.
 export type AntigravityBinaryLookup = {
 	env: Record<string, string | undefined>;
 	platform: NodeJS.Platform;
@@ -19,27 +20,34 @@ type SearchSpec = {
 function getWindowsSearchSpec(env: AntigravityBinaryLookup["env"], homeDir: string): SearchSpec {
 	const paths = path.win32;
 	const localAppData = env.LOCALAPPDATA ?? paths.join(homeDir, "AppData", "Local");
+	const appData = env.APPDATA ?? paths.join(homeDir, "AppData", "Roaming");
 
 	return {
 		paths,
+		// Direct spawn deliberately uses no shell.
 		names: ["agy.exe"],
 		knownDirs: [
-			// Official PowerShell/CMD installer default (`https://antigravity.google/cli/install.ps1`):
 			paths.join(localAppData, "agy", "bin"),
 			paths.join(homeDir, ".local", "bin"),
+			env.npm_config_prefix ?? paths.join(appData, "npm"),
 		],
 	};
 }
 
 function getPosixSearchSpec(env: AntigravityBinaryLookup["env"], homeDir: string): SearchSpec {
 	const paths = path.posix;
+	const npmBin = env.npm_config_prefix
+		? paths.join(env.npm_config_prefix, "bin")
+		: paths.join(homeDir, ".npm-global", "bin");
 
 	return {
 		paths,
 		names: ["agy"],
 		knownDirs: [
-			// Official Unix installer default (`https://antigravity.google/cli/install.sh`):
+			// Account-specific server install location and official Unix installer default first.
 			paths.join(homeDir, ".local", "bin"),
+			paths.join(homeDir, ".agy", "bin"),
+			npmBin,
 			"/opt/homebrew/bin",
 			"/usr/local/bin",
 			...(env.USER ? [paths.join("/etc/profiles/per-user", env.USER, "bin")] : []),
@@ -49,13 +57,7 @@ function getPosixSearchSpec(env: AntigravityBinaryLookup["env"], homeDir: string
 	};
 }
 
-export function resolveAntigravityBinary({
-	env,
-	platform,
-	homeDir,
-	cwd = process.cwd(),
-	isExecutable,
-}: AntigravityBinaryLookup): string | null {
+export function resolveAntigravityBinary({ env, platform, homeDir, cwd = process.cwd(), isExecutable }: AntigravityBinaryLookup): string | null {
 	const { paths, names, knownDirs } = platform === "win32"
 		? getWindowsSearchSpec(env, homeDir)
 		: getPosixSearchSpec(env, homeDir);

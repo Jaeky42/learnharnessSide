@@ -30,9 +30,9 @@ const VIEW_LOCAL = [
 	"lh:notes-open", "lh:notes-view", "lh:notes-tree-open", "lh:notes-tree-height", "lh:notes-width", "lh:notes-mode",
 	"lh:side-tutor:pos", "lh:side-tutor:size", "lh:sidebar-open", "lh:session-kind-filter", "lh.graph.camera.v1", "lh:keymap",
 	"lh:sidebar-open-folders", "lh.graph.folder-filter.v1", "lh:voice:voice", "lh:voice:model", "lh:voice:no-interrupt",
-	"some-other-site-key", "lh:notes-opened-later",
+	"lh:right-panel-width", "lh:side-thread-mode", "some-other-site-key", "lh:notes-opened-later",
 ];
-const CONTENT_LOCAL = ["lh:notes-expanded", "lh:notes-split-dismissed", "lh:topic-split-dismissed", "lh:notes-open-note:chat_1", "lh:notes-open-note:chat_abc"];
+const CONTENT_LOCAL = ["lh:notes-expanded", "lh:notes-split-dismissed", "lh:right-panel-layout", "lh:topic-split-dismissed", "lh:notes-open-note:chat_1", "lh:notes-open-note:chat_abc"];
 
 beforeEach(() => { local.clear(); session.clear(); });
 afterEach(() => { Object.assign(globalThis, { window: { localStorage: local, sessionStorage: session } }); });
@@ -60,7 +60,7 @@ describe("clearAccountContent", () => {
 	});
 
 	it("lists exactly what the audit decided", () => {
-		assert.deepEqual([...CONTENT_KEYS].sort(), ["lh:notes-expanded", "lh:notes-split-dismissed", "lh:topic-split-dismissed"]);
+		assert.deepEqual([...CONTENT_KEYS].sort(), ["lh:notes-expanded", "lh:notes-split-dismissed", "lh:right-panel-layout", "lh:topic-split-dismissed"]);
 		assert.deepEqual([...CONTENT_PREFIXES].sort(), ["lh.openingPrompt.", "lh:notes-open-note:"]);
 	});
 });
@@ -89,6 +89,9 @@ describe("the audit: who touches the browser's storage", () => {
 			"components/opening-prompt.ts",
 			"components/phone/keyboard-debug.ts",
 			"components/settings/sign-out-storage.ts",
+			"components/right-panel-layout.ts",
+			"components/ui-preferences.ts",
+			"components/use-side-thread.ts",
 			"components/sidebar-folders.tsx",
 			"components/sidebar.tsx",
 			"components/side-tutor.tsx",

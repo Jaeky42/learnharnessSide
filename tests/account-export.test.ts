@@ -290,11 +290,18 @@ describe("Download my data: modes and limits", () => {
 });
 
 describe("Download my data: streaming and changing files", () => {
-	it("a large file streams: memory stays far below its size", async () => {
-		const file = write("chats/big.jsonl", "");
+	for (const withResume of [false, true]) it(`a large ${withResume ? "Antigravity chat" : "file"} streams: memory stays far below its size`, async () => {
+		const file = write(withResume ? "chats/big.json" : "chats/big.jsonl", "");
 		const fd = fs.openSync(file, "w");
 		const block = crypto.randomBytes(512 * 1024).toString("hex"); // 1 MiB of text that compresses about 2:1
-		for (let i = 0; i < 80; i++) fs.writeSync(fd, block.slice(0, 1024 * 1024 - 1) + String.fromCharCode(97 + (i % 26)) + "\n");
+		const prefix = '{"messages":[{"role":"user","content":"';
+		const suffix = '"}]}';
+		if (withResume) fs.writeSync(fd, prefix);
+		for (let i = 0; i < 80; i++) fs.writeSync(fd, block.slice(0, 1024 * 1024 - 1) + String.fromCharCode(97 + (i % 26)) + (withResume ? "" : "\n"));
+		if (withResume) {
+			const ref = { sessionId: "private-large-session", messageCount: 1, fingerprint: "a".repeat(64) };
+			fs.writeSync(fd, suffix.slice(0, -1) + ',"antigravityResume":' + JSON.stringify(ref) + "}");
+		}
 		fs.closeSync(fd);
 		const size = fs.statSync(file).size;
 		assert.ok(size >= 80 * 1024 * 1024);
@@ -315,7 +322,12 @@ describe("Download my data: streaming and changing files", () => {
 		const zip = fs.readFileSync(out);
 		const entries = readZip(zip);
 		assert.equal(entries.length, 1);
-		assert.ok(entries[0]!.data.equals(fs.readFileSync(file)));
+		if (withResume) {
+			const bytes = entries[0]!.data;
+			assert.equal(bytes.length, prefix.length + 80 * 1024 * 1024 + suffix.length);
+			assert.ok(bytes.subarray(0, -1).equals(fs.readFileSync(file).subarray(0, bytes.length - 1)));
+			assert.equal(bytes.at(-1), "}".charCodeAt(0));
+		} else assert.ok(entries[0]!.data.equals(fs.readFileSync(file)));
 		externalCheck(zip, root);
 	});
 
@@ -512,5 +524,124 @@ describe("entry names are safe to unzip anywhere", () => {
 		const zip = Buffer.concat(parts);
 		assert.deepEqual(readZip(zip).map((e) => e.name), ["chats/aaa.jsonl"]);
 		assert.ok(!zip.includes(Buffer.from("outside")));
+	});
+});
+
+describe("Download my data: per-device Antigravity resume data stays out", () => {
+	const mainRef = { sessionId: "private-export-main-session", messageCount: 1, fingerprint: "a".repeat(64) };
+	const sideRef = { sessionId: "private-export-side-session", messageCount: 1, fingerprint: "b".repeat(64) };
+	const agentRef = { sessionId: "private-export-plugin-agent", messageCount: 1, fingerprint: "c".repeat(64) };
+
+	it("omits interrupted plugin-agent writes and keeps unrelated temp files", async () => {
+		write(`core-plugin-data/my-plugin/agents/.agent_1.${crypto.randomUUID()}.tmp`, JSON.stringify({ antigravityResume: agentRef }));
+		write("core-plugin-data/my-plugin/agents/other.tmp", "ordinary plugin data");
+		const entries = readZip(await collect(await accountExportResponse(request("sam"), { dataDir: data })));
+		assert.deepEqual(entries.map(e => e.name), ["core-plugin-data/my-plugin/agents/other.tmp"]);
+	});
+
+	it("stops before sending a block changed after scanning the open file", async () => {
+		const file = write("chats/edited.json", JSON.stringify({ title: "t".repeat(70 * 1024), antigravityResume: mainRef }));
+		const { files } = await listExportFiles(data);
+		const archive = zipChunks(files, { root: data });
+		assert.equal((await archive.next()).done, false); // header after the redaction scan
+		const fd = fs.openSync(file, "r+");
+		try { fs.writeSync(fd, "x", 15); } finally { fs.closeSync(fd); }
+		await assert.rejects(archive.next(), /changed during download/);
+	});
+
+	it("redacts across blocks, including an escaped key, and preserves embedded user data", async () => {
+		const base = '{"messages":[{"antigravityResume":"prose"}],"pad":"';
+		const pad = "x".repeat(64 * 1024 - base.length - 5);
+		const escaped = '"\\u0061ntigravityResume"';
+		const ref = JSON.stringify({ ...mainRef, extra: "x".repeat(80 * 1024) });
+		const raw = base + pad + '",' + escaped + ':' + ref + ',"sideChats":[{' + escaped + ':null,"id":1},{"antigravityResume":{}},{"id":2,"antigravityResume":false}]}';
+		write("chats/boundary.json", raw);
+		const entries = readZip(await collect(await accountExportResponse(request("sam"), { dataDir: data })));
+		const result = JSON.parse(entries[0]!.data.toString());
+		assert.deepEqual(result, { messages: [{ antigravityResume: "prose" }], pad, sideChats: [{ id: 1 }, {}, { id: 2 }] });
+	});
+
+	it("strips main, side-thread, Unicode-escaped, and core-plugin-agent resume refs without mutating disk files or prose", async () => {
+		const chatOnDisk = JSON.stringify({
+			id: "chat_agy_1",
+			title: "Relativity",
+			createdAt: "2026-12-01T00:00:00.000Z",
+			updatedAt: "2026-12-01T00:00:00.000Z",
+			messages: [{ id: "m1", role: "user", content: "Explain antigravityResume in plain words", timestamp: 1 }],
+			topicLink: { folderId: "fold_1", unitId: "u1", order: 1 },
+			antigravityResume: mainRef,
+			sideChats: [{
+				id: "side_1",
+				open: true,
+				createdAt: "2026-12-01T00:00:00.000Z",
+				anchor: { messageId: "m1", partId: "m1-t0", blockIndex: 0, blockText: "Explain" },
+				messages: [{ id: "q1", role: "user", text: "What about frames?", at: "2026-12-01T00:00:00.000Z" }],
+				antigravityResume: sideRef,
+			}],
+			version: 2,
+		}, null, "\t");
+		const escapedOnDisk = `{"id":"chat_agy_2","title":"Escaped","messages":[],"\\u0061ntigravityResume":${JSON.stringify(mainRef)},"version":2}`;
+		const proseOnlyOnDisk = JSON.stringify({
+			id: "chat_prose",
+			title: "Prose mention",
+			messages: [{ id: "m1", role: "user", content: "antigravityResume is just text here", timestamp: 1 }],
+			version: 2,
+		});
+		const pluginAgentOnDisk = `${JSON.stringify({
+			version: 1,
+			id: "agent_1",
+			definitionId: "def_1",
+			status: "idle",
+			createdAt: "2026-12-01T00:00:00.000Z",
+			updatedAt: "2026-12-01T00:00:00.000Z",
+			messages: [{ role: "user", content: "hi", timestamp: 1 }],
+			pending: [],
+			acceptedInputs: [],
+			antigravityResume: agentRef,
+		}, null, "\t")}\n`;
+		const chatFile = write("chats/chat_agy_1.json", chatOnDisk);
+		write("chats/chat_agy_2.json", escapedOnDisk);
+		write("chats/chat_prose.json", proseOnlyOnDisk);
+		const agentFile = write("core-plugin-data/my-plugin/agents/agent_1.json", pluginAgentOnDisk);
+		// Corrupt/truncated JSON files holding raw or escaped private resume data must be omitted, never leaked.
+		write("chats/chat_torn_raw.json", '{"id":"chat_torn_raw","antigravityResume":{"sessionId":"private-torn-raw"');
+		write("chats/chat_torn_esc.json", '{"id":"chat_torn_esc","\\u0061ntigravityResume":{"sessionId":"private-torn-esc"');
+
+		const zip = await collect(await accountExportResponse(request("sam"), { dataDir: data }));
+		const entries = readZip(zip);
+		assert.deepEqual(
+			entries.map((e) => e.name).sort(),
+			["chats/chat_agy_1.json", "chats/chat_agy_2.json", "chats/chat_prose.json", "core-plugin-data/my-plugin/agents/agent_1.json"],
+		);
+
+		const exportedChat = JSON.parse(entries.find((e) => e.name === "chats/chat_agy_1.json")!.data.toString("utf8")) as Record<string, unknown>;
+		assert.equal("antigravityResume" in exportedChat, false);
+		assert.equal("antigravityResume" in ((exportedChat.sideChats as Array<Record<string, unknown>>)[0]!), false);
+		assert.deepEqual(exportedChat.topicLink, { folderId: "fold_1", unitId: "u1", order: 1 });
+		assert.equal(((exportedChat.messages as Array<{ content: string }>)[0]!).content, "Explain antigravityResume in plain words");
+
+		const exportedEscaped = JSON.parse(entries.find((e) => e.name === "chats/chat_agy_2.json")!.data.toString("utf8")) as Record<string, unknown>;
+		assert.equal("antigravityResume" in exportedEscaped, false);
+		assert.equal(exportedEscaped.title, "Escaped");
+
+		// Prose-only file stays byte-for-byte identical.
+		assert.equal(entries.find((e) => e.name === "chats/chat_prose.json")!.data.toString("utf8"), proseOnlyOnDisk);
+
+		const exportedAgentText = entries.find((e) => e.name === "core-plugin-data/my-plugin/agents/agent_1.json")!.data.toString("utf8");
+		assert.equal(exportedAgentText.endsWith("\n"), true);
+		const exportedAgent = JSON.parse(exportedAgentText) as Record<string, unknown>;
+		assert.equal("antigravityResume" in exportedAgent, false);
+		assert.equal(exportedAgent.definitionId, "def_1");
+
+		// None of the private session IDs appear anywhere in the zip bytes or entries.
+		for (const secret of [mainRef.sessionId, sideRef.sessionId, agentRef.sessionId, "private-torn-raw", "private-torn-esc"]) {
+			assert.equal(zip.includes(Buffer.from(secret)), false, `zip must not contain ${secret}`);
+			for (const entry of entries) assert.equal(entry.data.includes(Buffer.from(secret)), false, `${entry.name} must not contain ${secret}`);
+		}
+
+		// On-disk files are untouched.
+		assert.equal(fs.readFileSync(chatFile, "utf8"), chatOnDisk);
+		assert.equal(fs.readFileSync(agentFile, "utf8"), pluginAgentOnDisk);
+		externalCheck(zip, root);
 	});
 });

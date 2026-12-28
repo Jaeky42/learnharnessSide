@@ -8,6 +8,7 @@
  * server mode and in practice sessions. Synthetic fixtures only.
  */
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -125,4 +126,57 @@ test("ignored outside server mode, in a practice session, and for the prober", a
 	const prober = engineOf("openrouter", "z-ai/glm-5.3-flash", [text("What do you know?")]);
 	await turn(newChat("probe"), { type: "text", text: "Go on", voice: true }, (opts) => createProberAgent({ chatId: opts.chatId } as never, { ...opts, engine: prober.engine, requestCycle: undefined }));
 	assert.equal(noted(prober.seen[0]!), 0, "the teacher only");
+});
+
+test("native ACP teacher carries the voice note in transient systemPrompt without persisting it, and omits it when voice is off or for prober", { timeout: 15_000 }, async () => {
+	const { modelFromAntigravityOffer, setAntigravityModels } = await import("../src/agent/antigravity/catalog.ts");
+	const { rejectAntigravityStream } = await import("../src/agent/antigravity/provider.ts");
+	const agyModel = modelFromAntigravityOffer({ id: "gemini-4-neon", name: "Gemini Neon" });
+	setAntigravityModels([agyModel]);
+	const agyEngine = { model: agyModel, level: "off" as const, streamFn: rejectAntigravityStream };
+
+	const capturePrompt = () => {
+		let captured = "";
+		const fixtureScript = `
+const rl = require('node:readline').createInterface({ input: process.stdin });
+const send = obj => process.stdout.write(JSON.stringify(obj) + '\\n');
+const reply = (id, result) => send({ jsonrpc: '2.0', id, result });
+rl.on('line', async line => {
+  const req = JSON.parse(line);
+  if (req.method === 'initialize') reply(req.id, { protocolVersion: 1, agentInfo: { name: 'Antigravity ACP Server', version: '1.5.28' }, agentCapabilities: { promptCapabilities: { image: true }, mcpCapabilities: { http: true }, sessionCapabilities: { resume: {}, close: {} } } });
+  else if (req.method === 'session/new' || req.method === 'session/resume') {
+    process.stderr.write('SYS:' + JSON.stringify(req.params?._meta?.antigravity?.systemPrompt?.append ?? '') + '\\n');
+    const server = req.params?.mcpServers?.[0];
+    if (server) await fetch(server.url, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: server.headers[0].value }, body: JSON.stringify({ jsonrpc: '2.0', id: 0, method: 'tools/list', params: {} }) });
+    reply(req.id, { sessionId: 'voice-note-session', configOptions: [{ id: 'model', type: 'select', currentValue: 'gemini-4-neon', options: [{ value: 'gemini-4-neon', name: 'Gemini Neon' }] }] });
+  } else if (req.method === 'session/close') reply(req.id, {});
+  else if (req.method === 'session/prompt') {
+    process.stderr.write('PROMPT:' + JSON.stringify(req.params.prompt) + '\\n');
+    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'voice-note-session', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Spoken step.' } } } });
+    reply(req.id, { stopReason: 'end_turn', usage: { inputTokens: 8, outputTokens: 4, totalTokens: 12 } });
+  }
+});`;
+		const runAcp = (_args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }) => {
+			const child = spawn(process.execPath, ["-e", fixtureScript], { cwd: options.cwd, env: options.env, stdio: ["pipe", "pipe", "pipe"] });
+			child.stderr.on("data", (chunk: Buffer) => { captured += chunk.toString("utf8"); });
+			return child;
+		};
+		return { runAcp, getCaptured: () => captured };
+	};
+
+	const withNote = capturePrompt();
+	const agentOn = createTeacherAgent(undefined, { engine: agyEngine, runAcp: withNote.runAcp, voiceNote: true, messages: [newUserMessage("Explain Ohm's law")] });
+	await agentOn.continue();
+	assert.ok(withNote.getCaptured().includes(VOICE_TEACHER_NOTE), "native ACP teacher prompt carries transient VOICE_TEACHER_NOTE");
+	assert.ok(!JSON.stringify(agentOn.state.messages.filter((m) => m.role !== "system")).includes(VOICE_TEACHER_NOTE), "never stored in persisted conversation messages");
+
+	const withoutNote = capturePrompt();
+	const agentOff = createTeacherAgent(undefined, { engine: agyEngine, runAcp: withoutNote.runAcp, voiceNote: false, messages: [newUserMessage("Explain Ohm's law")] });
+	await agentOff.continue();
+	assert.ok(!withoutNote.getCaptured().includes(VOICE_TEACHER_NOTE), "dropped when voiceNote is false");
+
+	const proberRun = capturePrompt();
+	const prober = createProberAgent({ chatId: "chat_agy_probe" } as never, { engine: agyEngine, runAcp: proberRun.runAcp, voiceNote: true, messages: [newUserMessage("Explain Ohm's law")] });
+	await prober.continue();
+	assert.ok(!proberRun.getCaptured().includes(VOICE_TEACHER_NOTE), "prober never receives VOICE_TEACHER_NOTE");
 });

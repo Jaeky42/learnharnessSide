@@ -1,5 +1,5 @@
 export {
-	ANTIGRAVITY_LABEL,
+	ANTIGRAVITY_LABEL, // FORK (antigravity)
 	ANTIGRAVITY_MINIMUM_VERSION,
 	ANTIGRAVITY_PROVIDER,
 } from "../../core/contracts/antigravity.ts";
@@ -7,7 +7,8 @@ export {
 export const ANTIGRAVITY_API = "antigravity-acp";
 
 export const AntigravityError = {
-	CliNotFound: "Antigravity CLI (`agy`) was not found. Install it and reconnect in Settings → Providers.",
-	NotSignedIn: "Antigravity CLI is not signed in. Reconnect Google Antigravity in Settings → Providers.",
-	UpdateRequired: "Antigravity CLI is out of date. Run `agy update` and check again in Settings → Providers.",
+	NotInstalled: "agy CLI is not installed or could not be found on PATH",
+	UpdateRequired: "agy CLI version is below the minimum required for ACP support",
+	NotSignedIn: "agy CLI is not signed in — run `agy` in your terminal to sign in",
+	StartFailed: "agy acp failed to start",
 } as const;

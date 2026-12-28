@@ -64,7 +64,7 @@ async function fixture() {
 		IS_REACT_ACT_ENVIRONMENT: true,
 		fetch: async (url: string) => {
 			if (url === "/api/stt/token") return Response.json({ token: "test-token" });
-			return Response.json({ settings: { version: 1, dictation: { language: "en" } } });
+			return Response.json({ settings: { version: 1, dictation: { language: "en" } }, dictationEngine: "deepgram" });
 		},
 	})) {
 		previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key));

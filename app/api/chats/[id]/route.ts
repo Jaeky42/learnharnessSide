@@ -11,7 +11,7 @@ async function onlyResponse(id: string, only: string): Promise<Response> {
 		return Response.json({ error: 'only must be "stamp", "coverage", "settings" or "turns"', code: "bad_only" }, { status: 400 });
 	}
 	// The stamp covers what the full GET adds to the file (turnError, plugin
-	// availability, pricing), so it reads the record once: no reconcile, no write.
+	// availability, pricing, and live native projections), so it reads the record once: no reconcile, no write.
 	if (only === "stamp") {
 		const state = await readBrowserState(id);
 		return state === null ? Response.json({ error: "Not found" }, { status: 404 }) : Response.json({ stamp: state.stamp });
@@ -50,7 +50,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 			if (firstRead && chatId === id) { const known = firstRead; firstRead = null; return known; }
 			return stores.chatStore.getChat(chatId);
 		},
-		saveMessages: (chatId, messages) => { reconciled = true; stores.chatStore.saveMessages(chatId, messages); },
+		saveMessages: (chatId, messages, options) => { reconciled = true; stores.chatStore.saveMessages(chatId, messages, options); },
 	}, id);
 	if (reconciled) {
 		stamp = chatStamp(id);
@@ -70,17 +70,19 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 	// route died with the redesign; the Extract POST stays). getChat
 	// already 404'd, so the block exists.
 	// Wave D (owner-approved 2026-09-26): the record's messages are native
-	// agent history, served VERBATIM — the client derives its view
+	// agent history, with a read-only terminal error projection for an
+	// unsynchronized native continuation — the client derives its view
 	// (core/view.ts projectView). turnInFlight lets a returning client
 	// re-attach to a running turn; coverage is the chat view's ring meter.
 	// Perf round (owner's decision): "verbatim" except the reasoning blocks'
 	// thinkingSignature, which no browser code reads (a quarter of a long
 	// session's bytes); the stored record keeps it.
 	// Snapshot bytes have a session-scoped endpoint; do not resend the whole image pool on every poll.
-	const { imageSnapshots: _imageSnapshots, ...record } = chat;
+	const { imageSnapshots: _imageSnapshots, antigravityResume: _nativeSession, ...record } = chat;
 	return Response.json({
 		...record,
-		messages: withoutThinkingSignatures(chat.messages),
+		messages: withoutThinkingSignatures(state.projectedMessages),
+		...(state.projectedSideChats ? { sideChats: state.projectedSideChats } : {}),
 		stamp: state.stamp,
 		pluginQuestionAvailability: state.pluginQuestionAvailability,
 		pluginProblemAvailability: state.pluginProblemAvailability,

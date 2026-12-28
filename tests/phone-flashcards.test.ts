@@ -66,7 +66,7 @@ const HOOKS: Record<string, { files: string[]; as?: string }> = {
 	"data-size": { files: ["components/ui/button.tsx"] }, "data-variant": { files: ["components/ui/button.tsx"] },
 	"data-plugin-ui-widget": { files: ["components/plugin-ui-host.tsx"], as: "pluginUiWidget" },
 	"data-plugin-session-surface-frame": { files: ["components/plugin-surface-shell.tsx"] },
-	"Close": { files: ["components/plugin-surface-shell.tsx"], as: 'aria-label="Close"' },
+	"data-page-surface-corner-close": { files: ["components/page-surface-frame.tsx"] },
 	"data-plugin-ui-dialog": { files: ["components/plugin-ui-host.tsx"] },
 	"data-plugin-ui-dialog-scroll": { files: ["components/plugin-ui-host.tsx"] },
 	"Close dialog": { files: ["components/plugin-ui-host.tsx"], as: 'aria-label="Close dialog"' },

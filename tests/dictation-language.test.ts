@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, describe, it } from "node:test";
-import { DICTATION_LANGUAGES, deepgramListenUrl, isDictationLanguage } from "../src/core/dictation.ts";
+import { BATCH_DICTATION_LANGUAGES, DICTATION_LANGUAGES, batchDictationLanguageHint, deepgramListenUrl, isDictationLanguage } from "../src/core/dictation.ts";
 import { sanitizeUserSettings } from "../src/core/settings.ts";
 import { resolveSettings } from "../src/core/settings-resolution.ts";
 import { parseDictationSettingsBody } from "../src/server/settings-body.ts";
@@ -58,10 +58,55 @@ describe("Nova-3 dictation language contract", () => {
 	});
 });
 
+describe("Batch language hint contract", () => {
+	it("offers only generic base-language hints and automatic detection", () => {
+		assert.deepEqual(BATCH_DICTATION_LANGUAGES[0], { code: "multi", label: "Automatic (detect language)" });
+		const hints = BATCH_DICTATION_LANGUAGES.slice(1);
+		assert.equal(new Set(hints.map(item => item.code)).size, hints.length);
+		assert.ok(hints.every(item => /^[a-z]{2}$/.test(item.code)));
+		assert.deepEqual(hints.find(item => item.code === "zh"), { code: "zh", label: "Chinese" });
+		assert.equal(batchDictationLanguageHint("multi"), undefined);
+		for (const { code } of DICTATION_LANGUAGES.slice(1)) {
+			const hint = batchDictationLanguageHint(code);
+			assert.equal(hint, code.split("-")[0]);
+			assert.ok(hints.some(item => item.code === hint), `saved locale ${code} maps to a displayed hint`);
+		}
+	});
+
+	it("resolving an engine switch never rewrites the persisted language alias", () => {
+		for (const engine of ["deepgram", "parakeet", "openai", "groq", "custom"] as const) {
+			const raw = { version: 1, dictation: { engine, language: "zh-HK" } };
+			const record = sanitizeUserSettings(raw);
+			assert.deepEqual(record, raw);
+			assert.equal(resolveSettings(record).dictation.language, "zh-HK");
+		}
+	});
+});
+
 const testData = mkdtempSync(path.join(tmpdir(), "lh-dictation-settings-"));
 process.env.LH_DATA_DIR = testData;
 after(() => { rmSync(testData, { recursive: true, force: true }); });
 const { readSettings, writeSettings } = await import("../src/store/settings.ts");
+
+// FORK (desktop dictation)
+it("server settings reject Parakeet and keep the selected cloud engine", async () => {
+	const { PUT } = await import("../app/api/settings/[section]/route.ts");
+	const previous = process.env.LH_SERVER_MODE;
+	try {
+		process.env.LH_SERVER_MODE = "1";
+		const put = (engine: string) => PUT(new Request("http://localhost/api/settings/dictation", {
+			method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ engine }),
+		}), { params: Promise.resolve({ section: "dictation" }) });
+		assert.equal((await put("groq")).status, 200);
+		const saved = readSettings();
+		assert.equal(saved?.dictation?.engine, "groq");
+		assert.equal((await put("parakeet")).status, 400);
+		assert.deepEqual(readSettings(), saved);
+	} finally {
+		if (previous === undefined) delete process.env.LH_SERVER_MODE;
+		else process.env.LH_SERVER_MODE = previous;
+	}
+});
 
 it("the section route persists language independently and rejects unsupported values without writing", async () => {
 	const { PUT } = await import("../app/api/settings/[section]/route.ts");

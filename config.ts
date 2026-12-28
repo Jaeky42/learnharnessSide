@@ -32,7 +32,7 @@ export const PATHS = {
 	/** Debug artifacts (env-gated): data/debug/provider-events/<chatId>.jsonl
 	 * raw provider stream recordings (src/agent/provider-events.ts). */
 	debug: path.join(/* turbopackIgnore: true */ DATA_ROOT, "debug"),
-	/** Where the fork's Tutor kept its conversations before the 0.6.0 merge
+	/** FORK (Tutor) Where the fork's Tutor kept its conversations before the 0.6.0 merge
 	 *  (they are upstream's side conversations in the chat record now). Named
 	 *  only so the folder can be removed once (server/side-tutor-cleanup.ts). */
 	sideTutor: path.join(/* turbopackIgnore: true */ DATA_ROOT, "side-tutor"),
@@ -148,6 +148,9 @@ export const PROMPTS_OVERRIDE_DIR = path.join(/* turbopackIgnore: true */ DATA_R
  * active one by id (appearance.theme).
  */
 export const THEMES_DIR = path.join(/* turbopackIgnore: true */ DATA_ROOT, "themes");
+
+/** Explicitly downloaded speech models; never packaged with the app. */
+export const DICTATION_MODELS_DIR = path.join(/* turbopackIgnore: true */ DATA_ROOT, "dictation", "models");
 
 /**
  * THE AUTH/KEY STORE (auth-keys wave, 2026-09-19): BYOK provider keys in a

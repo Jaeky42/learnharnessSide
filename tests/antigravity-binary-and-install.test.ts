@@ -1,21 +1,21 @@
 /**
- * Antigravity binary discovery, installation version check, launcher gate,
- * and sensitive-path protection for `~/.config/antigravity`.
+ * Antigravity binary discovery, installation version check (>= 1.5.28),
+ * runtime identity verification, injected/ambient API-key stripping,
+ * and sensitive-path protection for `~/.config/antigravity` and `~/.gemini`.
  */
 import assert from "node:assert/strict";
-import { type ChildProcessWithoutNullStreams, type spawn } from "node:child_process";
 import * as path from "node:path";
 import test from "node:test";
 
 import { resolveAntigravityBinary } from "../src/agent/antigravity/binary.ts";
-import { AntigravityError } from "../src/agent/antigravity/constants.ts";
-import { inspectAntigravityInstallation } from "../src/agent/antigravity/installation.ts";
-import { AntigravityLaunchError, createAntigravityLauncher } from "../src/agent/antigravity/launch.ts";
+import { toAntigravityEnv } from "../src/agent/antigravity/env.ts";
+import { assertAntigravityRuntime, inspectAntigravityInstallation } from "../src/agent/antigravity/installation.ts";
 import { isSensitivePath } from "../src/agent/tools/fs-shared.ts";
+import { authEnvRecord } from "../src/core/auth-env.ts";
+import { ANTIGRAVITY_MINIMUM_VERSION } from "../src/core/contracts/antigravity.ts";
 
 const HOME = "/home/u";
 const BINARY = "/fake/agy";
-const OPTIONS = { cwd: "/fake/work", env: { NODE_ENV: "test" as const } };
 
 function resolveWith(
 	executables: string[],
@@ -32,9 +32,11 @@ test("prefers PATH hit over known install locations", () => {
 	assert.equal(binary, "/usr/bin/agy");
 });
 
-test("falls back to ~/.local/bin, /opt/homebrew/bin, /usr/local/bin, and Nix profile dirs in order", () => {
+test("falls back to ~/.local/bin, ~/.agy/bin, npm bin, /opt/homebrew/bin, /usr/local/bin, and Nix profile dirs in order", () => {
 	const all = [
 		`${HOME}/.local/bin/agy`,
+		`${HOME}/.agy/bin/agy`,
+		`${HOME}/.npm-global/bin/agy`,
 		"/opt/homebrew/bin/agy",
 		"/usr/local/bin/agy",
 		"/etc/profiles/per-user/u/bin/agy",
@@ -89,22 +91,23 @@ test("missing installation does not execute a version probe", async () => {
 		await inspectAntigravityInstallation(() => null, async () => {
 			throw new Error("must not run");
 		}),
-		{ state: "not-found", version: null, minimumVersion: "1.5.17" },
+		{ state: "not-found", version: null, minimumVersion: ANTIGRAVITY_MINIMUM_VERSION },
 	);
 });
 
 for (const [output, state, version] of [
-	["1.5.16\n", "update-required", "1.5.16"],
-	["agy 1.5.16", "update-required", "1.5.16"],
+	["1.5.27\n", "update-required", "1.5.27"],
+	["1.5.17\n", "update-required", "1.5.17"],
+	["1.5.28-rc.1\n", "update-required", "1.5.28-rc.1"],
 	["1.4.999", "update-required", "1.4.999"],
-	["1.5.17", "meets-minimum", "1.5.17"],
+	["1.5.28", "meets-minimum", "1.5.28"],
+	["1.5.28+build.01\r\n", "meets-minimum", "1.5.28+build.01"],
 	["1.5.29\n", "meets-minimum", "1.5.29"],
-	["agy 1.5.29", "meets-minimum", "1.5.29"],
-	["Antigravity CLI v1.5.29", "meets-minimum", "1.5.29"],
-	["v1.5.29.42 (build 123)", "meets-minimum", "1.5.29"],
+	["1.5.29-rc.1\n", "meets-minimum", "1.5.29-rc.1"],
 	["2.0.0", "meets-minimum", "2.0.0"],
+	["agy 1.5.29", "version-unchecked", null],
 	["unexpected output with secrets", "version-unchecked", null],
-	["1.5.29-preview", "version-unchecked", null],
+	["1.5.29.42", "version-unchecked", null],
 	["99999999999999999999999999.1.1", "version-unchecked", null],
 ] as const) {
 	test(`installation version output ${JSON.stringify(output)} gives ${state}`, async () => {
@@ -112,7 +115,7 @@ for (const [output, state, version] of [
 			assert.equal(target, BINARY);
 			return output;
 		});
-		assert.deepEqual(status, { state, version, minimumVersion: "1.5.17" });
+		assert.deepEqual(status, { state, version, minimumVersion: ANTIGRAVITY_MINIMUM_VERSION });
 	});
 }
 
@@ -120,78 +123,49 @@ test("probe failures expose neither raw errors nor binary paths", async () => {
 	const status = await inspectAntigravityInstallation(() => BINARY, async () => {
 		throw new Error("timeout /secret/path token");
 	});
-	assert.deepEqual(status, { state: "version-unchecked", version: null, minimumVersion: "1.5.17" });
+	assert.deepEqual(status, { state: "version-unchecked", version: null, minimumVersion: ANTIGRAVITY_MINIMUM_VERSION });
 });
 
-test("launcher rejects update-required with AntigravityError.UpdateRequired before spawning", async () => {
-	const launch = createAntigravityLauncher({
-		findBinary: () => BINARY,
-		readVersion: async () => "1.5.16",
-		spawnProcess: (() => assert.fail("must not spawn outdated binary")) as typeof spawn,
-	});
-	await assert.rejects(
-		launch(["acp"], OPTIONS) as Promise<unknown>,
-		(error: unknown) => error instanceof AntigravityLaunchError && error.message === AntigravityError.UpdateRequired,
-	);
+test("assertAntigravityRuntime enforces protocolVersion 1, Antigravity ACP Server identity, and version >= 1.5.28", () => {
+	assert.doesNotThrow(() => assertAntigravityRuntime({ protocolVersion: 1, agentInfo: { name: "Antigravity ACP Server", version: "1.5.28" } }));
+	assert.doesNotThrow(() => assertAntigravityRuntime({ protocolVersion: 1, agentInfo: { name: "Antigravity ACP Server", version: "1.5.29" } }));
+	assert.throws(() => assertAntigravityRuntime({ protocolVersion: 1, agentInfo: { name: "Antigravity ACP Server", version: "1.5.27" } }), /requires agy v1\.5\.28/);
+	assert.throws(() => assertAntigravityRuntime({ protocolVersion: 1, agentInfo: { name: "Antigravity ACP Server", version: "1.5.28-rc.1" } }), /requires agy v1\.5\.28/);
+	assert.throws(() => assertAntigravityRuntime({ protocolVersion: 1, agentInfo: { name: "other-agent", version: "1.5.29" } }), /native Antigravity ACP server/);
 });
 
-for (const output of ["garbage", null]) {
-	test(`launcher rejects ${output ?? "failed"} version check before spawning`, async () => {
-		const launch = createAntigravityLauncher({
-			findBinary: () => BINARY,
-			readVersion: async () => {
-				if (output === null) throw new Error("failed probe");
-				return output;
-			},
-			spawnProcess: (() => assert.fail("must not spawn unchecked binary")) as typeof spawn,
+test("toAntigravityEnv strips both LearnHarness fillGap keys and ambient Gemini/Google API keys", () => {
+	const boot = authEnvRecord();
+	const hadFillGap = boot.fillGap.has("OPENAI_API_KEY");
+	const hadReal = boot.realEnv.has("OPENAI_API_KEY");
+	boot.fillGap.add("OPENAI_API_KEY");
+	boot.realEnv.delete("OPENAI_API_KEY");
+	try {
+		const env = toAntigravityEnv({
+			NODE_ENV: "test",
+			PATH: "/usr/bin",
+			OPENAI_API_KEY: "lh-injected-secret",
+			GEMINI_API_KEY: "ambient-gemini-key",
+			GOOGLE_API_KEY: "ambient-google-key",
+			GOOGLE_GEMINI_API_KEY: "ambient-google-gemini-key",
+			GOOGLE_GEMINI_BASE_URL: "https://custom.invalid",
+			LH_DESKTOP_API_SECRET: "desktop-secret",
+			LH_DESKTOP_SERVER: "1",
+			KEEP_ME: "ok",
 		});
-		await assert.rejects(launch(["acp"], OPTIONS) as Promise<unknown>, AntigravityLaunchError);
-	});
-}
-
-test("launcher returns null when binary is missing without running version probe", async () => {
-	const launch = createAntigravityLauncher({
-		findBinary: () => null,
-		readVersion: async () => assert.fail("must not probe"),
-	});
-	assert.equal(await launch(["acp"], OPTIONS), null);
-});
-
-test("launcher aborts during version probe without spawning", async () => {
-	const controller = new AbortController();
-	const launch = createAntigravityLauncher({
-		findBinary: () => BINARY,
-		readVersion: async () => {
-			controller.abort();
-			return "1.5.29";
-		},
-		spawnProcess: (() => assert.fail("must not spawn after abort")) as typeof spawn,
-	});
-	await assert.rejects(launch(["acp"], { ...OPTIONS, signal: controller.signal }) as Promise<unknown>, /aborted/);
-});
-
-test("launcher spawns verified binary directly with pipe stdio, windowsHide, and shell: false", async () => {
-	const child = {} as ChildProcessWithoutNullStreams;
-	let calls = 0;
-	const launch = createAntigravityLauncher({
-		findBinary: () => BINARY,
-		readVersion: async () => "1.5.29",
-		spawnProcess: ((binary: string, args: string[], opts: unknown) => {
-			calls++;
-			assert.equal(binary, BINARY);
-			assert.deepEqual(args, ["acp", "--agent", "learnharness"]);
-			assert.deepEqual(opts, {
-				cwd: OPTIONS.cwd,
-				env: OPTIONS.env,
-				stdio: ["pipe", "pipe", "pipe"],
-				windowsHide: true,
-				shell: false,
-			});
-			return child;
-		}) as typeof spawn,
-	});
-	assert.equal(await launch(["acp", "--agent", "learnharness"], OPTIONS), child);
-	assert.equal(calls, 1);
+		assert.equal(env.OPENAI_API_KEY, undefined);
+		assert.equal(env.GEMINI_API_KEY, undefined);
+		assert.equal(env.GOOGLE_API_KEY, undefined);
+		assert.equal(env.GOOGLE_GEMINI_API_KEY, undefined);
+		assert.equal(env.GOOGLE_GEMINI_BASE_URL, undefined);
+		assert.equal(env.LH_DESKTOP_API_SECRET, undefined);
+		assert.equal(env.LH_DESKTOP_SERVER, undefined);
+		assert.equal(env.KEEP_ME, "ok");
+		assert.equal(env.PATH, "/usr/bin");
+	} finally {
+		if (!hadFillGap) boot.fillGap.delete("OPENAI_API_KEY");
+		if (hadReal) boot.realEnv.add("OPENAI_API_KEY");
+	}
 });
 
 test("isSensitivePath protects ~/.config/antigravity and ~/.gemini credentials", () => {

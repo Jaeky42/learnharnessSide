@@ -1,9 +1,12 @@
-import { Agent, type AgentEvent, type AgentMessage, type AgentTool } from "@earendil-works/pi-agent-core";
+import type { AgentEvent, AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, ToolResultMessage, Usage } from "@earendil-works/pi-ai";
 import { randomUUID } from "node:crypto";
 import { APP_IDENTITY, piEngineFor, type PiEngine } from "../models.ts";
+import { ANTIGRAVITY_PROVIDER } from "../antigravity/constants.ts";
+import { createAppAgent } from "../app-agent.ts";
+import { closeLiveAcpSession, commitLiveAcpSession, type RunAcpBinary } from "../antigravity/acp-agent.ts";
 import { usageWasAdmitted } from "../subscription-request-cycle.ts";
-import { createWorkerRequestScope } from "../worker-request-admission.ts";
+import { acquireNativeWorkerRequest, createWorkerRequestScope } from "../worker-request-admission.ts";
 import { providerEventObserver } from "../provider-events.ts";
 import { backgroundCaptureStream, createBackgroundCapture } from "../background-capture.ts";
 import type { ModelRole } from "../../../config.ts";
@@ -26,6 +29,8 @@ export interface SubagentRunOptions {
 	role?: ModelRole;
 	/** Explicit engine (also the off-network test seam); required without a role. */
 	engine?: PiEngine;
+	/** Offline native ACP fixture; analogous to an injected Pi stream. */
+	runAcp?: RunAcpBinary;
 	systemPrompt: string;
 	/** Initial transcript (continuation semantics: ends user / toolResult). */
 	messages?: AgentMessage[];
@@ -62,6 +67,10 @@ export interface SubagentRunOptions {
 	 *  its deliverable. The researcher has no cap since upstream 0.7.0. Tools stay declared but are refused while it runs. Unset =
 	 *  the run ends as before. */
 	wrapUp?: { message: string };
+	/** FORK (antigravity): explicit background classification for Allow background use consent.
+	 *  Defaults to true when a built-in core `role` is supplied; plugin workers omit `role`
+	 *  and enforce their own explicit purpose through plugin-inference.ts. */
+	background?: boolean;
 }
 
 export interface SubagentRunResult {
@@ -93,7 +102,12 @@ export async function runSubagent(tools: AgentTool<any, any>[], opts: SubagentRu
 	// role; do not misattribute them or invent a new capture product surface.
 	const capture = opts.role ? createBackgroundCapture({ role: opts.role, runId: sessionId, sourceId: opts.chatId }) : undefined;
 	const requests = opts.bypassWorkerRequestAdmission ? undefined : createWorkerRequestScope(engine.streamFn, opts.abortSignal);
-	const agent = new Agent({
+	const nativeAcp = engine.model.provider === ANTIGRAVITY_PROVIDER;
+	// FORK (research wrap-up, antigravity): scope an ephemeral native ACP session when wrapUp
+	// is enabled so the one-shot wrap-up prompt can resume the native conversation cleanly.
+	const acpSessionKey = nativeAcp && opts.wrapUp ? `subagent-wrapup:${sessionId}` : undefined;
+	const background = opts.background ?? engine.background ?? opts.role !== undefined;
+	const agent = createAppAgent({
 		identity: APP_IDENTITY,
 		// One unsaved conversation per invocation, stable through every turn.
 		sessionId,
@@ -105,9 +119,10 @@ export async function runSubagent(tools: AgentTool<any, any>[], opts: SubagentRu
 			messages: opts.messages ?? [],
 		},
 		streamFn: backgroundCaptureStream(requests?.streamFn ?? engine.streamFn, capture),
-		prepareRequest: async () => {
+		prepareRequest: async (request) => {
 			if (opts.abortSignal?.aborted) throw Object.assign(new Error("aborted"), { name: "AbortError" });
 			await opts.beforeRequest?.();
+			if (nativeAcp) capture?.begin(request.model, request.context, request.thinkingLevel);
 		},
 		...(providerEvents ? { onProviderStreamEvent: providerEvents } : {}),
 		// FORK (research wrap-up): refuse tool calls while the wrap-up request
@@ -128,7 +143,7 @@ export async function runSubagent(tools: AgentTool<any, any>[], opts: SubagentRu
 				? { action: "end" }
 				: undefined;
 		},
-	});
+	}, { chatId: acpSessionKey, background, lifecycle: engine.lifecycle, onUsage: opts.onUsage, acquireRequest: requests ? acquireNativeWorkerRequest : undefined, runAcp: opts.runAcp });
 
 	const onAbort = () => agent.abort();
 	opts.abortSignal?.addEventListener("abort", onAbort, { once: true });
@@ -155,7 +170,7 @@ export async function runSubagent(tools: AgentTool<any, any>[], opts: SubagentRu
 						}
 						if (!usageWasAdmitted(m.usage)) { if (m.stopReason === "error") errorMessage = m.errorMessage ?? "Subagent provider error"; break; }
 						step++;
-						opts.onUsage?.(m.usage);
+						if (!nativeAcp) opts.onUsage?.(m.usage);
 						opts.onAssistantMessage?.(m, step);
 						if (m.stopReason === "error") errorMessage = m.errorMessage ?? "Subagent provider error";
 					} else if (event.message.role === "toolResult") {
@@ -196,6 +211,10 @@ export async function runSubagent(tools: AgentTool<any, any>[], opts: SubagentRu
 					.map((c) => c.text)
 					.join("");
 				if (hasToolCall || lastText.trim() === "") {
+					// FORK (research wrap-up, antigravity): commit ephemeral native ACP session before wrap-up resume.
+					if (acpSessionKey && !commitLiveAcpSession(acpSessionKey, agent.state.messages)) {
+						throw new Error("Antigravity subagent's native continuation is not synchronized");
+					}
 					wrappingUp = true;
 					await agent.prompt({ role: "user", content: opts.wrapUp.message, timestamp: Date.now() });
 				}
@@ -206,6 +225,7 @@ export async function runSubagent(tools: AgentTool<any, any>[], opts: SubagentRu
 		throw error;
 	} finally {
 		opts.abortSignal?.removeEventListener("abort", onAbort);
+		if (acpSessionKey) await closeLiveAcpSession(acpSessionKey);
 		requests?.close();
 		capture?.finish(runFailure);
 	}

@@ -8,7 +8,7 @@
  *
  *   Desktop:
  *     - User installs `agy` locally; Settings runs `connect` which checks
- *       version >= 1.5.17 and `agy login --status` (1-click connect if
+ *       version >= 1.5.28 and `agy login --status` (1-click connect if
  *       already signed in), or drives `agy login --no-browser` over pipes.
  *     - `disconnect` disables Antigravity in settings ONLY and does NOT run
  *       `agy logout`, preserving the user's shared OS keyring session for
@@ -32,20 +32,20 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os, { tmpdir } from "node:os";
 import path from "node:path";
-import { externalCliEnv } from "../core/auth-env.ts";
 import {
 	ANTIGRAVITY_MINIMUM_VERSION,
+	type AntigravityConnectionStatus,
 	type AntigravityInstallationStatus,
 	type AntigravityLoginPhase,
 	type AntigravityLoginView,
 	type AntigravitySettings,
-	type AntigravityStatus,
 } from "../core/contracts/antigravity.ts";
 import { CURRENT_SETTINGS_VERSION, type UserSettings } from "../core/settings.ts";
 import { getAntigravityBinary } from "../agent/antigravity/binary.ts";
+import { toAntigravityEnv } from "../agent/antigravity/env.ts";
 import { inspectAntigravityInstallation, readAntigravityVersion } from "../agent/antigravity/installation.ts";
 import { settingsStore } from "../store/settings.ts";
-import { notifyAntigravityChange } from "./antigravity-config.ts";
+import { clearAntigravityCatalogCache, notifyAntigravityChange } from "./antigravity-config.ts";
 import { initAuthEnv } from "./keys.ts";
 import { serverModeEnabled } from "./server-auth.ts";
 
@@ -88,7 +88,7 @@ function defaultSpawn(binary: string, args: string[]): ChildProcessWithoutNullSt
 	initAuthEnv();
 	return spawn(binary, args, {
 		cwd: tmpdir(),
-		env: { ...externalCliEnv(), BROWSER: "/bin/false" },
+		env: { ...toAntigravityEnv(), AGY_CLI_DISABLE_AUTO_UPDATE: "true", BROWSER: "/bin/false" },
 		stdio: "pipe",
 		windowsHide: true,
 	});
@@ -102,7 +102,7 @@ function defaultRun(binary: string, args: string[]): Promise<{ code: number | nu
 			args,
 			{
 				cwd: tmpdir(),
-				env: externalCliEnv(),
+				env: { ...toAntigravityEnv(), AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
 				timeout: 10_000,
 				maxBuffer: 64 * 1024,
 				windowsHide: true,
@@ -168,7 +168,7 @@ async function installAntigravityOnServer(): Promise<boolean> {
 			try {
 				proc = spawn("bash", [scriptPath, "--dir", binDir], {
 					cwd: tmpdir(),
-					env: externalCliEnv(),
+					env: toAntigravityEnv(),
 					stdio: ["ignore", "pipe", "pipe"],
 					windowsHide: true,
 				});
@@ -271,7 +271,7 @@ export function createAntigravityLogin(overrides: Partial<AntigravityLoginDeps> 
 		return (await checkAuthStatus(binary)).signedIn;
 	}
 
-	function buildStatus(installation: AntigravityInstallationStatus, isSignedIn: boolean | null, account: string | null = null): AntigravityStatus {
+	function buildStatus(installation: AntigravityInstallationStatus, isSignedIn: boolean | null, account: string | null = null): AntigravityConnectionStatus {
 		const settings = deps.readSettings()?.antigravity;
 		return {
 			isServer: deps.isServer(),
@@ -285,7 +285,7 @@ export function createAntigravityLogin(overrides: Partial<AntigravityLoginDeps> 
 		};
 	}
 
-	async function status(): Promise<AntigravityStatus> {
+	async function status(): Promise<AntigravityConnectionStatus> {
 		const installing = installPromise !== null;
 		const installation = await deps.inspectInstallation();
 		const binary = installation.state === "not-found" || installing ? null : deps.binary();
@@ -342,6 +342,7 @@ export function createAntigravityLogin(overrides: Partial<AntigravityLoginDeps> 
 				const ok = await checkSignedIn(binary);
 				if (attempt !== a) return;
 				if (ok === true) {
+					clearAntigravityCatalogCache();
 					updateSettings({ enabled: true });
 					end(a, "done");
 				} else {
@@ -403,6 +404,7 @@ export function createAntigravityLogin(overrides: Partial<AntigravityLoginDeps> 
 			const isSignedIn = await checkSignedIn(installedBinary);
 			if (!installAutoConnect) return;
 			if (isSignedIn === true) {
+				clearAntigravityCatalogCache();
 				updateSettings({ enabled: true });
 				last = { phase: "done", error: null };
 				return;
@@ -413,7 +415,7 @@ export function createAntigravityLogin(overrides: Partial<AntigravityLoginDeps> 
 		}
 	}
 
-	async function connect(allowBackgroundUse?: unknown): Promise<{ ok: true; status: AntigravityStatus } | { ok: false; error: string }> {
+	async function connect(allowBackgroundUse?: unknown): Promise<{ ok: true; status: AntigravityConnectionStatus } | { ok: false; error: string }> {
 		if (allowBackgroundUse !== undefined && typeof allowBackgroundUse !== "boolean") {
 			return { ok: false, error: "allowBackgroundUse must be a boolean." };
 		}
@@ -461,6 +463,7 @@ export function createAntigravityLogin(overrides: Partial<AntigravityLoginDeps> 
 		const auth = await checkAuthStatus(binary);
 		if (auth.signedIn === true) {
 			if (attempt) end(attempt, "idle");
+			clearAntigravityCatalogCache();
 			updateSettings({ enabled: true });
 			last = { phase: "done", error: null };
 			return { ok: true, status: buildStatus(inst, true, auth.account) };
@@ -476,7 +479,7 @@ export function createAntigravityLogin(overrides: Partial<AntigravityLoginDeps> 
 		return a.link;
 	}
 
-	async function submitCode(attemptId: unknown, code: unknown): Promise<{ ok: true; status: AntigravityStatus } | { ok: false; error: string }> {
+	async function submitCode(attemptId: unknown, code: unknown): Promise<{ ok: true; status: AntigravityConnectionStatus } | { ok: false; error: string }> {
 		const a = attempt;
 		if (!a || typeof attemptId !== "string" || a.id !== attemptId) {
 			return { ok: false, error: "This sign-in attempt has ended. Press Connect to start again." };
@@ -499,14 +502,14 @@ export function createAntigravityLogin(overrides: Partial<AntigravityLoginDeps> 
 		return { ok: true, status: await status() };
 	}
 
-	async function cancel(): Promise<AntigravityStatus> {
+	async function cancel(): Promise<AntigravityConnectionStatus> {
 		installAutoConnect = false;
 		if (attempt) end(attempt, "idle");
 		last = { phase: "idle", error: null };
 		return status();
 	}
 
-	async function consent(allowBackgroundUse: unknown): Promise<{ ok: true; status: AntigravityStatus } | { ok: false; error: string }> {
+	async function consent(allowBackgroundUse: unknown): Promise<{ ok: true; status: AntigravityConnectionStatus } | { ok: false; error: string }> {
 		if (typeof allowBackgroundUse !== "boolean") {
 			return { ok: false, error: "allowBackgroundUse must be a boolean." };
 		}
@@ -514,10 +517,11 @@ export function createAntigravityLogin(overrides: Partial<AntigravityLoginDeps> 
 		return { ok: true, status: await status() };
 	}
 
-	async function disconnect(): Promise<AntigravityStatus> {
+	async function disconnect(): Promise<AntigravityConnectionStatus> {
 		installAutoConnect = false;
 		if (attempt) end(attempt, "idle");
 		last = { phase: "idle", error: null };
+		clearAntigravityCatalogCache();
 		updateSettings({ enabled: false });
 		// CRITICAL OWNER DECISION: Only log out the CLI on Server (removes container credentials);
 		// on Desktop keep the user's shared OS keyring login for their local Antigravity App / IDE.

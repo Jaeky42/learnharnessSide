@@ -43,13 +43,16 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { normalizeContext, type Message, type Usage } from "@earendil-works/pi-ai";
+import { normalizeContext, type AssistantMessage, type Message, type Usage } from "@earendil-works/pi-ai";
 import { usageWasAdmitted } from "../agent/subscription-request-cycle.ts";
 import { emit } from "../core/events.ts";
 import type { ChatStore } from "../core/ports.ts";
 import { CLAUDE_CODE_PROVIDER } from "../agent/claude-code/constants.ts";
 import { ANTIGRAVITY_PROVIDER } from "../agent/antigravity/constants.ts"; // FORK (antigravity)
-import { piEngineForSpec, piModels, type PiEngine } from "../agent/models.ts";
+import { antigravityModel } from "../agent/antigravity/catalog.ts"; // FORK (antigravity)
+import type { RunAcpBinary } from "../agent/antigravity/acp-agent.ts"; // FORK (antigravity)
+import { createAppAgent } from "../agent/app-agent.ts"; // FORK (antigravity)
+import { APP_IDENTITY, piEngineForSpec, piModels, type PiEngine } from "../agent/models.ts";
 import { isSubscriptionProvider } from "../agent/subscription-connections.ts";
 import { chatGPTModel } from "../agent/chatgpt-bridge.ts";
 import { nativeSubscriptionId, nativeSubscriptionModel } from "../agent/subscription-bridge.ts";
@@ -167,11 +170,65 @@ export function failureClass(source: unknown): string {
  * call carries no session id either: the lesson's id is not sent to OpenAI
  * with the learner's words (nothing that names the lesson goes there).
  */
-export async function interpretOnEngine(engine: PiEngine, call: InterpretCall, onUsage?: (usage: Usage) => void, apiKey?: string): Promise<string> {
+export async function interpretOnEngine(engine: PiEngine, call: InterpretCall, onUsage?: (usage: Usage) => void, apiKey?: string, runAcp?: RunAcpBinary): Promise<string> {
 	const messages: Message[] = [{ role: "user", content: call.user, timestamp: Date.now() }];
 	if (call.retryNote) messages.push({ role: "user", content: call.retryNote, timestamp: Date.now() });
-	// FORK (antigravity): omit sessionId for both CLI providers so utterance interpretation never resumes a parked turn process.
-	const sessionId = !apiKey && engine.model.provider !== CLAUDE_CODE_PROVIDER && engine.model.provider !== ANTIGRAVITY_PROVIDER ? call.chatId : undefined;
+	if (engine.model.provider === ANTIGRAVITY_PROVIDER) {
+		// FORK (voice, antigravity): Antigravity runs through managed native ACP tasks rather than raw
+		// streamFn. Keep it one-shot, tool-less, foreground (Allow background use does not block Voice
+		// View), and without chatId so it never touches a parked main-lesson ACP process.
+		if (call.signal.aborted) throw new InterpretFailure("model_failed", new DOMException("Aborted", "AbortError"));
+		let text = "";
+		let final: AssistantMessage | undefined;
+		let reportedUsage: Usage | undefined;
+		const agent = createAppAgent({
+			identity: APP_IDENTITY,
+			initialState: {
+				systemPrompt: call.system,
+				model: engine.model,
+				thinkingLevel: engine.level,
+				messages,
+				tools: [],
+			},
+			streamFn: engine.streamFn,
+			prepareRequest: () => { call.signal.throwIfAborted(); },
+			finishTurn: () => ({ action: "end" }),
+		}, {
+			runAcp,
+			background: false,
+			onUsage: (usage) => { reportedUsage = usage; },
+		});
+		agent.subscribe((event) => {
+			if ((event.type === "message_update" || event.type === "message_end") && event.message.role === "assistant") {
+				const next = textOf(event.message.content);
+				if (next) text = next;
+				if (event.type === "message_end") final = event.message;
+			}
+		});
+		const onAbort = () => agent.abort();
+		call.signal.addEventListener("abort", onAbort, { once: true });
+		try {
+			await agent.continue();
+		} catch (err) {
+			throw new InterpretFailure("model_failed", err);
+		} finally {
+			call.signal.removeEventListener("abort", onAbort);
+		}
+		if (call.signal.aborted || final?.stopReason === "aborted") {
+			throw new InterpretFailure("model_failed", new DOMException("Aborted", "AbortError"));
+		}
+		if (reportedUsage && usageWasAdmitted(reportedUsage)) {
+			onUsage?.(reportedUsage);
+		} else if (final?.usage && usageWasAdmitted(final.usage) && (final.usage.input > 0 || final.usage.output > 0)) {
+			onUsage?.(final.usage);
+		}
+		if (!final || final.stopReason === "error") {
+			throw new InterpretFailure("model_failed", final?.errorMessage ?? "");
+		}
+		return textOf(final.content) || text;
+	}
+	// FORK (antigravity): omit sessionId for CLI providers so utterance interpretation never resumes a parked turn process.
+	const sessionId = !apiKey && engine.model.provider !== CLAUDE_CODE_PROVIDER ? call.chatId : undefined;
 	let text = "";
 	try {
 		const stream = engine.streamFn(engine.model, normalizeContext({ systemPrompt: call.system, messages, tools: [] }), {
@@ -271,6 +328,8 @@ export interface VoiceInterpretDeps extends Pick<VoiceLessonDeps, "chatKind" | "
 	listener?: InterpretListener | null;
 	/** The fast listener's time (VOICE_LISTENER_TIMEOUT_MS by default). */
 	listenerTimeoutMs?: number;
+	/** Offline native ACP fixture for Antigravity conversation-model fallback tests. */
+	runAcp?: RunAcpBinary;
 }
 
 interface Running { controller: AbortController }
@@ -288,6 +347,7 @@ function running(): Map<string, Running> {
 function subscriptionModelReady(provider: string, id: string): boolean {
 	if (!providerKeyPresent(provider)) return false;
 	if (provider === "chatgpt") return !!chatGPTModel(id);
+	if (provider === ANTIGRAVITY_PROVIDER) return !!antigravityModel(id);
 	return !!nativeSubscriptionId(provider) && !!nativeSubscriptionModel(provider, id);
 }
 
@@ -301,17 +361,17 @@ function subscriptionModelReady(provider: string, id: string): boolean {
  * failed one empties the catalog. A foreground request: ChatGPT's
  * "background use" switch doesn't apply to it, as to the Tutor's answers.
  */
-const productionModel: InterpretModel = async (call) => {
+const productionModel = (runAcp?: RunAcpBinary): InterpretModel => async (call) => {
 	const record = stores.chatStore.getChat(call.chatId);
 	const spec = resolveConversationSpec(record?.settings, effectiveSettings().models.strong);
 	if (!spec) throw new InterpretFailure("no_model");
-	if (isSubscriptionProvider(spec.provider) && !subscriptionModelReady(spec.provider, spec.id)) await refreshConnectionCatalog(spec.provider);
+	if ((isSubscriptionProvider(spec.provider) || spec.provider === ANTIGRAVITY_PROVIDER) && !subscriptionModelReady(spec.provider, spec.id)) await refreshConnectionCatalog(spec.provider);
 	if (!providerKeyPresent(spec.provider)) throw new InterpretFailure("no_key");
 	let engine: PiEngine;
 	try { engine = piEngineForSpec({ ...spec, thinkingLevel: "off" }, false, { captured() {}, beforeDispatch() {}, noDispatch() {} }); }
 	catch (err) { throw new InterpretFailure("model_failed", err); }
 	const model = `${engine.model.provider}:${engine.model.id}`;
-	return interpretOnEngine(engine, call, (usage) => recordInterpretUsage(call.chatId, model, usage));
+	return interpretOnEngine(engine, call, (usage) => recordInterpretUsage(call.chatId, model, usage), undefined, runAcp);
 };
 
 /**
@@ -475,7 +535,7 @@ export async function voiceLessonInterpretResponse(request: Request, chatId: str
 			writeLine(interpretLogLine(listener.label, mode as InterpretMode, failed, sessionLabel()));
 			note(listener.label, failed, callStart);
 		}
-		const model = deps.model ?? productionModel;
+		const model = deps.model ?? productionModel(deps.runAcp);
 		callStart = Date.now();
 		let raw = await model({ chatId, system, user, signal: controller.signal });
 		if (controller.signal.aborted) throw new Error("aborted");

@@ -10,7 +10,8 @@ import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Quote } from "lucide-react";
-import { SelectionToolbarButtons } from "../components/selection-toolbar.tsx";
+import { resolveSelectionButtons, SelectionToolbarButtons } from "../components/selection-toolbar.tsx";
+import { nativeSelectionAction } from "../components/selection-action-registry.ts";
 import { describe, it } from "node:test";
 import { observeSelectionActions, resolveSelectionActionPosition, type SelectionActionPoint } from "../components/selection-actions.ts";
 import {
@@ -57,9 +58,9 @@ describe("where the system's box goes (the owner's measurements)", () => {
 });
 
 describe("the touch buttons' size (owner: a little bigger)", () => {
-	const capture = { messageId: "m", range: {} as Range, selector: { text: "x", start: 0, end: 1, prefix: "", suffix: "" } };
-	const actions = [{ id: "cite", label: "Cite", ariaLabel: "Cite", icon: Quote, visible: () => true, onSelect: () => true }];
-	const classes = (touch?: boolean) => /class="([^"]*)"/.exec(renderToStaticMarkup(createElement(SelectionToolbarButtons, { capture, actions, onDone: () => {}, touch })))![1]!
+	const capture = { viewport: {} as Element, messageId: "m", range: {} as Range, selector: { text: "x", start: 0, end: 1, prefix: "", suffix: "" } };
+	const actions = [nativeSelectionAction({ id: "cite", name: "Cite", ariaLabel: "Cite", icon: Quote, visible: () => true, onSelect: () => true })];
+	const classes = (touch?: boolean) => /class="([^"]*)"/.exec(renderToStaticMarkup(createElement(SelectionToolbarButtons, { buttons: resolveSelectionButtons(actions, capture), onInvoke: () => {}, touch })))![1]!
 		.replace(/&gt;/g, ">").replace(/&lt;/g, "<").replace(/&amp;/g, "&").split(/\s+/);
 	it("32 px tall, 15 px text, a 16 px icon, more side padding, on touch only", () => {
 		assert.equal(TOUCH_TOOLBAR_HEIGHT, 32);
@@ -435,14 +436,18 @@ describe("observeSelectionActions with a mouse (unchanged)", () => {
 		assert.deepEqual(p.shown.at(-1), { pointer: { x: 10, y: 20 }, touch: undefined, at: SHOW + 16 });
 		p.done();
 	});
-	it("a mouse pointercancel and a scroll still dismiss as before", () => {
+	it("a mouse pointercancel and a scroll still dismiss as before; repeated scrolls reset the settle timer", () => {
 		const p = page();
 		p.down("mouse"); p.mouseup(); p.advance(16);
 		p.cancel("mouse");
 		assert.deepEqual(p.log, ["show", "dismiss cancel"]);
 		p.down("mouse", 2); p.mouseup(); p.advance(16);
 		p.scroll();
-		p.advance(150 + 16);
+		p.advance(100);
+		p.scroll();
+		p.advance(100);
+		assert.equal(p.shown.length, 2, "second scroll pushes restore out");
+		p.advance(50 + 16);
 		assert.deepEqual(p.log, ["show", "dismiss cancel", "show", "dismiss cancel", "show"]);
 		p.done();
 	});

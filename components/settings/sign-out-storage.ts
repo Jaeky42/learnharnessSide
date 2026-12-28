@@ -23,6 +23,8 @@
  *     lh:voice:no-interrupt        the voice view's "Don't interrupt" mode (a per-device preference)      view
  *   sessionStorage
  *     lh.openingPrompt.<chatId>    the first message of a new session, until it is sent   content
+ *     lh:right-panel-layout       saved session, thread and segment identifiers     content
+ *     lh:right-panel-width, lh:side-thread-mode  display preferences                  view
  *     lh:kbdebug                   a phone readout switch                          view
  *
  * Per-session keys count as content: the id and the note path tell the next
@@ -31,7 +33,7 @@
  */
 
 /** Exact keys that hold content. */
-export const CONTENT_KEYS: readonly string[] = ["lh:notes-expanded", "lh:notes-split-dismissed", "lh:topic-split-dismissed"];
+export const CONTENT_KEYS: readonly string[] = ["lh:notes-expanded", "lh:notes-split-dismissed", "lh:right-panel-layout", "lh:topic-split-dismissed"];
 /** Prefixes of keys that hold content (one key per session). */
 export const CONTENT_PREFIXES: readonly string[] = ["lh:notes-open-note:", "lh.openingPrompt."];
 

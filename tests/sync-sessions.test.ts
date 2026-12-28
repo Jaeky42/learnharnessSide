@@ -483,19 +483,24 @@ describe("a held session is read-only here", () => {
 	it("the stores drop writes to it and pass everything else", () => {
 		const calls: string[] = [];
 		const record = { id: "chat_held", title: "T", createdAt: "", updatedAt: "", messages: [] };
+		const ref = { sessionId: "private-agy", messageCount: 1, fingerprint: "a".repeat(64) };
+		const sideThread = { id: "side_1", open: true, createdAt: "x", anchor: { messageId: "m1", partId: "p1", blockIndex: 0, blockText: "x" }, messages: [] };
 		const inner = {
 			createChat: () => { calls.push("create"); return record; },
 			getChat: () => record,
-			listChats: () => [],
-			saveMessages: (id: string) => { calls.push(`messages:${id}`); },
+			saveAntigravityResume: (id: string, nextRef?: unknown) => { calls.push(`agy-ref:${id}:${nextRef ? "set" : "clear"}`); },
+			listChats: (project?: unknown) => { calls.push(`list:${typeof project}`); return []; },
+			saveMessages: (id: string, _messages: unknown, opts?: { nativeSettlement?: boolean }) => { calls.push(`messages:${id}:${opts?.nativeSettlement ? "native" : "plain"}`); },
 			saveImageSnapshot: (id: string) => { calls.push(`image:${id}`); },
 			saveTree: (id: string) => { calls.push(`tree:${id}`); },
-			appendTurnUsage: (id: string) => { calls.push(`turn:${id}`); },
+			appendTurnUsage: (id: string, _entry: unknown, opts?: { nativeSettlement?: boolean }) => { calls.push(`turn:${id}:${opts?.nativeSettlement ? "native" : "plain"}`); },
 			appendExtractionUsage: (id: string) => { calls.push(`extraction:${id}`); },
 			saveSettings: (id: string) => { calls.push(`settings:${id}`); },
 			renameChat: (id: string) => { calls.push(`rename:${id}`); return record; },
 			deleteChat: (id: string) => { calls.push(`delete:${id}`); return true; },
-			updateSideChats: (id: string, update: (threads: never[]) => never[]) => { calls.push(`side:${id}`); return update([]); },
+			updateSideChats: (id: string, update: (threads: never[]) => never[], opts?: { nativeSettlement?: boolean }) => { calls.push(`side:${id}:${opts?.nativeSettlement ? "native" : "plain"}`); return update([]); },
+			getSideAntigravityResume: (id: string, threadId: string) => { calls.push(`get-side-ref:${id}:${threadId}`); return ref; },
+			saveSideAntigravityResume: (id: string, thread: { id: string }, _expected: unknown, nextRef?: unknown) => { calls.push(`save-side-ref:${id}:${thread.id}:${nextRef ? "set" : "clear"}`); },
 		};
 		const warn = console.warn;
 		console.warn = () => {};
@@ -509,18 +514,45 @@ describe("a held session is read-only here", () => {
 			chats.saveSettings("chat_held", {});
 			assert.equal(chats.renameChat("chat_held", "New").title, "T");
 			assert.equal(chats.deleteChat("chat_held"), false);
+			// Native ACP barriers and settlement writes fail closed when the lease is not held.
+			assert.throws(() => chats.saveMessages("chat_held", [], { nativeSettlement: true }), /held by another device/);
+			assert.throws(() => chats.appendTurnUsage("chat_held", {} as never, { nativeSettlement: true }), /held by another device/);
+			assert.throws(() => chats.saveAntigravityResume("chat_held", ref), /held by another device/);
+			assert.throws(() => chats.saveAntigravityResume("chat_held"), /held by another device/);
+			assert.throws(() => chats.saveSideAntigravityResume("chat_held", sideThread as never, undefined, ref), /held by another device/);
 			// A side answer that lands after the session moved: the threads stay as they are.
 			let ran = false;
 			const sideRecord = { ...record, sideChats: [{ id: "side_1" }] };
 			const withSide = guards.guardChatStore({ ...inner, getChat: () => sideRecord } as never, (id) => id !== "chat_held");
 			assert.deepEqual(withSide.updateSideChats("chat_held", (threads) => { ran = true; return threads; }), [{ id: "side_1" }]);
+			assert.throws(() => withSide.updateSideChats("chat_held", (threads) => { ran = true; return threads; }, { nativeSettlement: true }), /held by another device/);
 			assert.equal(ran, false, "the update is never run");
 			assert.deepEqual(calls, []);
+			// Read-only methods and held-session writes forward every argument intact.
+			chats.listChats((r) => r.messages);
+			assert.deepEqual(chats.getSideAntigravityResume("chat_held", "side_1"), ref);
 			chats.saveMessages("chat_mine", []);
+			chats.saveMessages("chat_mine", [], { nativeSettlement: true });
+			chats.appendTurnUsage("chat_mine", {} as never, { nativeSettlement: true });
+			chats.saveAntigravityResume("chat_mine", ref);
+			chats.saveAntigravityResume("chat_mine");
+			chats.saveSideAntigravityResume("chat_mine", sideThread as never, undefined, ref);
 			assert.equal(chats.deleteChat("chat_mine"), true);
-			assert.deepEqual(chats.updateSideChats("chat_mine", (threads) => threads), []);
+			assert.deepEqual(chats.updateSideChats("chat_mine", (threads) => threads, { nativeSettlement: true }), []);
 			chats.createChat("x");
-			assert.deepEqual(calls, ["messages:chat_mine", "delete:chat_mine", "side:chat_mine", "create"]);
+			assert.deepEqual(calls, [
+				"list:function",
+				"get-side-ref:chat_held:side_1",
+				"messages:chat_mine:plain",
+				"messages:chat_mine:native",
+				"turn:chat_mine:native",
+				"agy-ref:chat_mine:set",
+				"agy-ref:chat_mine:clear",
+				"save-side-ref:chat_mine:side_1:set",
+				"delete:chat_mine",
+				"side:chat_mine:native",
+				"create",
+			]);
 
 
 			const job = { id: "job_1", chatId: "chat_held" };
@@ -701,5 +733,94 @@ describe("a connection lost in the middle of a round", () => {
 		await desk.sync.tick();
 		assert.deepEqual(turnsOf(desk.dataDir, "chat_c1"), ["phone", "more"]);
 		assert.deepEqual(turnsOf(desk.dataDir, "chat_c2"), ["phone too", "more too"]);
+	});
+});
+
+describe("per-device Antigravity resume metadata stays local", () => {
+	const mainRef = { sessionId: "private-main-agy-session", messageCount: 1, fingerprint: "a".repeat(64) };
+	const sideRef = { sessionId: "private-side-agy-session", messageCount: 2, fingerprint: "b".repeat(64) };
+
+	function attachLocalResume(dataDir: string, id: string, main: typeof mainRef | null = mainRef, side: typeof sideRef | null = sideRef): void {
+		const file = path.join(dataDir, "chats", `${id}.json`);
+		const record = JSON.parse(fs.readFileSync(file, "utf-8")) as { antigravityResume?: unknown; sideChats?: Array<Record<string, unknown>> };
+		if (main) record.antigravityResume = main;
+		else delete record.antigravityResume;
+		if (record.sideChats?.[0]) {
+			if (side) record.sideChats[0].antigravityResume = side;
+			else delete record.sideChats[0].antigravityResume;
+		}
+		fs.writeFileSync(file, JSON.stringify(record, null, "\t"));
+	}
+
+	it("strips main and side-thread resume refs on transmit, keeps them local, avoids redundant resends, and invalidates stale refs on remote changes", async () => {
+		const w = world();
+		const desk = w.desktop("dev_aaaaaaaaaaaaaaaa", "Office PC");
+		const laptop = w.desktop("dev_bbbbbbbbbbbbbbbb", "Laptop");
+		makeSession(desk.dataDir, "chat_agy", ["one"], { side: true });
+		attachLocalResume(desk.dataDir, "chat_agy");
+
+		assert.deepEqual(await desk.sync.tick(), { ok: true, fetched: [], sent: ["chat_agy"], removed: [], lost: [], handed: [] });
+		assert.deepEqual(await laptop.sync.tick(), { ok: true, fetched: ["chat_agy"], sent: [], removed: [], lost: [], handed: [] });
+
+		// Server and second desktop receive the canonical chat + side thread without any private resume ref.
+		const serverText = fs.readFileSync(path.join(w.serverDir, "chats", "chat_agy.json"), "utf-8");
+		const laptopText = fs.readFileSync(path.join(laptop.dataDir, "chats", "chat_agy.json"), "utf-8");
+		assert.equal(serverText.includes("antigravityResume"), false);
+		assert.equal(serverText.includes(mainRef.sessionId), false);
+		assert.equal(serverText.includes(sideRef.sessionId), false);
+		assert.equal(laptopText, serverText);
+		assert.equal((JSON.parse(serverText) as { sideChats?: unknown[] }).sideChats?.length, 1);
+
+		// Desktop's own disk file keeps its private resume refs intact.
+		const deskRecord = JSON.parse(fs.readFileSync(path.join(desk.dataDir, "chats", "chat_agy.json"), "utf-8")) as { antigravityResume?: unknown; sideChats?: Array<{ antigravityResume?: unknown }> };
+		assert.deepEqual(deskRecord.antigravityResume, mainRef);
+		assert.deepEqual(deskRecord.sideChats?.[0]?.antigravityResume, sideRef);
+
+		// Updating ONLY local antigravityResume does not trigger a network re-send.
+		w.tick();
+		attachLocalResume(desk.dataDir, "chat_agy", { ...mainRef, sessionId: "private-main-agy-v2" }, null);
+		assert.deepEqual(await desk.sync.tick(), { ok: true, fetched: [], sent: [], removed: [], lost: [], handed: [] });
+
+		// No-op write with identical public content keeps local resume ref intact.
+		const deskFiles = sessionFiles(sessionDirsUnder(desk.dataDir));
+		deskFiles.write("chat_agy", { chat: serverText, home: null, jobs: {} });
+		const stillLocal = JSON.parse(fs.readFileSync(path.join(desk.dataDir, "chats", "chat_agy.json"), "utf-8")) as { antigravityResume?: { sessionId?: string } };
+		assert.equal(stillLocal.antigravityResume?.sessionId, "private-main-agy-v2");
+
+		// Remote change on server (after takeover) invalidates Desktop's stale local resume ref without losing data.
+		w.tick(60_000);
+		assert.equal(w.authority.takeOver("cloud", "chat_agy", true).body.status, "moved");
+		addTurn(w.serverDir, "chat_agy", "continued on phone");
+		// Server also has its own local resume ref on disk — it must never leak to Desktop either.
+		attachLocalResume(w.serverDir, "chat_agy", { ...mainRef, sessionId: "private-vps-session" }, { ...sideRef, sessionId: "private-vps-side" });
+		w.tick();
+		assert.deepEqual(await desk.sync.tick(), { ok: true, fetched: [], sent: [], removed: [], lost: ["chat_agy"], handed: [] });
+		const deskAfterText = fs.readFileSync(path.join(desk.dataDir, "chats", "chat_agy.json"), "utf-8");
+		assert.equal(deskAfterText.includes("antigravityResume"), false, "stale local ref cleared and server's ref never leaked");
+		assert.equal(deskAfterText.includes("private-vps-session"), false);
+		assert.deepEqual(turnsOf(desk.dataDir, "chat_agy"), ["one", "continued on phone"]);
+		// Server's own local ref remains untouched on server disk; changing only server's ref does not bump version.
+		const serverBefore = w.authority.exchange(desk.deviceId, { cursor: 0 }).body.seq;
+		attachLocalResume(w.serverDir, "chat_agy", null, null);
+		w.authority.scan();
+		assert.equal(w.authority.exchange(desk.deviceId, { cursor: 0 }).body.seq, serverBefore);
+	});
+
+	it("checkBundle rejects wire bundles carrying main, side, or Unicode-escaped resume metadata, and sessionFiles refuses corrupt files containing it", () => {
+		const withMain = JSON.stringify({ id: "chat_a", messages: [], antigravityResume: mainRef });
+		const withSide = JSON.stringify({ id: "chat_a", messages: [], sideChats: [{ id: "s1", messages: [], antigravityResume: sideRef }] });
+		const withEscaped = `{"id":"chat_a","messages":[],"\\u0061ntigravityResume":{"sessionId":"x","messageCount":1,"fingerprint":"${"a".repeat(64)}"}}`;
+		assert.equal(sessions.checkBundle("chat_a", { chat: withMain, home: null, jobs: {} }), null);
+		assert.equal(sessions.checkBundle("chat_a", { chat: withSide, home: null, jobs: {} }), null);
+		assert.equal(sessions.checkBundle("chat_a", { chat: withEscaped, home: null, jobs: {} }), null);
+
+		// A corrupt/truncated chat file containing raw or escaped antigravityResume is never read for transmission.
+		const dir = path.join(TMP, "corrupt-resume-read");
+		fs.mkdirSync(path.join(dir, "chats"), { recursive: true });
+		fs.writeFileSync(path.join(dir, "chats", "chat_torn1.json"), '{"id":"chat_torn1","antigravityResume":{"sessionId":"secret"');
+		fs.writeFileSync(path.join(dir, "chats", "chat_torn2.json"), '{"id":"chat_torn2","\\u0061ntigravityResume":{"sessionId":"secret"');
+		const files = sessionFiles(sessionDirsUnder(dir));
+		assert.equal(files.read("chat_torn1"), null);
+		assert.equal(files.read("chat_torn2"), null);
 	});
 });

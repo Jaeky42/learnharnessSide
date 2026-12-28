@@ -332,4 +332,47 @@ describe("the composite stamp covers what is not in the file", () => {
 		assert.notEqual(filePart(after), filePart(before));
 		assert.equal((await readBrowserState(id))!.stamp, after);
 	});
+	it("strips Antigravity resume metadata from GET and updates stamp and listChats for live-only native settlement failures", async () => {
+		const { listChats } = await import("../src/server/chats.ts");
+		const id = chatStore.createChat("native overlay").id;
+		const pose = {
+			...fauxAssistantMessage([fauxToolCall("ask_user_question", { question: "What next?" }, { id: "native-q1" })], { stopReason: "toolUse" }),
+			id: "native-pose-1",
+			provider: "antigravity",
+			model: "fixture-model",
+		};
+		chatStore.saveMessages(id, [{ id: "u1", role: "user", content: "Start", timestamp: 1 }, pose] as never);
+		const ref = { sessionId: "private-browser-route-session", messageCount: 2, fingerprint: "a".repeat(64) };
+		const thread = { id: "s1", open: true, createdAt: "x", anchor: { messageId: "native-pose-1", partId: "p0", blockIndex: 0, blockText: "x" }, messages: [{ id: "q1", role: "user" as const, text: "why?", at: "x" }] };
+		chatStore.saveAntigravityResume(id, ref);
+		chatStore.updateSideChats(id, () => [thread]);
+		chatStore.saveSideAntigravityResume(id, thread, undefined, { ...ref, messageCount: 1, sessionId: "private-browser-route-side" });
+
+		const initialRes = await get(id);
+		const initialText = await initialRes.text();
+		assert.equal(initialText.includes("antigravityResume"), false);
+		assert.equal(initialText.includes("private-browser-route-session"), false);
+		assert.equal(initialText.includes("private-browser-route-side"), false);
+		const initialBody = JSON.parse(initialText);
+		assert.equal(await stampOf(id), initialBody.stamp);
+		assert.equal(listChats().find((c) => c.id === id)?.pendingQuestion, true);
+
+		// A live-only native settlement failure changes projected messages, stamp, and listChats without touching disk.
+		const bytes = fs.readFileSync(fileOf(id), "utf8");
+		rememberTurnFailure(id, "unsynchronized native pose", [{ messageId: "native-pose-1", errorMessage: "unsynchronized native pose", pose: true }]);
+		try {
+			const duringStamp = await stampOf(id);
+			assert.notEqual(duringStamp, initialBody.stamp);
+			assert.equal((await readBrowserState(id))!.stamp, duringStamp);
+			const duringBody = await (await get(id)).json();
+			assert.equal(duringBody.stamp, duringStamp);
+			assert.equal(duringBody.messages.at(-1).stopReason, "error");
+			assert.equal(listChats().find((c) => c.id === id)?.pendingQuestion, false);
+		} finally {
+			clearTurnFailure(id);
+		}
+		assert.equal(await stampOf(id), initialBody.stamp);
+		assert.equal(listChats().find((c) => c.id === id)?.pendingQuestion, true);
+		assert.equal(fs.readFileSync(fileOf(id), "utf8"), bytes);
+	});
 });

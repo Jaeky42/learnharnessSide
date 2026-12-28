@@ -1,22 +1,27 @@
 "use client";
 
-import { useContext, useEffect, useMemo, useRef, useState } from "react";
-import { DownloadIcon } from "lucide-react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { ArrowUpRightIcon, DownloadIcon } from "lucide-react";
 import { Toggle } from "@/components/settings/controls";
 import { InvertDiscIcon } from "@/components/artifacts/invert-disc";
 import { ChatActionsContext } from "@/components/chat";
 import { useAppearance } from "@/components/settings/appearance";
 import { downloadFile, slugFilename } from "@/components/artifacts/download";
-import { DispatchCard } from "@/components/artifacts/dispatch-card";
+import { DispatchCard, showsToolDispatch } from "@/components/artifacts/dispatch-card";
+import { createDockablePageWidget, PageWidgetPin, useWidgetDocked, type DockablePageWidget } from "@/components/dockable-page-widget";
+import { isInteractionElementVisible } from "@/components/interaction-layers";
 import { ArtifactDeliveryContext, JobsContext } from "@/components/jobs-context"; // FORK (inline auto-artifacts)
-import { isModelsRefusal, isProviderKeyRefusal, type ArtifactPartProps, type DemoResult } from "@/src/core"; // FORK (inline auto-artifacts)
+import { findSurfaceBoundary } from "@/components/plugin-surface-targets";
+import type { PanelIntent } from "@/components/right-panel-layout";
+import { Button } from "@/components/ui/button";
+import { isModelsRefusal, isProviderKeyRefusal, type ArtifactPartProps, type DemoResult, type PluginSurfaceTarget } from "@/src/core"; // FORK (inline auto-artifacts)
 import { fetchHere } from "@/components/cloud/session-move"; // FORK (seamless sessions)
 
 /**
  * Demo artifact card (W6): while the part is input-available, a job activity
- * card (the chat view's jobs feed — the job-card idiom); when output-available, the demo
- * runs in a SANDBOXED iframe (sandbox="allow-scripts", no allow-same-origin →
- * no access to app storage/cookies/DOM).
+ * card (the chat view's jobs feed — the job-card idiom). The delivered
+ * result opens on demand in a sandboxed iframe, in the panel or inline.
  *
  * The bridge script (contracts.ts "Demo iframe bridge") is auto-injected into
  * every demo by buildDemoSrcDoc — never the model's job: ResizeObserver →
@@ -86,9 +91,9 @@ export function reduceDemoBridgeState(state: DemoBridgeState, data: unknown): De
 // FORK (inline auto-artifacts): expand finished demos inline at the dispatch slot
 // (from delivered steer on SSR/reload, or directly from JobsContext on completion).
 export function DemoCard({ part }: ArtifactPartProps) {
-	const { deliveredByToolCallId } = useContext(ArtifactDeliveryContext);
+	const { deliveredByToolCallId, pageTarget, restoredDemoIds, onDemoOpen } = useContext(ArtifactDeliveryContext);
 	const jobs = useContext(JobsContext);
-	if (part.state !== "output-available") return null;
+	if (!showsToolDispatch(part)) return null;
 
 	const delivered = deliveredByToolCallId.get(part.toolCallId);
 	const job = jobs.find((j) => j.toolCallId === part.toolCallId);
@@ -98,6 +103,9 @@ export function DemoCard({ part }: ArtifactPartProps) {
 				output={delivered.data.result}
 				messageId={delivered.messageId}
 				savedInverted={delivered.data.ui?.inverted ?? job?.ui?.inverted}
+				pageTarget={pageTarget}
+				restore={restoredDemoIds?.has(delivered.messageId)}
+				onOpenChange={onDemoOpen}
 			/>
 		);
 	}
@@ -110,11 +118,15 @@ export function DemoCard({ part }: ArtifactPartProps) {
 		!isProviderKeyRefusal(job.error) &&
 		job.delivery?.kind !== "abort"
 	) {
+		const messageId = `steer_${job.id}`;
 		return (
 			<DemoOutputCard
 				output={job.result}
-				messageId={`steer_${job.id}`}
+				messageId={messageId}
 				savedInverted={job.ui?.inverted}
+				pageTarget={pageTarget}
+				restore={restoredDemoIds?.has(messageId)}
+				onOpenChange={onDemoOpen}
 			/>
 		);
 	}
@@ -130,11 +142,22 @@ export function DemoOutputCard({
 	output,
 	messageId,
 	savedInverted,
+	initialInverted,
+	pageTarget,
+	sourcePending = false,
+	restore = false,
+	onOpenChange,
 }: {
 	output: unknown;
 	messageId?: string;
 	savedInverted?: boolean;
+	initialInverted?: boolean;
+	pageTarget?: PluginSurfaceTarget;
+	sourcePending?: boolean;
+	restore?: boolean;
+	onOpenChange?(id: string, running: boolean): void;
 }) {
+	const persistedInverted = savedInverted ?? initialInverted;
 	const result = output as DemoResult | undefined;
 	if (!result || typeof result.html !== "string" || typeof result.title !== "string") {
 		return (
@@ -156,40 +179,137 @@ export function DemoOutputCard({
 		);
 	}
 	return (
-		<DemoFrame title={result.title} html={result.html} messageId={messageId} savedInverted={savedInverted} />
+		<DemoPresentation
+			title={result.title}
+			html={result.html}
+			messageId={messageId}
+			savedInverted={persistedInverted}
+			pageTarget={pageTarget}
+			sourcePending={sourcePending}
+			restore={restore}
+			onOpenChange={onOpenChange}
+		/>
 	);
 }
 
-function DemoFrame({
-	title,
-	html,
-	messageId,
-	savedInverted,
-}: {
+const noPanelSubscription = () => () => {};
+const roomAvailable = () => true;
+
+type DemoMount = {
+	pageTarget: PluginSurfaceTarget;
+	target: HTMLElement;
+	dock: DockablePageWidget;
+	dispose(): void;
+};
+
+// FORK (inline auto-artifacts): demos mount inline automatically as soon as they
+// complete (SSR-safe) and use one persistent portal target when a right panel is
+// present so Pin to side / Show inline moves the single running iframe instance.
+function DemoPresentation({ title, html, messageId, savedInverted, pageTarget, sourcePending, restore, onOpenChange }: {
 	title: string;
 	html: string;
 	messageId?: string;
 	savedInverted?: boolean;
+	pageTarget?: PluginSurfaceTarget;
+	sourcePending: boolean;
+	restore: boolean;
+	onOpenChange?(id: string, running: boolean): void;
 }) {
 	const actions = useContext(ChatActionsContext);
-	const iframeRef = useRef<HTMLIFrameElement | null>(null);
-	const [state, setState] = useState<DemoBridgeState>(INITIAL_DEMO_BRIDGE_STATE);
+	const original = useRef<HTMLDivElement>(null);
+	const live = useRef<DemoMount | null>(null);
+	const [mount, setMount] = useState<DemoMount | null>(null);
+	const current = mount?.pageTarget === pageTarget ? mount : null;
+	const docked = useWidgetDocked(current?.dock);
+	const fits = useSyncExternalStore(current?.dock.subscribeCapacity ?? noPanelSubscription, current?.dock.available ?? roomAvailable, roomAvailable);
+	const panelSlot = findSurfaceBoundary(pageTarget)?.rightPanel?.region.querySelector("[data-right-panel-mounts]");
+	const titleRef = useRef(title); titleRef.current = title;
+	const restoreRef = useRef(restore); restoreRef.current = restore;
+	const sourcePendingRef = useRef(sourcePending); sourcePendingRef.current = sourcePending;
+	const onOpenChangeRef = useRef(onOpenChange); onOpenChangeRef.current = onOpenChange;
+
+	useLayoutEffect(() => {
+		const boundary = findSurfaceBoundary(pageTarget);
+		const panel = boundary?.rightPanel;
+		if (!boundary || !panel || !original.current) return;
+		const target = original.current.ownerDocument.createElement("div");
+		target.style.display = "contents";
+		const intent: PanelIntent | undefined = messageId && boundary.panelView?.[0] === "session"
+			? { id: ["native-demo", messageId] } : undefined;
+		let dock!: DockablePageWidget;
+		const retire = () => {
+			created.dispose();
+			setMount(previous => previous === created ? null : previous);
+		};
+		const close = () => {
+			// If the transcript source is gone (unmatched reattach replay), closing the tab
+			// retires the replay demo instead of returning it to an absent row.
+			if (sourcePendingRef.current) retire();
+			else dock.releaseToInline();
+		};
+		const createdDock = createDockablePageWidget({
+			boundary, target, original: original.current, signal: boundary.signal,
+			opener: null, title: () => titleRef.current, close,
+			unpinLabel: `Show ${titleRef.current} inline`, report: console.error,
+			memory: intent && { pinned: () => intent, unpinned: () => undefined },
+		});
+		if (!createdDock) return;
+		dock = createdDock;
+		const created: DemoMount = {
+			pageTarget: boundary.target,
+			target,
+			dock,
+			dispose() {
+				boundary.signal.removeEventListener("abort", retire);
+				dock.dispose();
+				target.remove();
+				if (live.current === created) {
+					live.current = null;
+					if (messageId) onOpenChangeRef.current?.(messageId, false);
+				}
+			},
+		};
+		const shouldRestore = restoreRef.current && !sourcePendingRef.current && !!intent &&
+			panel.getLayout().entries.some(entry => entry.id[0] === "native-demo" && entry.id[1] === messageId);
+		if (!(shouldRestore && dock.attachRestored(intent!))) {
+			original.current.append(target);
+		}
+		live.current = created;
+		boundary.signal.addEventListener("abort", retire, { once: true });
+		setMount(created);
+		if (messageId) onOpenChangeRef.current?.(messageId, true);
+		return () => created.dispose();
+	}, [pageTarget, messageId]);
+
+	useLayoutEffect(() => {
+		if (!restore || sourcePending || !messageId) return;
+		const active = live.current;
+		if (!active || active.pageTarget !== pageTarget || active.dock.getSnapshot()) return;
+		const boundary = findSurfaceBoundary(pageTarget);
+		const panel = boundary?.rightPanel;
+		if (!boundary || !panel || boundary.panelView?.[0] !== "session") return;
+		const intent: PanelIntent = { id: ["native-demo", messageId] };
+		if (!panel.getLayout().entries.some(entry => entry.id[0] === "native-demo" && entry.id[1] === messageId)) return;
+		active.dock.attachRestored(intent);
+	}, [restore, sourcePending, pageTarget, messageId]);
+
+	useLayoutEffect(() => {
+		live.current?.dock.updateTitle(title);
+	}, [title]);
+
 	// Brightness inversion (owner, 2026-10-07): the switch state PERSISTS on
 	// the steer record (details.ui.inverted) — seeded here, written through
 	// the silent artifact-ui route on toggle. Without a chat page (tests,
-	// previews) the toggle stays local-only. The filter rides the iframe
-	// element, which carries the card's white backing, so one filter flips
-	// page + content together while hue-rotate(180deg) undoes invert's hue
-	// flip.
+	// previews) the toggle stays local-only.
 	// FORK (theme default, owner): never flipped → follow the theme's mode,
 	// live; a flip is the learner's choice and sticks on every theme.
-	const { resolvedMode } = useAppearance();
 	// FORK (inline auto-artifacts): keep user choice separate so late-arriving savedInverted applies cleanly.
+	const { resolvedMode } = useAppearance();
 	const [chosen, setChosen] = useState<boolean | undefined>(undefined);
 	const inverted = chosen ?? savedInverted ?? (resolvedMode === "dark");
 	const toggleInverted = (next: boolean) => {
 		setChosen(next);
-		if (!actions?.chatId || !messageId) return;
+		if (sourcePending || !actions?.chatId || !messageId) return;
 		// FORK (seamless sessions): a session another device holds moves here first.
 		void fetchHere(actions.chatId, `/api/chats/${actions.chatId}/artifact-ui`, {
 			method: "POST",
@@ -197,7 +317,79 @@ function DemoFrame({
 			body: JSON.stringify({ input: { messageId, inverted: next } }),
 		}).catch(() => {});
 	};
+
+	const frame = (
+		<DemoFrame
+			title={title}
+			html={html}
+			dock={current?.dock}
+			docked={docked}
+			inverted={inverted}
+			onInvert={toggleInverted}
+			sourcePending={sourcePending}
+		/>
+	);
+	return <>
+		{docked && (
+			<div>
+				<Button type="button" variant="ghost" data-testid="demo-preview"
+					className="group h-auto min-h-10 w-full min-w-0 cursor-pointer rounded-lg border bg-card/60 px-3 py-2.5 text-left hover:bg-accent/70"
+					disabled={sourcePending || !panelSlot?.isConnected} aria-label={`Open ${title} in right panel`}
+					onClick={() => current?.dock.openPanel()}>
+					<DemoHeading title={title}>
+						<ArrowUpRightIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground group-hover:text-foreground group-focus-visible:text-foreground" />
+					</DemoHeading>
+				</Button>
+				{!fits && <p role="status" className="mt-1 text-xs text-muted-foreground">Widen the window to show this demo.</p>}
+			</div>
+		)}
+		<div ref={original} style={{ display: "contents" }}>
+			{!current && frame}
+		</div>
+		{current && createPortal(frame, current.target)}
+	</>;
+}
+
+function DemoHeading({ title, children }: { title: string; children: ReactNode }) {
+	return <span className="flex w-full min-w-0 items-center justify-between gap-3">
+		<span className="shrink-0 text-xs font-medium uppercase tracking-wide text-muted-foreground">Interactive demo</span>
+		<span className="flex min-w-0 items-center gap-2">
+			<span className="min-w-0 truncate text-right text-xs font-medium tracking-wide text-foreground" title={title}>{title}</span>
+			{children}
+		</span>
+	</span>;
+}
+
+function DemoFrame({ title, html, dock, docked, inverted, onInvert, sourcePending }: {
+	title: string;
+	html: string;
+	dock?: DockablePageWidget;
+	docked: boolean;
+	inverted: boolean;
+	onInvert(next: boolean): void;
+	sourcePending: boolean;
+}) {
+	const actions = useContext(ChatActionsContext);
+	const frameRef = useRef<HTMLDivElement>(null);
+	const iframeRef = useRef<HTMLIFrameElement>(null);
+	const bridgeWindow = useRef<Window | null>(null);
+	const [state, setState] = useState<DemoBridgeState>(INITIAL_DEMO_BRIDGE_STATE);
 	const srcDoc = useMemo(() => buildDemoSrcDoc(html), [html]);
+	useLayoutEffect(() => {
+		const source = iframeRef.current?.contentWindow ?? null;
+		// An ordinary DOM move keeps the iframe element but creates a new
+		// browsing context. Don't attach the old instance's error or size to it.
+		if (bridgeWindow.current !== source) {
+			bridgeWindow.current = source;
+			setState(INITIAL_DEMO_BRIDGE_STATE);
+		}
+		dock?.restoreFocus(() => {
+			if (isInteractionElementVisible(frameRef.current)) {
+				frameRef.current.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+				frameRef.current.focus({ preventScroll: true });
+			}
+		});
+	}, [dock, docked]);
 
 	useEffect(() => {
 		const onMessage = (event: MessageEvent) => {
@@ -211,42 +403,17 @@ function DemoFrame({
 	}, []);
 
 	return (
-		<div className="rounded-xl border bg-card p-4 text-card-foreground" data-testid="demo-card">
-			{/* Caption header (owner, 2026-10-07): kind label + title in the
-			   label's size/tracking (title normal-case, foreground) — the
-			   figure card's grammar plus a name. Switch + download far right. */}
-			<div className="flex items-center justify-between gap-2">
-				<div className="flex min-w-0 items-baseline gap-2">
-					<span className="shrink-0 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-						interactive demo
-					</span>
-					<span className="truncate text-xs font-medium tracking-wide text-foreground">{title}</span>
-				</div>
-				<div className="flex shrink-0 items-center gap-1.5">
-					<Toggle
-						checked={inverted}
-						onChange={toggleInverted}
-						label="Invert demo brightness"
-						title="Invert colors"
-						discIcon={<InvertDiscIcon className="size-3" />}
-					/>
-					<button
-						type="button"
-						aria-label="Download demo as HTML"
-						title="Download as HTML"
-						onClick={() => downloadFile(`${slugFilename(title)}.html`, html, "text/html")}
-						data-testid="demo-download"
-						className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-					>
-						<DownloadIcon className="size-3.5" />
-					</button>
-				</div>
-			</div>
+		<div ref={frameRef} tabIndex={-1} data-testid="demo-card" className={docked
+			? "flex min-h-0 min-w-0 flex-1 flex-col outline-none"
+			: "rounded-xl border bg-card p-4 text-card-foreground outline-none"}>
+			{!docked && <DemoHeading title={title}>
+				{dock && !sourcePending && <PageWidgetPin dock={dock} title={title} />}
+			</DemoHeading>}
 			{state.error && (
 				<DemoErrorChip
 					title={title}
 					message={state.error}
-					onSend={actions ? () => actions.sendText(`The demo "${title}" threw an error: ${state.error}`) : undefined}
+					onSend={actions && !sourcePending ? () => actions.sendText(`The demo "${title}" threw an error: ${state.error}`) : undefined}
 				/>
 			)}
 			<iframe
@@ -256,23 +423,38 @@ function DemoFrame({
 				// but never touch the app's storage, cookies, or DOM.
 				sandbox="allow-scripts"
 				srcDoc={srcDoc}
-				// scrolling OFF (owner, 2026-10-07): the bridge auto-sizes the
-				// iframe to its content, so an internal scrollbar can only appear
-				// before the first resize lands — and a scrollable iframe TRAPS
-				// the wheel (session scrolling stalls over the demo). With
-				// scrolling disabled the wheel chains straight to the session.
-				scrolling="no"
-				className="mt-2 w-full rounded-lg border bg-white"
-				// content-box: the bridge reports the CONTENT height — with the
-				// preflight's border-box the 2px border would eat into it and clip
-				// the bottom of the demo (smoke finding, 2026-10-07).
+				// The panel provides a viewport; long demos can scroll inside it.
+				// Inline the bridge grows the iframe and the lesson owns the wheel.
+				scrolling={docked ? "auto" : "no"}
+				className={docked ? "block min-h-0 w-full flex-1 bg-white" : "mt-2 w-full rounded-lg border bg-white"}
 				style={{
-					height: state.height ?? 360,
-					boxSizing: "content-box",
+					height: docked ? undefined : state.height ?? 360,
+					boxSizing: docked ? undefined : "content-box",
 					filter: inverted ? "invert(1) hue-rotate(180deg)" : undefined,
 				}}
 				data-testid="demo-iframe"
 			/>
+			<div data-testid="demo-actions" className={docked
+				? "flex shrink-0 items-center justify-end gap-1.5 border-t bg-background px-3 py-1.5"
+				: "mt-2 flex items-center justify-end gap-1.5"}>
+				<Toggle
+					checked={inverted}
+					onChange={onInvert}
+					label="Invert demo brightness"
+					title="Invert colors"
+					discIcon={<InvertDiscIcon className="size-3" />}
+				/>
+				<button
+					type="button"
+					aria-label="Download demo as HTML"
+					title="Download as HTML"
+					onClick={() => downloadFile(`${slugFilename(title)}.html`, html, "text/html")}
+					data-testid="demo-download"
+					className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+				>
+					<DownloadIcon className="size-3.5" />
+				</button>
+			</div>
 		</div>
 	);
 }

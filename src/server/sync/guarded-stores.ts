@@ -14,6 +14,7 @@
  */
 
 import type { ChatStore, JobStore } from "../../core/ports.ts";
+import { HELD_ELSEWHERE_MESSAGE } from "../../core/sync/sessions.ts";
 
 function dropped(what: string, chatId: string): void {
 	console.warn(`[LearnHarness] sync: ${what} for a session another device holds was not saved (${chatId}).`);
@@ -32,11 +33,29 @@ export function guardChatStore(inner: ChatStore, holds: (chatId: string) => bool
 	return {
 		createChat: (title, kind) => inner.createChat(title, kind),
 		getChat: (id) => inner.getChat(id),
-		listChats: () => inner.listChats(),
-		saveMessages(id, messages) { if (!held("a transcript", id)) inner.saveMessages(id, messages); },
+		saveAntigravityResume(id, reference) {
+			// Native ACP resume barriers must fail closed when the lease is not held,
+			// so pre-dispatch invalidation or post-turn settlement never proceeds.
+			if (held("a native resume reference", id)) throw new Error(HELD_ELSEWHERE_MESSAGE);
+			inner.saveAntigravityResume(id, reference);
+		},
+		listChats: (projectMessages) => inner.listChats(projectMessages),
+		saveMessages(id, messages, options) {
+			if (held("a transcript", id)) {
+				if (options?.nativeSettlement) throw new Error(HELD_ELSEWHERE_MESSAGE);
+				return;
+			}
+			inner.saveMessages(id, messages, options);
+		},
 		saveImageSnapshot(id, snapshotId, image) { if (!held("a picture", id)) inner.saveImageSnapshot(id, snapshotId, image); },
 		saveTree(id, tree) { if (!held("a plan", id)) inner.saveTree(id, tree); },
-		appendTurnUsage(id, entry) { if (!held("a usage entry", id)) inner.appendTurnUsage(id, entry); },
+		appendTurnUsage(id, entry, options) {
+			if (held("a usage entry", id)) {
+				if (options?.nativeSettlement) throw new Error(HELD_ELSEWHERE_MESSAGE);
+				return;
+			}
+			inner.appendTurnUsage(id, entry, options);
+		},
 		appendExtractionUsage(id, entry) { if (!held("an extraction usage entry", id)) inner.appendExtractionUsage(id, entry); },
 		saveSettings(id, settings) { if (!held("a model choice", id)) inner.saveSettings(id, settings); },
 		renameChat(id, title) {
@@ -49,12 +68,21 @@ export function guardChatStore(inner: ChatStore, holds: (chatId: string) => bool
 			return held("a deletion", id) ? false : inner.deleteChat(id);
 		},
 		// A Tutor (side question) answer that lands after the session moved:
-		// the threads stay as they are, and `update` is never run.
-		updateSideChats(id, update) {
-			if (!held("a side question", id)) return inner.updateSideChats(id, update);
-			// null would mean "no such session"; a record without threads has none.
-			const record = inner.getChat(id);
-			return record ? record.sideChats ?? [] : null;
+		// the threads stay as they are, and `update` is never run. Native ACP
+		// write-ahead/settlement fails closed so no CLI turn launches or commits.
+		updateSideChats(id, update, options) {
+			if (held("a side question", id)) {
+				if (options?.nativeSettlement) throw new Error(HELD_ELSEWHERE_MESSAGE);
+				// null would mean "no such session"; a record without threads has none.
+				const record = inner.getChat(id);
+				return record ? record.sideChats ?? [] : null;
+			}
+			return inner.updateSideChats(id, update, options);
+		},
+		getSideAntigravityResume: (id, threadId) => inner.getSideAntigravityResume(id, threadId),
+		saveSideAntigravityResume(id, thread, expected, reference, messages) {
+			if (held("a side native resume reference", id)) throw new Error(HELD_ELSEWHERE_MESSAGE);
+			inner.saveSideAntigravityResume(id, thread, expected, reference, messages);
 		},
 		saveTopicLink(id, topicLink) { if (!held("a topic link", id)) inner.saveTopicLink?.(id, topicLink); },
 	};

@@ -25,7 +25,7 @@ Before changing any file in `electron/`, `electron-builder*.yml`, `.github/workf
 ## 3. Workflow & Branch Safety
 
 - Only two workflows exist (`side-tutor-windows.yml` and `server-image.yml`); upstream's workflows remain deleted (`docs/fork/upstream.md`).
-- Keep `package.json` `"version"` at upstream's base (`0.8.0`) in git; `side-tutor-windows.yml` stamps `<major>.<minor>.<GITHUB_RUN_NUMBER>` ephemerally on the runner.
+- Keep `package.json` `"version"` at upstream's base (`0.9.3`) in git; `side-tutor-windows.yml` stamps `<major>.<minor>.<GITHUB_RUN_NUMBER>` ephemerally on the runner.
 - Follow `AGENTS.md` for commit and publication approvals. Run the workflow contract tests after any `.github/workflows/` edit.
 
 ```bash

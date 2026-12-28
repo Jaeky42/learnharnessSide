@@ -13,13 +13,15 @@ import { titleFromPrompt } from "../core/contracts.ts";
 import { graphRevision } from "./graph.ts";
 import { stores } from "./stores.ts";
 import { isTurnRunning } from "./turn-liveness.ts";
-import { clearTurnFailure } from "./turn-runs.ts";
+import { clearTurnFailure, nativeTurnFailure } from "./turn-runs.ts";
 import { discardChatDeliveries } from "./jobs.ts";
 import { holdsSession } from "./sync/engine.ts";
 import { recordGraphAction } from "./sync/graph-engine.ts";
 import { HELD_ELSEWHERE_CODE, HELD_ELSEWHERE_MESSAGE } from "../core/sync/sessions.ts";
 import { sideChats } from "./side-chat.ts";
-import type { LhMessage } from "../core/native-messages.ts";
+import { activeProblemOf, danglingQuestionOf, type LhMessage } from "../core/native-messages.ts";
+import { closeLiveAcpSession } from "../agent/antigravity/acp-agent.ts";
+import { projectNativePoseMessages } from "./antigravity-pose.ts";
 
 /**
  * Server-side chat entries for the transport layer (app/api/chats*,
@@ -33,7 +35,21 @@ import type { LhMessage } from "../core/native-messages.ts";
  * argument.
  */
 
-export const { createChat, getChat, listChats } = stores.chatStore;
+export const { createChat, getChat } = stores.chatStore;
+// FORK (perf round): keep the stat-stamped summary cache hot for chats without
+// an in-memory native settlement failure; re-project only chats carrying live
+// nativeTurnFailure entries so pendingQuestion/pendingProblem match upstream.
+export const listChats = () => stores.chatStore.listChats().map((summary) => {
+	if (!nativeTurnFailure(summary.id)?.length) return summary;
+	const record = stores.chatStore.getChat(summary.id);
+	if (!record) return summary;
+	const projected = projectNativePoseMessages(record);
+	return {
+		...summary,
+		pendingQuestion: danglingQuestionOf(projected) !== null,
+		pendingProblem: activeProblemOf(projected) !== null,
+	};
+});
 export { titleFromPrompt };
 // Perf round: a session's file stamp, computed from the file's stat with no read (not on the ChatStore port).
 export { chatStamp } from "../store/chats.ts";
@@ -193,6 +209,9 @@ function finishChatDeletion(chatId: string, mode: ChatDeleteMode): Extract<ChatD
 function finishChatRecordDeletion(chatId: string): number {
 	const jobsRemoved = stores.jobStore.deleteJobsForChat(chatId);
 	if (stores.chatStore.deleteChat(chatId)) {
+		// Retire only our local runtime/cache. The native CLI history belongs
+		// to the user's account and is never deleted with a LearnHarness chat.
+		void closeLiveAcpSession(chatId);
 		discardChatDeliveries(chatId);
 		clearTurnFailure(chatId);
 		discardSessionNotes(chatId);

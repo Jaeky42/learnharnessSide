@@ -109,6 +109,9 @@ it("produces the complete rooted skill, matching versions, current example layou
 		delete exported.minAppVersion; delete original.minAppVersion; assert.deepEqual(exported, original);
 	}
 	for (const [name, bytes] of entries) {
+		// FORK (private Notes): all examples and references must match the shipped projects.
+		assert.doesNotMatch(name, /\/session-notes\//);
+		if (name.endsWith(".md")) assert.doesNotMatch(bytes.toString(), /Session Notes|session-notes/);
 		assert.doesNotMatch(name, /(?:^|\/)(?:data|node_modules|skills|unrelated)\//);
 		assert.doesNotMatch(name, /auth\.json|not-authoring|example-ui\.test|\/archive\//);
 		assert.equal(bytes.includes(Buffer.from("AUTHORING_PRIVATE_SENTINEL_9b1f")), false);

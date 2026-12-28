@@ -141,7 +141,7 @@ function withPlugins(children: React.ReactNode, off: string[] = []) {
 	window.__lhPluginWindow = createPluginWindowOwner({
 		fetch: async (url, init) => {
 			if (init?.method === "PUT") switched.push(String(url));
-			return Response.json({ plugins: infos, directory: "/fixtures/plugins", conflicts: [] });
+			return Response.json({ plugins: infos, directory: "/fixtures/plugins", conflicts: [], communityEnabled: true });
 		},
 		importModule: async (url) => modules[decodeURIComponent(url.split("/")[3]!)]!,
 		pathname: () => "/", navigate() {},
@@ -379,7 +379,7 @@ describe("Core plugins on a phone", () => {
 	}
 
 	/** The row's quiet line under its name (SettingsRow's hint). */
-	const hint = (id: string) => row(id).querySelector("span.min-w-0 > span:nth-child(2)")?.textContent;
+	const hint = (id: string) => row(id).querySelector("span.min-w-0 > span.block.text-xs")?.textContent;
 
 	it("Drawing Pad reads as off: \"Disabled\", a greyed switch that shows off and can't be changed, and no settings button (owner's ask)", async () => {
 		layout = "touch";

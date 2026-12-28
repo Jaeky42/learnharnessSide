@@ -221,11 +221,15 @@ describe("the settings split", () => {
 			"s|agent.workerRequestConcurrency", "s|agent.models.sideQuestion", "s|agent.models|sideQuestion", "s|appearance.colors", "s|appearance.colors.notAColor", "s|appearance.colors.bold",
 			// Per device since upstream 0.8.0: the "Start expanded" switches (in no sync list).
 			"s|appearance.expandByDefault.why", "s|appearance.expandByDefault", "s|appearance.expandByDefault.userThinking",
+			// Per device in upstream v0.9.3: Antigravity toggle/consent and dictation engine/endpoint/model (Parakeet is desktop-only).
+			"s|antigravity.enabled", "s|antigravity.allowBackground", "s|dictation.engine", "s|dictation.customBaseUrl", "s|dictation.customModel", "s|dictation.groqModel",
 		]) {
 			assert.equal(maps.checkMapChange({ key, value: true, t }), null, key);
 			if (key.startsWith("s|")) assert.equal(maps.checkMapChange({ key, value: null, t }), null, `${key} (removal)`);
 		}
 		assert.notEqual(maps.checkMapChange({ key: "s|agent.tools|web_search", value: false, t }), null);
+		assert.notEqual(maps.checkMapChange({ key: "s|agent.tools|query_sessions", value: false, t }), null);
+		assert.notEqual(maps.checkMapChange({ key: "s|agent.search.engine", value: "deepseek-search", t }), null);
 		assert.notEqual(maps.checkMapChange({ key: "s|compaction.includeReasoning", value: false, t }), null);
 		// Retired (appearance): still accepted from an older build, so its request isn't refused whole.
 		for (const key of ["s|appearance.mode", "s|appearance.theme", "s|appearance.background", "s|appearance.colors.warning", "s|appearance.proseFontSize", "s|appearance.codeLigatures", "s|appearance.sessionNameSerif", "s|appearance.mdRendering.headingWeight", "s|appearance.mdRendering.boldColor", "s|appearance.mdRendering.italicColor"]) {

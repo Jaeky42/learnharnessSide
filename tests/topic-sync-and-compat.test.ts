@@ -19,6 +19,7 @@ const {
 	INTERRUPTED_TEXT,
 	nativeInputCause,
 	needsContinuation,
+	probeHandoffOwed,
 	newCompactionMarker,
 	newUserMessage,
 	parseSourceOrganization,
@@ -260,6 +261,7 @@ describe("Official main-branch compatibility of buildTopicSeedMessages", () => {
 			// 3. Probe completion & no spurious auto-continuation on mount
 			assert.equal(hasProbeDone(seed), true, `${label}: hasProbeDone`);
 			assert.equal(needsContinuation(seed), false, `${label}: needsContinuation`);
+			assert.equal(probeHandoffOwed(seed), false, `${label}: no automatic probe handoff`);
 
 			// 4. Every seed message has a recognizable neutral nativeInputCause, and learner send reconstructs as foreground
 			seed.forEach((m, idx) => {

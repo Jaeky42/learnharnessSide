@@ -1,0 +1,2 @@
+# PDF cross-reference records rely on exact byte offsets and line endings.
+tests/fixtures/*.pdf binary

@@ -27,13 +27,24 @@ class PcmCaptureProcessor extends AudioWorkletProcessor {
 		super();
 		this.frame = new Int16Array(2048);
 		this.count = 0;
+		this.finished = false;
+		this.port.onmessage = (event) => {
+			if (event.data?.type !== "flush" || this.finished) return;
+			this.finished = true;
+			if (this.count) {
+				const last = this.frame.slice(0, this.count);
+				this.count = 0;
+				this.port.postMessage({ type: "audio", buffer: last }, [last.buffer]);
+			}
+			this.port.postMessage({ type: "flushed" });
+		};
 		// FORK (Firefox sample rate): Firefox can't run a 16 kHz context against a
 		// 48/44.1 kHz mic, so the page may ask for a native-rate context plus
 		// conversion here (processorOptions.targetRate). Without it, or when the
 		// context already runs at the target rate, the loop below is untouched.
 		const target = options && options.processorOptions && options.processorOptions.targetRate;
 		this.mode = "direct";
-		if (typeof target === "number" && target > 0 && target !== sampleRate) {
+		if (typeof target === "number" && target > 0 && typeof sampleRate === "number" && target !== sampleRate) {
 			this.mode = sampleRate > target ? "down" : "up";
 			this.step = sampleRate / target; // input samples per output sample
 			// down: fractional box average. acc = sum of input over the current
@@ -60,6 +71,7 @@ class PcmCaptureProcessor extends AudioWorkletProcessor {
 	}
 
 	process(inputs) {
+		if (this.finished) return false;
 		const channel = inputs[0] && inputs[0][0];
 		if (!channel) return true; // no input yet — stay alive
 

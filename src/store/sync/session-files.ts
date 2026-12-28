@@ -16,7 +16,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { PATHS } from "../../../config.ts";
-import { isSessionId, type SessionBundle } from "../../core/sync/sessions.ts";
+import { isSessionId, stripPrivateChatResume, type SessionBundle } from "../../core/sync/sessions.ts";
 import { removeLeftoverTemps, writeFileAtomicSync } from "../atomic-write.ts";
 
 export interface SessionDirs {
@@ -159,7 +159,11 @@ export function sessionFiles(dirs: SessionDirs = productionSessionDirs()): Sessi
 		},
 		read(chatId) {
 			if (!isSessionId(chatId)) return null;
-			const chat = readText(chatFile(chatId));
+			const rawChat = readText(chatFile(chatId));
+			if (rawChat === null) return null;
+			// Strip per-device private Antigravity resume metadata (main + side threads)
+			// before digesting, picture splitting or transmitting over sync.
+			const chat = stripPrivateChatResume(rawChat);
 			if (chat === null) return null;
 			const jobs: Record<string, string> = {};
 			for (const { jobId } of jobsOf(chatId)) {
@@ -170,6 +174,8 @@ export function sessionFiles(dirs: SessionDirs = productionSessionDirs()): Sessi
 		},
 		write(chatId, bundle) {
 			if (!isSessionId(chatId)) throw new Error(`Invalid session id: ${chatId}`);
+			const incomingChat = stripPrivateChatResume(bundle.chat);
+			if (incomingChat === null) throw new Error(`Refusing to write unsanitizable chat bundle: ${chatId}`);
 			// Helpers first, the chat record last: a reader never finds a record
 			// whose jobs aren't there yet.
 			const keep = new Set(Object.keys(bundle.jobs));
@@ -179,7 +185,13 @@ export function sessionFiles(dirs: SessionDirs = productionSessionDirs()): Sessi
 			}
 			if (bundle.home === null) removeFile(homeFile(chatId));
 			else if (readText(homeFile(chatId)) !== bundle.home) writeText(homeFile(chatId), bundle.home);
-			if (readText(chatFile(chatId)) !== bundle.chat) writeText(chatFile(chatId), bundle.chat);
+			// Never accept foreign private Antigravity resume metadata; keep this
+			// device's local resume refs only when the public chat content is identical,
+			// and overwrite (invalidating stale local refs) whenever remote content differs.
+			const existingChat = readText(chatFile(chatId));
+			if (existingChat === null || (existingChat !== incomingChat && stripPrivateChatResume(existingChat) !== incomingChat)) {
+				writeText(chatFile(chatId), incomingChat);
+			}
 		},
 		remove(chatId) {
 			if (!isSessionId(chatId)) return;

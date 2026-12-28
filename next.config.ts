@@ -6,7 +6,7 @@ const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), 
 
 const nextConfig: NextConfig = {
 	// Public build metadata only; no new runtime Electron version API.
-	// LH_BUILD_VERSION / LH_BUILD_HOMEPAGE: a build that packages under a
+	// FORK (releases) LH_BUILD_VERSION / LH_BUILD_HOMEPAGE: a build that packages under a
 	// different version or repo (the side-tutor fork build stamps
 	// <major>.<minor>.<run number> and the fork's URL) shows those instead.
 	env: {
@@ -83,6 +83,7 @@ const nextConfig: NextConfig = {
 			"node_modules/@puppeteer/browsers/lib/browser-data/**/*.js",
 			"node_modules/pdfjs-dist/legacy/**/*",
 			"node_modules/pdfjs-dist/standard_fonts/**/*",
+			"node_modules/pdfjs-dist/wasm/**/*",
 			// Wave E (2026-10-10): pdf_render paints via @napi-rs/canvas — its
 			// platform binary (@napi-rs/canvas-<platform>-<arch>) is a dynamic
 			// optional-dep require the tracer cannot see. Builds run per-OS and
@@ -100,6 +101,12 @@ const nextConfig: NextConfig = {
 			// Wave E stage 2: resvg rasterizes visual-maker SVGs natively; same
 			// per-platform-binary story as the canvas above (one per build).
 			"node_modules/@resvg/resvg-js-*/**/*",
+			// Only the unbundled child loads sherpa; its native platform package
+			// must remain a real sibling directory of sherpa-onnx-node.
+			"src/server/local-stt/*.cjs",
+			"node_modules/sherpa-onnx-*/**/*",
+			// Disposable built-in SQLite child, outside the server module graph.
+			"src/server/session-query/*.cjs",
 			"node_modules/@earendil-works/pi-ai/dist/providers/data/**/*",
 			// Public native OAuth factories load these flows through variable imports.
 			// Electron main uses the same standalone SDK; the offline runtime gate

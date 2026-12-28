@@ -5,7 +5,7 @@ import {
 	ANTIGRAVITY_LABEL,
 	ANTIGRAVITY_MINIMUM_VERSION,
 	ANTIGRAVITY_PROVIDER,
-	type AntigravityStatus,
+	type AntigravityConnectionStatus,
 } from "@/src/core";
 import { Button } from "@/components/ui/button";
 import { notifySettingsSaved } from "@/components/settings-signal";
@@ -28,9 +28,9 @@ export const ANTIGRAVITY_DISCONNECT_SERVER_COPY = "This removes the saved Google
 const INSTALLATION_STATES = new Set(["not-found", "meets-minimum", "update-required", "version-unchecked"]);
 const LOGIN_PHASES = new Set(["idle", "installing", "starting", "waiting", "verifying", "done", "failed"]);
 
-function isAntigravityStatus(value: unknown): value is AntigravityStatus {
+function isAntigravityConnectionStatus(value: unknown): value is AntigravityConnectionStatus {
 	if (!value || typeof value !== "object") return false;
-	const s = value as AntigravityStatus;
+	const s = value as AntigravityConnectionStatus;
 	if (typeof s.isServer !== "boolean" || typeof s.enabled !== "boolean" || typeof s.allowBackgroundUse !== "boolean" || typeof s.installing !== "boolean") return false;
 	if (s.signedIn !== null && typeof s.signedIn !== "boolean") return false;
 	if (s.account !== null && typeof s.account !== "string") return false;
@@ -47,7 +47,7 @@ function isAntigravityStatus(value: unknown): value is AntigravityStatus {
 	return true;
 }
 
-export function isAntigravityActive(status: AntigravityStatus | null): boolean {
+export function isAntigravityActive(status: AntigravityConnectionStatus | null): boolean {
 	if (!status) return false;
 	return status.installing
 		|| status.login.phase === "installing"
@@ -56,7 +56,7 @@ export function isAntigravityActive(status: AntigravityStatus | null): boolean {
 		|| status.login.phase === "verifying";
 }
 
-export function isAntigravityConnected(status: AntigravityStatus | null): boolean {
+export function isAntigravityConnected(status: AntigravityConnectionStatus | null): boolean {
 	return status !== null && status.enabled && status.installation.state === "meets-minimum";
 }
 
@@ -73,18 +73,18 @@ type AntigravityMutation =
 	| { op: "disconnect" };
 
 interface AntigravityContextValue {
-	status: AntigravityStatus | null;
+	status: AntigravityConnectionStatus | null;
 	isConnected: boolean;
 	busy: boolean;
 	inlineError: string | null;
-	ensureLoaded: (force?: boolean) => Promise<AntigravityStatus | null>;
+	ensureLoaded: (force?: boolean) => Promise<AntigravityConnectionStatus | null>;
 	openDialog: () => void;
 }
 
 const Context = createContext<AntigravityContextValue | null>(null);
 
 export function AntigravityUIProvider({ children }: { children: React.ReactNode }) {
-	const [status, setStatus] = useState<AntigravityStatus | null>(null);
+	const [status, setStatus] = useState<AntigravityConnectionStatus | null>(null);
 	const [dialogOpen, setDialogOpen] = useState(false);
 	const [confirm, setConfirm] = useState(false);
 	const [draftBackground, setDraftBackground] = useState(true);
@@ -96,8 +96,8 @@ export function AntigravityUIProvider({ children }: { children: React.ReactNode 
 	const [now, setNow] = useState(() => Date.now());
 
 	const mounted = useRef(true);
-	const statusRef = useRef<AntigravityStatus | null>(null);
-	const inflightLoad = useRef<Promise<AntigravityStatus | null> | null>(null);
+	const statusRef = useRef<AntigravityConnectionStatus | null>(null);
+	const inflightLoad = useRef<Promise<AntigravityConnectionStatus | null> | null>(null);
 	const sequence = useRef(0);
 	const dialogOpenRef = useRef(false);
 	const wasActiveRef = useRef(false);
@@ -121,7 +121,7 @@ export function AntigravityUIProvider({ children }: { children: React.ReactNode 
 		setOpened(false);
 	}, []);
 
-	const applyStatus = useCallback((next: AntigravityStatus, options?: { fromMutation?: boolean }) => {
+	const applyStatus = useCallback((next: AntigravityConnectionStatus, options?: { fromMutation?: boolean }) => {
 		const prev = statusRef.current;
 		statusRef.current = next;
 		setStatus(next);
@@ -143,12 +143,12 @@ export function AntigravityUIProvider({ children }: { children: React.ReactNode 
 		}
 	}, [closeDialogImmediately]);
 
-	const loadStatus = useCallback(async (force = false, silent = false): Promise<AntigravityStatus | null> => {
+	const loadStatus = useCallback(async (force = false, silent = false): Promise<AntigravityConnectionStatus | null> => {
 		if (!force && statusRef.current) return statusRef.current;
 		if (inflightLoad.current) return inflightLoad.current;
 		const ticket = ++sequence.current;
 		let settled = false;
-		let task: Promise<AntigravityStatus | null> | null = null;
+		let task: Promise<AntigravityConnectionStatus | null> | null = null;
 		task = (async () => {
 			try {
 				const res = await fetch(PATH, {
@@ -159,7 +159,7 @@ export function AntigravityUIProvider({ children }: { children: React.ReactNode 
 				});
 				if (!res.ok) throw new Error(String(res.status));
 				const body: unknown = await res.json();
-				if (!isAntigravityStatus(body)) throw new Error("invalid status");
+				if (!isAntigravityConnectionStatus(body)) throw new Error("invalid status");
 				if (!mounted.current || ticket !== sequence.current) return statusRef.current;
 				applyStatus(body);
 				if (!silent) setError(null);
@@ -210,8 +210,8 @@ export function AntigravityUIProvider({ children }: { children: React.ReactNode 
 				return;
 			}
 			const candidate = reply && typeof reply === "object" && "status" in reply ? reply.status : reply;
-			let next: AntigravityStatus | null = null;
-			if (isAntigravityStatus(candidate)) {
+			let next: AntigravityConnectionStatus | null = null;
+			if (isAntigravityConnectionStatus(candidate)) {
 				next = candidate;
 				applyStatus(next, { fromMutation: true });
 			} else {

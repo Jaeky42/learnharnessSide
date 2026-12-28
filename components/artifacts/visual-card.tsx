@@ -8,7 +8,7 @@ import { Toggle } from "@/components/settings/controls";
 import { useSessionMermaid } from "@/components/session-overlay";
 import { useAppearance } from "@/components/settings/appearance";
 import { downloadFile } from "@/components/artifacts/download";
-import { DispatchCard } from "@/components/artifacts/dispatch-card";
+import { DispatchCard, showsToolDispatch } from "@/components/artifacts/dispatch-card";
 import { SvgImage } from "@/components/artifacts/svg-image";
 import { ArtifactDeliveryContext, JobsContext } from "@/components/jobs-context"; // FORK (inline auto-artifacts)
 import { embedLearnerImage, isModelsRefusal, isProviderKeyRefusal, type ArtifactPartProps, type VisualResult } from "@/src/core"; // FORK (inline auto-artifacts)
@@ -44,7 +44,7 @@ export function svgNaturalWidth(svg: string): number | null {
 export function VisualCard({ part }: ArtifactPartProps) {
 	const { deliveredByToolCallId } = useContext(ArtifactDeliveryContext);
 	const jobs = useContext(JobsContext);
-	if (part.state !== "output-available") return null;
+	if (!showsToolDispatch(part)) return null;
 
 	const delivered = deliveredByToolCallId.get(part.toolCallId);
 	const job = jobs.find((j) => j.toolCallId === part.toolCallId);
@@ -84,11 +84,14 @@ export function VisualOutputCard({
 	output,
 	messageId,
 	savedInverted,
+	initialInverted,
 }: {
 	output: unknown;
 	messageId?: string;
 	savedInverted?: boolean;
+	initialInverted?: boolean;
 }) {
+	const persistedInverted = savedInverted ?? initialInverted;
 	const result = output as VisualResult | undefined;
 	const snapshot = useImageSnapshot(result?.image?.snapshotId);
 	const svg = result?.image && snapshot.image ? embedLearnerImage(result.svg, snapshot.image) : result?.svg ?? "";
@@ -105,7 +108,7 @@ export function VisualOutputCard({
 	const { resolvedMode } = useAppearance();
 	// FORK (inline auto-artifacts): keep user choice separate so late-arriving savedInverted applies cleanly.
 	const [chosen, setChosen] = useState<boolean | undefined>(undefined);
-	const inverted = chosen ?? savedInverted ?? (resolvedMode === "dark");
+	const inverted = chosen ?? persistedInverted ?? (resolvedMode === "dark");
 	const toggleInverted = (next: boolean) => {
 		setChosen(next);
 		if (!actions?.chatId || !messageId) return;
@@ -140,7 +143,7 @@ export function VisualOutputCard({
 			</div>
 		);
 	}
-	if (result.image && !snapshot.image) return <div className="my-4 text-sm text-muted-foreground" role="status">{snapshot.failed ? "Image snapshot could not be loaded." : "Loading image…"}</div>;
+	if (result.image && !snapshot.image) return <div className="text-sm text-muted-foreground" role="status">{snapshot.failed ? "Image snapshot could not be loaded." : "Loading image…"}</div>;
 	return (
 		/* NO CARD CHROME (owner round, 2026-10-07): the figure is document
 		   material — no border, no padding box. Image first, then the CAPTION
@@ -150,8 +153,8 @@ export function VisualOutputCard({
 		<div
 			className={
 				!invertible || natural !== null
-					? "my-4 mx-auto w-fit max-w-full"
-					: "my-4 w-full"
+					? "mx-auto w-fit max-w-full"
+					: "w-full"
 			}
 			data-testid="visual-card"
 		>

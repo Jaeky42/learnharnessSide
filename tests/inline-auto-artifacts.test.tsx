@@ -115,7 +115,7 @@ function renderWithContexts(
 }
 
 describe("inline auto-loading demos & figures", () => {
-	it("renders DispatchCard while running or unknown, and nothing before output-available", () => {
+	it("renders running activity or an unavailable status, and nothing before output-available", () => {
 		for (const [kind, Card] of [
 			["demo", DemoCard],
 			["visual", VisualCard],
@@ -123,8 +123,8 @@ describe("inline auto-loading demos & figures", () => {
 			assert.equal(renderWithContexts(<Card part={partFor(kind, "c1", "input-available") as never} />), "");
 
 			const unknownHtml = renderWithContexts(<Card part={partFor(kind, "c1") as never} />);
-			assert.match(unknownHtml, /data-testid="dispatch-card"/);
-			assert.match(unknownHtml, /Dispatched…/);
+			assert.match(unknownHtml, /data-testid="dispatch-unavailable"/);
+			assert.match(unknownHtml, /Status unavailable/);
 
 			const runningJob = makeJob({ id: `j-${kind}`, kind, toolCallId: "c1", status: "running", activity: "run_step" });
 			const runningHtml = renderWithContexts(<Card part={partFor(kind, "c1") as never} />, { jobs: [runningJob] });

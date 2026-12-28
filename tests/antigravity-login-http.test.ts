@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, describe, it } from "node:test";
-import { createProvider, fauxAssistantMessage, type Api, type Model } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, type Api, type Model } from "@earendil-works/pi-ai";
 import type { AntigravityLoginDeps } from "../src/server/antigravity-login.ts";
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "lh-antigravity-test-"));
@@ -16,7 +16,8 @@ const { SETTINGS_FILE } = await import("../config.ts");
 const { ANTIGRAVITY_MINIMUM_VERSION, ANTIGRAVITY_PROVIDER } = await import("../src/core/contracts/antigravity.ts");
 const { newCompactionMarker } = await import("../src/core/compaction.ts");
 const { ANTIGRAVITY_API } = await import("../src/agent/antigravity/constants.ts");
-const { antigravityAvailable, antigravityBackgroundAllowed, antigravityEnabled } = await import("../src/server/antigravity-config.ts");
+const { modelFromAntigravityOffer, setAntigravityModels } = await import("../src/agent/antigravity/catalog.ts");
+const { antigravityAvailable, antigravityBackgroundAllowed, antigravityEnabled, clearAntigravityCatalogCache, refreshAntigravityCatalog } = await import("../src/server/antigravity-config.ts");
 const { createAntigravityLogin, parseAntigravityAccount } = await import("../src/server/antigravity-login.ts");
 const { antigravityControlResponse, antigravityOpenResponse, antigravityStatusResponse } = await import("../src/server/antigravity-http.ts");
 const { GET: routeGet, POST: routePost } = await import("../app/api/antigravity/route.ts");
@@ -57,23 +58,34 @@ fs.writeFileSync(
 	FAKE_AGY,
 	`
 import fs from "node:fs";
+import readline from "node:readline";
 const args = process.argv.slice(2).join(" ");
 if (args === "--version") {
-	console.log("agy " + (process.env.FAKE_AGY_VERSION || "${ANTIGRAVITY_MINIMUM_VERSION}"));
+	console.log(process.env.FAKE_AGY_VERSION || "${ANTIGRAVITY_MINIMUM_VERSION}");
 	process.exit(0);
 }
-if (args === "login --status") {
+if (process.argv[2] === "acp") {
+	const rl = readline.createInterface({ input: process.stdin });
+	rl.on("line", (line) => {
+		const { id, method } = JSON.parse(line);
+		if (method === "initialize") {
+			console.log(JSON.stringify({ jsonrpc: "2.0", id, result: { protocolVersion: 1, agentInfo: { name: "Antigravity ACP Server", version: process.env.FAKE_AGY_VERSION || "${ANTIGRAVITY_MINIMUM_VERSION}" }, agentCapabilities: { promptCapabilities: { image: true }, sessionCapabilities: { close: {} } } } }));
+		} else if (method === "session/new") {
+			console.log(JSON.stringify({ jsonrpc: "2.0", id, result: { sessionId: "fake-cat", configOptions: [{ id: "model", type: "select", currentValue: "gemini-3.1-pro", options: [{ value: "gemini-3.1-pro", name: "Gemini 3.1 Pro" }] }] } }));
+		} else if (method === "session/close") {
+			console.log(JSON.stringify({ jsonrpc: "2.0", id, result: {} }));
+		}
+	});
+} else if (args === "login --status") {
 	if (process.env.FAKE_SIGNED_IN === "1") {
 		if (process.env.FAKE_ACCOUNT) console.log("Signed in as " + process.env.FAKE_ACCOUNT + ".");
 		process.exit(0);
 	}
 	process.exit(1);
-}
-if (args === "logout") {
+} else if (args === "logout") {
 	console.log("Logged out");
 	process.exit(0);
-}
-if (args === "login --no-browser") {
+} else if (args === "login --no-browser") {
 	if (process.env.FAKE_MODE === "early-exit") process.exit(1);
 	process.stdout.write("Open this URL in your browser:\\nhttps://accounts.google.com/o/oauth2/v2/auth?client_id=test&scope=openid&state=s1\\nEnter authorization code: ");
 	process.stdin.setEncoding("utf8");
@@ -176,7 +188,11 @@ function withTempBin(hasAgy: boolean, fn: () => void | Promise<void>) {
 	process.env.LOCALAPPDATA = dir;
 	if (hasAgy) {
 		const binName = process.platform === "win32" ? "agy.exe" : "agy";
-		fs.writeFileSync(path.join(dir, binName), "#!/bin/sh\n", { mode: 0o755 });
+		fs.writeFileSync(
+			path.join(dir, binName),
+			`#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(FAKE_AGY)} "$@"\n`,
+			{ mode: 0o755 },
+		);
 	}
 	return Promise.resolve()
 		.then(fn)
@@ -204,6 +220,7 @@ describe("antigravity config & settings section parser", () => {
 		}
 
 		await withTempBin(true, async () => {
+			clearAntigravityCatalogCache();
 			writeSettings({ version: 1, graph: { enabled: false }, models: { strong: { model: { provider: "openai", id: "gpt-5" } } } });
 			assert.equal(antigravityEnabled(), false);
 			assert.equal(antigravityBackgroundAllowed(), true);
@@ -230,8 +247,23 @@ describe("antigravity config & settings section parser", () => {
 			assert.equal(okRes.status, 200);
 			assert.equal(antigravityEnabled(), true);
 			assert.equal(antigravityBackgroundAllowed(), false);
+			assert.equal((await refreshAntigravityCatalog({ force: true })).state, "meets-minimum");
 			assert.equal(antigravityAvailable(), true);
 			assert.deepEqual(readSettings()?.graph, { enabled: false });
+
+			// FORK (antigravity): omitting allowBackgroundUse in PUT /api/settings/antigravity
+			// MUST preserve an explicit allowBackgroundUse: false refusal.
+			const toggleRes = await putSettingsSection(
+				new Request("http://127.0.0.1:3000/api/settings/antigravity", {
+					method: "PUT",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ enabled: true }),
+				}),
+				{ params: Promise.resolve({ section: "antigravity" }) },
+			);
+			assert.equal(toggleRes.status, 200);
+			assert.equal(antigravityBackgroundAllowed(), false);
+			assert.equal(readSettings()?.antigravity?.allowBackgroundUse, false);
 
 			const resetRes = await putSettingsSection(
 				new Request("http://127.0.0.1:3000/api/settings/antigravity", {
@@ -243,22 +275,38 @@ describe("antigravity config & settings section parser", () => {
 			);
 			assert.equal(resetRes.status, 200);
 			assert.equal(antigravityEnabled(), false);
-			assert.equal(antigravityBackgroundAllowed(), true);
+			assert.equal(antigravityBackgroundAllowed(), false, "empty PUT must not clear an explicit false refusal");
 			assert.equal(antigravityAvailable(), false);
+
+			const optInRes = await putSettingsSection(
+				new Request("http://127.0.0.1:3000/api/settings/antigravity", {
+					method: "PUT",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ enabled: false, allowBackgroundUse: true }),
+				}),
+				{ params: Promise.resolve({ section: "antigravity" }) },
+			);
+			assert.equal(optInRes.status, 200);
+			assert.equal(antigravityBackgroundAllowed(), true);
 		});
 	});
 });
 
 describe("catalog, pricing, keys, side context budget & background consent wiring", () => {
 	it("wires providerKeyPresent, catalogProviders, toModelDto, catalogContextLimits, and pricing for antigravity", async () => {
-		await withTempBin(true, () => {
+		await withTempBin(true, async () => {
+			clearAntigravityCatalogCache();
 			writeSettings({ version: 1, antigravity: { enabled: true } });
+			assert.equal(providerKeyPresent(ANTIGRAVITY_PROVIDER), false, "cold catalog is not available until discovered");
+			await refreshAntigravityCatalog({ force: true });
 			assert.equal(providerKeyPresent(ANTIGRAVITY_PROVIDER), true);
 			assert.deepEqual(catalogProviders().find((p) => p.id === ANTIGRAVITY_PROVIDER), {
 				id: ANTIGRAVITY_PROVIDER,
 				envVar: "",
 				keyPresent: true,
 			});
+			assert.equal(catalogContextLimits().get(`${ANTIGRAVITY_PROVIDER}:gemini-3.1-pro`), 1_048_576);
+			assert.equal(piModels().getProvider(ANTIGRAVITY_PROVIDER), undefined, "single native registration only");
 
 			writeSettings({ version: 1, antigravity: { enabled: false } });
 			assert.equal(providerKeyPresent(ANTIGRAVITY_PROVIDER), false);
@@ -272,13 +320,7 @@ describe("catalog, pricing, keys, side context budget & background consent wirin
 		});
 
 		const placeholder: Model<Api> = {
-			id: "gemini-3-pro",
-			name: "Gemini 3 Pro",
-			api: ANTIGRAVITY_API as Api,
-			provider: ANTIGRAVITY_PROVIDER,
-			baseUrl: "",
-			reasoning: true,
-			input: ["text", "image"],
+			...modelFromAntigravityOffer({ id: "gemini-3-pro", name: "Gemini 3 Pro" }),
 			cost: { input: 99, output: 99, cacheRead: 99, cacheWrite: 99 },
 			contextWindow: 1_000_000,
 			maxTokens: 64_000,
@@ -287,24 +329,7 @@ describe("catalog, pricing, keys, side context budget & background consent wirin
 		assert.equal(dto.cost, null);
 		assert.equal(dto.contextWindow, 1_000_000);
 		assert.equal(dto.maxTokens, 64_000);
-
-		const savedProvider = piModels().getProvider(ANTIGRAVITY_PROVIDER);
-		piModels().setProvider(createProvider({
-			id: ANTIGRAVITY_PROVIDER,
-			name: "Google Antigravity",
-			auth: { apiKey: { name: "Antigravity CLI", resolve: async () => ({ auth: {}, source: "agy CLI" }) } },
-			models: [placeholder],
-			api: { stream: (() => { throw new Error("unused"); }) as never, streamSimple: (() => { throw new Error("unused"); }) as never },
-		}));
-		try {
-			await withTempBin(true, () => {
-				writeSettings({ version: 1, antigravity: { enabled: true } });
-				assert.equal(catalogContextLimits().get(`${ANTIGRAVITY_PROVIDER}:gemini-3-pro`), 1_000_000);
-			});
-		} finally {
-			if (savedProvider) piModels().setProvider(savedProvider);
-			else piModels().deleteProvider(ANTIGRAVITY_PROVIDER);
-		}
+		setAntigravityModels([]);
 
 		assert.equal(callCost({ inputTokens: 1000, outputTokens: 200 }, `${ANTIGRAVITY_PROVIDER}:gemini-3-pro`), null);
 		const turn = {
@@ -344,11 +369,13 @@ describe("catalog, pricing, keys, side context budget & background consent wirin
 		const chat = stores.chatStore.createChat("Antigravity background gate test");
 		try {
 			await withTempBin(true, async () => {
+				clearAntigravityCatalogCache();
 				writeSettings({
 					version: 1,
 					antigravity: { enabled: true, allowBackgroundUse: false },
-					models: { strong: { model: { provider: ANTIGRAVITY_PROVIDER, id: "gemini-3-pro" } } },
+					models: { strong: { model: { provider: ANTIGRAVITY_PROVIDER, id: "gemini-3.1-pro" } } },
 				});
+				await refreshAntigravityCatalog({ force: true });
 				const res = await handleChatInput(chat.id, {
 					type: "steers",
 					steers: [{ id: "steer_1", role: "custom", customType: "subagent-steer", content: "follow up", display: true, details: {}, timestamp: Date.now() }],
@@ -386,10 +413,10 @@ describe("unified Desktop + VPS Antigravity login manager", () => {
 		assert.equal(missingRes.ok, false);
 		if (!missingRes.ok) assert.match(missingRes.error, /isn't installed yet/);
 
-		const outdated = createAntigravityLogin(makeDeps({ isServer: false, env: { FAKE_AGY_VERSION: "1.5.16" } }).deps);
+		const outdated = createAntigravityLogin(makeDeps({ isServer: false, env: { FAKE_AGY_VERSION: "1.5.27" } }).deps);
 		const outRes = await outdated.connect();
 		assert.equal(outRes.ok, false);
-		if (!outRes.ok) assert.match(outRes.error, /v1\.5\.17\+ is required/);
+		if (!outRes.ok) assert.match(outRes.error, /v1\.5\.28\+ is required/);
 
 		assert.equal(parseAntigravityAccount("Signed in as learner@gmail.com."), "learner@gmail.com");
 		assert.equal(parseAntigravityAccount("Signed in as Jane Learner (jane@example.org)."), "jane@example.org");
@@ -598,13 +625,39 @@ describe("HTTP routes & gates (/api/antigravity and /api/antigravity/open)", () 
 			403,
 		);
 
-		// Desktop GET works with valid header & localhost host.
+		// Desktop GET works with valid header & localhost host:
+		// plain GET serves login status (AntigravityConnectionStatus);
+		// ?refresh=force|cached serves discovery status (AntigravityStatus); unknown refresh is 400.
 		const okGet = await antigravityStatusResponse(
 			new Request("http://127.0.0.1:3000/api/antigravity", { headers: appHeaders }),
 			login,
 		);
 		assert.equal(okGet.status, 200);
 		assert.equal((await okGet.json() as { isServer: boolean }).isServer, false);
+		assert.equal(
+			(
+				await routeGet(
+					new Request("http://127.0.0.1:3000/api/antigravity?refresh=bogus", { headers: appHeaders }),
+				)
+			).status,
+			400,
+		);
+		await withTempBin(true, async () => {
+			writeSettings({ version: 1, antigravity: { enabled: true } });
+			const discoveryRes = await routeGet(
+				new Request("http://127.0.0.1:3000/api/antigravity?refresh=force", { headers: appHeaders }),
+			);
+			assert.equal(discoveryRes.status, 200);
+			const discovery = await discoveryRes.json() as { state: string; version: string; modelCount?: number };
+			assert.equal(discovery.state, "meets-minimum");
+			assert.equal(discovery.version, ANTIGRAVITY_MINIMUM_VERSION);
+			assert.equal(discovery.modelCount, 1);
+			const cachedRes = await routeGet(
+				new Request("http://127.0.0.1:3000/api/antigravity?refresh=cached", { headers: appHeaders }),
+			);
+			assert.equal(cachedRes.status, 200);
+		});
+		writeSettings({ version: 1 });
 
 		// Content-type, payload size, invalid JSON, unsupported op, invalid consent.
 		assert.equal(

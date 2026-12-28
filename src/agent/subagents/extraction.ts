@@ -13,6 +13,8 @@ import {
 	type ProviderKeyMissing,
 } from "../../core/settings.ts";
 import type { PiEngine } from "../models.ts";
+import { ANTIGRAVITY_BACKGROUND_OFF_ERROR, antigravityBackgroundAllowed } from "../antigravity/bridge.ts"; // FORK (antigravity)
+import { ANTIGRAVITY_PROVIDER } from "../antigravity/constants.ts"; // FORK (antigravity)
 import { isSubscriptionProvider } from "../subscription-connections.ts";
 import { chatGPTStreamError } from "../chatgpt-stream.ts";
 import { nativeSubscriptionError } from "../subscription-stream.ts";
@@ -949,6 +951,10 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 					console.info(`[extraction] refused — ${JSON.stringify(refusal)}`);
 					throw new ProviderKeyMissingError(refusal.provider, refusal.slots);
 				}
+				// FORK (antigravity): enforce Allow background use consent before extraction starts.
+				if (provider === ANTIGRAVITY_PROVIDER && !antigravityBackgroundAllowed()) {
+					throw new Error(ANTIGRAVITY_BACKGROUND_OFF_ERROR);
+				}
 			}
 			// 3. Engine/catalog resolution AFTER key presence, with sanitized failure.
 			for (const [role, override, provider] of configured) {
@@ -988,6 +994,10 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 			if (refusal) {
 				console.info(`[extraction] refused — ${JSON.stringify(refusal)}`);
 				throw new ProviderKeyMissingError(refusal.provider, refusal.slots);
+			}
+			// FORK (antigravity): enforce Allow background use consent before extraction starts.
+			if (engine!.model.provider === ANTIGRAVITY_PROVIDER && !antigravityBackgroundAllowed()) {
+				throw new Error(ANTIGRAVITY_BACKGROUND_OFF_ERROR);
 			}
 		}
 	}

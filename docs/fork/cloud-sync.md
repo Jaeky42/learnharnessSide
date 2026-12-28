@@ -1,5 +1,11 @@
 # Cloud sync
 
+## Compatibility with upstream v0.9.3
+
+Protocol 3 still replays an unversioned `simplify-chains` action using the previous graph simplifier. Review events still use the previous Flashcards scheduler. Keeping those two behaviors ensures a protocol-3 peer can replay the same history without changing the resulting ledgers or schedules. The upstream fixes remain deferred, so an independent chain with a missing co-premise can still be dropped and Again followed by Good can still graduate a card early. See [the replay examples](../../tests/sync-protocol-3-compat.test.ts).
+
+The Session tools preference uses the existing per-tool settings map. Saved results travel with their chat. Keep native Antigravity resume information and machine-specific dictation configuration local.
+
 ## Architecture and the rules
 
 Goal: keep learning progress on several devices. The Windows desktop app stays fully usable, works offline, and keeps the Obsidian connection. A phone uses LearnHarness from the browser.

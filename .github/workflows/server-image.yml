@@ -49,6 +49,8 @@ jobs:
       # the typecheck read them).
       - run: npm run plugins:setup
       - run: npm run typecheck
+      # FORK (upstream 0.9.3): keep external skill coverage in our Linux checks.
+      - run: python3 -B -m unittest discover -s tests/skills -v
       # tests/obsidian-sync.test.ts drives the real Obsidian sync program
       # (obsidian-headless) against a stand-in for Obsidian's servers. It is
       # not a dependency of the app (the server installs it onto its volume,

@@ -18,3 +18,4 @@ export * from "./contracts/probe.ts";
 export * from "./contracts/models.ts";
 // FORK (multi-session topics)
 export * from "./contracts/topic.ts";
+export type * from "./contracts/model-catalog-http.ts";

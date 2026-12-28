@@ -72,6 +72,7 @@ async function observeProcess(
       // which this list leaves out on purpose.)
       env: testEnvironment(process.env, process.platform, cwd) as NodeJS.ProcessEnv,
       shell: false,
+      windowsHide: true,
       // A separate POSIX process group lets us kill descendants even when the
       // driver exits first and its descendants still hold our output pipes.
       detached: process.platform !== "win32",

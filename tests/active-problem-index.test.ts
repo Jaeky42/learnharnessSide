@@ -12,6 +12,7 @@ import {
 	activeProblemOccurrenceOf, activeProblemOf, newProblemDismissedMarker, pendingProblemDismissalOf,
 	practiceProblemForCall, problemInputForConclude, PRACTICE_CONCLUDE_TOOL, PRACTICE_PROBLEM_TOOL, type LhMessage,
 } from "../src/core/native-messages.ts";
+import { ANTIGRAVITY_POSE_UNSYNCHRONIZED, ANTIGRAVITY_PROVIDER, antigravityPoseErrorId } from "../src/core/contracts/antigravity.ts";
 import { copyImmutableData } from "../src/core/immutable-data.ts";
 import { pluginProblemForCall, preparePluginProblemType } from "../src/core/plugin-problems.ts";
 import type { PluginSubmissionOccurrence } from "../src/core/plugin-submissions.ts";
@@ -218,4 +219,36 @@ test("a frozen history's repeated calls return equal answers, and the occurrence
 	assert.deepEqual(a, b); assert.notEqual(a, b);
 	assert.equal(Object.isFrozen(a), false);
 	assert.equal(activeProblemOf(frozen)?.pluginProblem, activeProblemOf(frozen)?.pluginProblem);
+});
+
+test("includeBlocked distinguishes nativePoseBlocked problems on both mutable and frozen histories", () => {
+	const agyOwner = {
+		id: "a-agy-p1",
+		role: "assistant",
+		provider: ANTIGRAVITY_PROVIDER,
+		content: [call("agy-p1", PRACTICE_PROBLEM_TOOL, { statement: "Prove it" })],
+		stopReason: "toolUse",
+	} as unknown as LhMessage;
+	const agyResult = result("agy-p1", PRACTICE_PROBLEM_TOOL);
+	const blockedError = {
+		id: antigravityPoseErrorId("a-agy-p1"),
+		role: "assistant",
+		provider: ANTIGRAVITY_PROVIDER,
+		content: [],
+		stopReason: "error",
+		errorMessage: ANTIGRAVITY_POSE_UNSYNCHRONIZED,
+	} as unknown as LhMessage;
+	const mutable = [user("hi"), agyOwner, agyResult, blockedError];
+	const frozen = copyImmutableData(mutable);
+
+	assert.equal(activeProblemOf(mutable), null);
+	assert.equal(activeProblemOccurrenceOf(mutable), null);
+	assert.equal(activeProblemOf(mutable, true)?.toolCallId, "agy-p1");
+
+	// Interleave false/true/false on the same frozen array to verify distinct cache slots in ProblemIndex.
+	assert.equal(activeProblemOf(frozen), null);
+	assert.equal(activeProblemOccurrenceOf(frozen), null);
+	assert.equal(activeProblemOf(frozen, true)?.toolCallId, "agy-p1");
+	assert.equal(activeProblemOf(frozen), null);
+	assert.equal(activeProblemOccurrenceOf(frozen), null);
 });

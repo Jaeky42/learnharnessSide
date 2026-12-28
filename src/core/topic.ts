@@ -86,10 +86,7 @@ export function isTopicMeta(v: unknown): v is TopicMeta {
 	return true;
 }
 
-/** True for synthetic topic-handoff assistant seed messages so openingPrompt auto-fires on spawned sessions. */
-export function isTopicSeedMessage(m: { role?: string; provider?: unknown; model?: unknown }): boolean {
-	return m.role === "assistant" && m.provider === "synthetic" && m.model === "topic-handoff";
-}
+export { isTopicSeedMessage } from "./native-messages.ts";
 
 /** Runtime validator for ChatTopicLink. */
 export function isChatTopicLink(v: unknown): v is ChatTopicLink {

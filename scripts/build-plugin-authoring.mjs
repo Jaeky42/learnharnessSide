@@ -78,6 +78,19 @@ export function createAuthoringZip(entries) {
 	return Buffer.concat([...local, directory, end]);
 }
 
+// FORK (private Notes): keep upstream reference docs intact in the checkout.
+// The offline kit must describe only the Core sources included in its ZIP.
+function authoringDoc(text) {
+	return text
+		.replace(/^### Session Notes:.*?^### UI Showcase:/ms, "### UI Showcase:")
+		.replace(/^\| \[Session Notes\].*\n|^    session-notes\/\n/gm, "")
+		.replace(", including\n**Session Notes**", "")
+		.replace("Drawing Pad, Rich Code Blocks and Session Notes", "Drawing Pad and Rich Code Blocks")
+		.replace(", Session Notes and UI Showcase", " and UI Showcase")
+		.replace(", `session-notes`", "")
+		.replace("**`drawing-pad`**,\n**`rich-code-blocks`** and **`session-notes`**", "**`drawing-pad`** and\n**`rich-code-blocks`**");
+}
+
 function copyFile(root, source, destination) {
 	const admitted = sourcePath(root, source, "file");
 	fs.mkdirSync(path.dirname(destination), { recursive: true });
@@ -110,7 +123,12 @@ export function buildPluginAuthoring({ root = path.resolve(import.meta.dirname, 
 	try {
 		copyFile(root, path.join(root, "LICENSE"), path.join(stage, "LICENSE"));
 		copyFile(root, path.join(root, "scripts", "install-plugin-local.mjs"), path.join(stage, "tools", "install-plugin-local.mjs"));
-		for (const filename of AUTHORING_DOCS) copyFile(root, path.join(root, "docs", filename), path.join(stage, "docs", filename));
+		for (const filename of AUTHORING_DOCS) {
+			const source = sourcePath(root, path.join(root, "docs", filename), "file");
+			const destination = path.join(stage, "docs", filename);
+			fs.mkdirSync(path.dirname(destination), { recursive: true });
+			fs.writeFileSync(destination, authoringDoc(fs.readFileSync(source, "utf8")));
+		}
 		for (const id of AUTHORING_EXAMPLES) {
 			const source = path.join(root, "examples", "plugins", id), destination = path.join(stage, "examples", "plugins", id);
 			copyFile(root, path.join(source, "README.md"), path.join(destination, "README.md"));

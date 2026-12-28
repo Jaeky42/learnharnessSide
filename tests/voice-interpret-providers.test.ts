@@ -160,7 +160,7 @@ describe("the interpreter's call on each provider kind", () => {
 		await assert.rejects(interpretOnEngine(e, call()), (err: unknown) => err instanceof InterpretFailure && err.classification === "400 invalid_request_error", "a status and a type, never the provider's words");
 	});
 	it("Anthropic (API key): the Messages path, thinking off, the small cap, the system text as the system prompt", async () => {
-		const e = engine("anthropic", "claude-sonnet-4-5");
+		const e = engine("anthropic", "claude-sonnet-4-6");
 		assert.equal(e.level, "off");
 		assert.equal(await interpretOnEngine(e, call()), REPLY);
 		const { url, body } = last();
@@ -184,6 +184,71 @@ describe("the interpreter's call on each provider kind", () => {
 		assert.equal(calls.length, 1);
 		assert.ok(calls[0]!.systemPrompt.includes("never answer the question yourself"));
 		assert.ok(!calls[0]!.args.includes("--resume"), "a fresh process, never a resumed session");
+	});
+	it("Antigravity (native ACP): managed one-shot works with background use off, zero tools, no resume, retry note, and safe failure", { timeout: 15_000 }, async (t) => {
+		const { modelFromAntigravityOffer, setAntigravityModels } = await import("../src/agent/antigravity/catalog.ts");
+		const { rejectAntigravityStream } = await import("../src/agent/antigravity/provider.ts");
+		const { configureAntigravityBackgroundPolicy } = await import("../src/agent/antigravity/bridge.ts");
+		type RunAcpBinary = import("../src/agent/antigravity/acp-agent.ts").RunAcpBinary;
+
+		const agyModel = modelFromAntigravityOffer({ id: "gemini-4-neon", name: "Gemini Neon" });
+		setAntigravityModels([agyModel]);
+		configureAntigravityBackgroundPolicy({ backgroundAllowed: () => false });
+		t.after(() => configureAntigravityBackgroundPolicy({ backgroundAllowed: () => true }));
+		const e = { model: agyModel, level: "off" as const, streamFn: rejectAntigravityStream };
+
+		const makeAcp = (mode: "reply" | "empty" | "error") => {
+			let log = "";
+			const fixtureScript = `
+const rl = require('node:readline').createInterface({ input: process.stdin });
+const send = obj => process.stdout.write(JSON.stringify(obj) + '\\n');
+const reply = (id, result) => send({ jsonrpc: '2.0', id, result });
+rl.on('line', line => {
+  const req = JSON.parse(line);
+  if (req.method === 'initialize') reply(req.id, { protocolVersion: 1, agentInfo: { name: 'Antigravity ACP Server', version: '1.5.28' }, agentCapabilities: { promptCapabilities: { image: true }, mcpCapabilities: { http: true }, sessionCapabilities: { resume: {}, close: {} } } });
+  else if (req.method === 'session/new' || req.method === 'session/resume') {
+    process.stderr.write('METHOD:' + req.method + ';MCP:' + (req.params.mcpServers?.length ?? 0) + ';SYS:' + JSON.stringify(req.params?._meta?.antigravity?.systemPrompt?.append ?? '') + '\\n');
+    reply(req.id, { sessionId: 'voice-agy-session', configOptions: [{ id: 'model', type: 'select', currentValue: 'gemini-4-neon', options: [{ value: 'gemini-4-neon', name: 'Gemini Neon' }] }] });
+  } else if (req.method === 'session/close') reply(req.id, {});
+  else if (req.method === 'session/prompt') {
+    process.stderr.write('PROMPT:' + JSON.stringify(req.params.prompt) + '\\n');
+    if (${JSON.stringify(mode)} === 'error') {
+      send({ jsonrpc: '2.0', id: req.id, error: { code: -32000, message: 'SECRET-PROVIDER-TEXT internal failure' } });
+      return;
+    }
+    if (${JSON.stringify(mode)} === 'reply') {
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'voice-agy-session', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ${JSON.stringify(REPLY)} } } } });
+    }
+    reply(req.id, { stopReason: 'end_turn', usage: { inputTokens: 9, outputTokens: 5, totalTokens: 14 } });
+  }
+});`;
+			const runAcp: RunAcpBinary = (_args, options) => {
+				const child = spawn(process.execPath, ["-e", fixtureScript], { cwd: options.cwd, env: options.env, stdio: ["pipe", "pipe", "pipe"] });
+				child.stderr.on("data", (chunk: Buffer) => { log += chunk.toString("utf8"); });
+				return child;
+			};
+			return { runAcp, getLog: () => log };
+		};
+
+		const usages: number[] = [];
+		const ok = makeAcp("reply");
+		const text = await interpretOnEngine(e, { ...call(), retryNote: INTERPRET_RETRY_NOTE }, (u) => usages.push(u.totalTokens), undefined, ok.runAcp);
+		assert.equal(text, REPLY);
+		assert.deepEqual(usages, [14], "usage recorded once");
+		assert.match(ok.getLog(), /METHOD:session\/new;MCP:0/);
+		assert.doesNotMatch(ok.getLog(), /session\/resume/);
+		assert.ok(ok.getLog().includes("never answer the question yourself"));
+		assert.ok(ok.getLog().includes(INTERPRET_RETRY_NOTE));
+
+		const empty = makeAcp("empty");
+		assert.equal(await interpretOnEngine(e, call(), (u) => usages.push(u.totalTokens), undefined, empty.runAcp), "");
+		assert.deepEqual(usages, [14, 14]);
+
+		const failed = makeAcp("error");
+		await assert.rejects(
+			interpretOnEngine(e, call(), undefined, undefined, failed.runAcp),
+			(err: unknown) => err instanceof InterpretFailure && err.kind === "model_failed" && !err.classification.includes("SECRET-PROVIDER-TEXT"),
+		);
 	});
 });
 
@@ -227,13 +292,13 @@ describe("through the route, on the session's own model", () => {
 		assert.equal(reading.kind, "answer");
 		assert.deepEqual(lines, [], "no line for a reading");
 		delete process.env.ANTHROPIC_API_KEY;
-		const noKeyChat = make({ provider: "anthropic", id: "claude-sonnet-4-5" });
+		const noKeyChat = make({ provider: "anthropic", id: "claude-sonnet-4-6" });
 		const noKey = await ask(noKeyChat, "SECRET-SAID bee");
 		process.env.ANTHROPIC_API_KEY = "test-anthropic-key-presence";
 		assert.equal(noKey.status, 503);
 		assert.equal(chatStore.getChat(noKeyChat)!.turns, undefined, "a request refused before the model adds nothing to the meter");
 		assert.equal(((await noKey.json()) as { code: string }).code, "no_key");
-		assert.deepEqual(lines, ["[LearnHarness] Voice interpret: anthropic:claude-sonnet-4-5; mode answer; no key"]);
+		assert.deepEqual(lines, ["[LearnHarness] Voice interpret: anthropic:claude-sonnet-4-6; mode answer; no key"]);
 		script = ["error"];
 		const failed = await ask(chatgpt, "SECRET-SAID bee");
 		assert.equal(failed.status, 502);
@@ -311,7 +376,7 @@ describe("the retry after an empty reply, and the catalog, on the real ChatGPT p
 	});
 
 	it("an API-key engine sends the note as a second user message after the first", async () => {
-		const e = engine("anthropic", "claude-sonnet-4-5");
+		const e = engine("anthropic", "claude-sonnet-4-6");
 		assert.equal(await interpretOnEngine(e, { ...call(), retryNote: INTERPRET_RETRY_NOTE }), REPLY);
 		const messages = last().body.messages as Array<{ role: string; content: unknown }>;
 		const users = messages.filter((m) => m.role === "user").map((m) => flat(m.content));
@@ -465,14 +530,14 @@ describe("the fast listener, on the real openai stream (the server's API key) be
 
 	it("the fast listener fails and the session's model has no key: no_key, as today", async () => {
 		delete process.env.ANTHROPIC_API_KEY;
-		const chatId = make({ provider: "anthropic", id: "claude-sonnet-4-5" });
+		const chatId = make({ provider: "anthropic", id: "claude-sonnet-4-6" });
 		script = ["error"];
 		const { status, body, lines, sent } = await ask(chatId);
 		process.env.ANTHROPIC_API_KEY = "test-anthropic-key-presence";
 		assert.equal(status, 503);
 		assert.equal(body.code, "no_key");
 		assert.equal(sent.length, 1);
-		assert.deepEqual(lines, [`${FAST}model failed: 400 invalid_request_error; asking anthropic:claude-sonnet-4-5`, "[LearnHarness] Voice interpret: anthropic:claude-sonnet-4-5; mode answer; no key"]);
+		assert.deepEqual(lines, [`${FAST}model failed: 400 invalid_request_error; asking anthropic:claude-sonnet-4-6`, "[LearnHarness] Voice interpret: anthropic:claude-sonnet-4-6; mode answer; no key"]);
 	});
 
 	it("no key, or an empty one: no fast listener, the session's model alone", async () => {

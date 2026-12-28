@@ -46,7 +46,9 @@ describe("app/tablet.css", () => {
 		const rail = fs.readFileSync(path.join(root, "components", "plugin-chrome.tsx"), "utf8");
 		assert.match(rail, /data-testid="plugin-graph-actions"/);
 		assert.match(rail, /folderFilterVisible \? "top-11" : "top-0"/);
-		assert.match(fs.readFileSync(path.join(root, "components", "home.tsx"), "utf8"), /data-phone="corner-header"[^>]*className="[^"]*\bpy-2\b/);
+		const home = fs.readFileSync(path.join(root, "components", "home.tsx"), "utf8");
+		assert.match(home, /data-phone="corner-header"[^>]*className=\{TOP_ROW\}/);
+		assert.match(home, /const TOP_ROW = "[^"]*\bpy-2\b/);
 	});
 
 	it("is loaded by the root layout", () => {

@@ -17,12 +17,15 @@
  *
  * THE SETTINGS SPLIT (owner's decision): only the settings listed here
  * travel. Everything else in settings.json stays per device: model slots
- * and per-role models, the custom provider, the Claude Code switch,
- * file-access folders, the reading font, automatic updates, keyboard
- * shortcuts; since upstream 0.6.0 also the side-question model
- * (agent.models.sideQuestion) and the helpers' request limit
- * (agent.workerRequestConcurrency). A setting this list doesn't name is
- * never read or written by sync, whatever a request says.
+ * and per-role models, the custom provider, the Claude Code and Antigravity
+ * switches/consent, dictation engine/endpoint/model choices (Parakeet is
+ * desktop-only; custom endpoints and credentials are local), file-access
+ * folders, the reading font, automatic updates, keyboard shortcuts; since
+ * upstream 0.6.0 also the side-question model (agent.models.sideQuestion)
+ * and the helpers' request limit (agent.workerRequestConcurrency). Session
+ * tools (agent.tools.query_sessions) sync through agent.tools; DeepSeek
+ * Search syncs through agent.search.engine. A setting this list doesn't
+ * name is never read or written by sync, whatever a request says.
  *
  * APPEARANCE IS PER DEVICE (owner's decision, after Flashcards sync): every
  * setting on Settings → Appearance stopped syncing, with no protocol change

@@ -288,7 +288,9 @@ describe("the bottom block with the keyboard up (owner's iPhone)", async () => {
 		const bar = readFileSync(path.join(root, "components/top-bar.tsx"), "utf8");
 		assert.match(bar, /data-phone="topbar"/);
 		assert.match(bar, /\{sidebarToggle && <SidebarToggle \/>\}\s*\{children\}/, "the button is the top bar's own first child");
-		assert.match(readFileSync(path.join(root, "components/sidebar.tsx"), "utf8"), /export function SidebarToggle\(\) \{[\s\S]*?<span\s+className=\{cn\(\s*"sidebar-motion /);
+		const sidebar = readFileSync(path.join(root, "components/sidebar.tsx"), "utf8");
+		assert.match(sidebar, /export function SidebarToggle\(\) \{[\s\S]*?<span\s+className=\{cn\(sidebarToggleFootprint\(open\)/);
+		assert.match(sidebar, /const sidebarToggleFootprint = .*?cn\("sidebar-motion /);
 	});
 });
 

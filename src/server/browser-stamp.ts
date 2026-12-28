@@ -17,19 +17,26 @@
  */
 
 import { createHash } from "node:crypto";
-import type { ChatRecord } from "../core/contracts.ts";
-import { activeProblemOf, pendingPluginQuestionOf } from "../core/native-messages.ts";
+import type { StoredChatRecord } from "../core/antigravity-resume.ts";
+import type { SideChatThread } from "../core/contracts.ts";
+import { activeProblemOf, pendingPluginQuestionOf, type LhMessage } from "../core/native-messages.ts";
+import { projectNativePoseMessages } from "./antigravity-pose.ts";
 import { chatStamp } from "./chats.ts";
 import { getPluginHost, getPluginQuestionTypeResolver } from "./plugins.ts";
 import { pluginProblemAvailabilityOf, type ProblemTypeResolver } from "./plugin-problems.ts";
 import { pluginQuestionAvailabilityOf, type QuestionTypeResolver } from "./plugin-questions.ts";
 import { sessionCost } from "./pricing.ts";
+import { sideChats } from "./side-chat.ts";
 import { stores } from "./stores.ts";
 import { turnFailure } from "./turn-runs.ts";
 
 export interface BrowserState {
-	chat: ChatRecord;
-	/** The composite stamp: file stat stamp + digest of the four values below;
+	chat: StoredChatRecord;
+	/** Read-only native pose projection (terminal error for an unsynchronized native continuation). */
+	projectedMessages: LhMessage[];
+	/** Read-only side-thread projection (terminal error for an unsynchronized native side answer). */
+	projectedSideChats: SideChatThread[] | undefined;
+	/** The composite stamp: file stat stamp + digest of the in-memory values below;
 	 *  null while a plugin question is pending or a plugin problem is active. */
 	stamp: string | null;
 	pluginQuestionAvailability: ReturnType<typeof pluginQuestionAvailabilityOf>;
@@ -39,16 +46,38 @@ export interface BrowserState {
 }
 
 /** True while the conservative rule applies: no stamp is given. */
-function stampless(chat: ChatRecord): boolean {
-	return !!pendingPluginQuestionOf(chat.messages) || !!activeProblemOf(chat.messages)?.pluginProblem;
+function stampless(messages: readonly LhMessage[]): boolean {
+	return !!pendingPluginQuestionOf(messages) || !!activeProblemOf(messages)?.pluginProblem;
 }
 
-function valuesOf(id: string, chat: ChatRecord, questionResolver?: QuestionTypeResolver, problemResolver?: ProblemTypeResolver) {
+function projectedOf(chat: StoredChatRecord) {
+	const projectedMessages = projectNativePoseMessages(chat);
+	const projectedSideChats = chat.sideChats ? sideChats.projectThreads(chat) : undefined;
+	return { projectedMessages, projectedSideChats };
+}
+
+function valuesOf(
+	id: string,
+	chat: StoredChatRecord,
+	projectedMessages: LhMessage[],
+	projectedSideChats: SideChatThread[] | undefined,
+	questionResolver?: QuestionTypeResolver,
+	problemResolver?: ProblemTypeResolver,
+) {
+	const projectedRecord = { messages: projectedMessages };
 	return {
 		turnError: turnFailure(id),
-		pluginQuestionAvailability: pluginQuestionAvailabilityOf(chat, questionResolver),
-		pluginProblemAvailability: pluginProblemAvailabilityOf(chat, problemResolver),
+		pluginQuestionAvailability: pluginQuestionAvailabilityOf(projectedRecord, questionResolver),
+		pluginProblemAvailability: pluginProblemAvailabilityOf(projectedRecord, problemResolver),
 		pricing: sessionCost(chat),
+		// Include in-memory native continuation/side settlement overlays so
+		// `?only=stamp` changes whenever one appears or clears without a file write.
+		...(projectedMessages.length > chat.messages.length
+			? { nativeProjected: projectedMessages.slice(chat.messages.length).map((m) => [m.id, m.role === "assistant" ? m.errorMessage : undefined]) }
+			: {}),
+		...(projectedSideChats && projectedSideChats.some((t, i) => t.messages.at(-1)?.error !== chat.sideChats?.[i]?.messages.at(-1)?.error)
+			? { sideProjected: projectedSideChats.map((t) => [t.id, t.messages.at(-1)?.error]) }
+			: {}),
 	};
 }
 
@@ -59,9 +88,9 @@ function compose(fileStamp: string | null, values: ReturnType<typeof valuesOf>):
 
 /** From a record just read (and the file stamp taken BEFORE that read): resolve
  *  the plugin types the way the full GET does, re-reading after each await
- *  (and re-taking the stamp first), and compute the four values and the stamp.
+ *  (and re-taking the stamp first), and compute the projected state and stamp.
  *  Null when the session vanished. Never writes. */
-export async function browserState(id: string, initial: { chat: ChatRecord; fileStamp: string | null }): Promise<BrowserState | null> {
+export async function browserState(id: string, initial: { chat: StoredChatRecord; fileStamp: string | null }): Promise<BrowserState | null> {
 	let { chat, fileStamp } = initial;
 	const reread = (): boolean => {
 		fileStamp = chatStamp(id);
@@ -71,26 +100,42 @@ export async function browserState(id: string, initial: { chat: ChatRecord; file
 		return true;
 	};
 	let questionResolver: QuestionTypeResolver | undefined;
-	if (pendingPluginQuestionOf(chat.messages)) {
+	if (pendingPluginQuestionOf(projectNativePoseMessages(chat))) {
 		try { questionResolver = await getPluginQuestionTypeResolver(); } catch { /* unavailable fallback */ }
 		// No awaited plugin startup may separate this read from the response projection.
 		if (!reread()) return null;
 	}
 	let problemResolver: ProblemTypeResolver | undefined;
-	if (activeProblemOf(chat.messages)?.pluginProblem) {
+	if (activeProblemOf(projectNativePoseMessages(chat))?.pluginProblem) {
 		try { problemResolver = (await getPluginHost()).resolveProblemType; } catch { /* unavailable fallback */ }
 		if (!reread()) return null;
 	}
-	const values = valuesOf(id, chat, questionResolver, problemResolver);
-	return { chat, stamp: stampless(chat) ? null : compose(fileStamp, values), ...values };
+	const { projectedMessages, projectedSideChats } = projectedOf(chat);
+	const values = valuesOf(id, chat, projectedMessages, projectedSideChats, questionResolver, problemResolver);
+	return {
+		chat,
+		projectedMessages,
+		projectedSideChats,
+		stamp: stampless(projectedMessages) ? null : compose(fileStamp, values),
+		turnError: values.turnError,
+		pluginQuestionAvailability: values.pluginQuestionAvailability,
+		pluginProblemAvailability: values.pluginProblemAvailability,
+		pricing: values.pricing,
+	};
 }
 
 /** A fresh read for callers that need only the record and its stamp (`?only=stamp`,
  *  the page): stat first, then the record. Where a stamp is given it is exactly
  *  what browserState gives, and a stampless session needs no plugin resolvers. */
-export async function readBrowserState(id: string): Promise<{ chat: ChatRecord; stamp: string | null } | null> {
+export async function readBrowserState(id: string): Promise<{ chat: StoredChatRecord; projectedMessages: LhMessage[]; projectedSideChats: SideChatThread[] | undefined; stamp: string | null } | null> {
 	const fileStamp = chatStamp(id);
 	const chat = stores.chatStore.getChat(id);
 	if (!chat) return null;
-	return { chat, stamp: stampless(chat) ? null : compose(fileStamp, valuesOf(id, chat)) };
+	const { projectedMessages, projectedSideChats } = projectedOf(chat);
+	return {
+		chat,
+		projectedMessages,
+		projectedSideChats,
+		stamp: stampless(projectedMessages) ? null : compose(fileStamp, valuesOf(id, chat, projectedMessages, projectedSideChats)),
+	};
 }

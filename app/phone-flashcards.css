@@ -139,13 +139,13 @@
 
 	/* The surface's ✕: the same place, finger-sized (decision 4d). Its
 	   centre stays where it was (8 px in, 28 px wide). */
-	html:not(.lh-electron) [data-plugin-session-surface-frame]:has(.fc-review-surface) > button[aria-label="Close"] {
+	html:not(.lh-electron) [data-plugin-session-surface-frame]:has(.fc-review-surface) > button[data-page-surface-corner-close] {
 		top: 0;
 		right: 0;
 		width: 44px;
 		height: 44px;
 	}
-	html:not(.lh-electron) [data-plugin-session-surface-frame]:has(.fc-review-surface) > button[aria-label="Close"] > svg {
+	html:not(.lh-electron) [data-plugin-session-surface-frame]:has(.fc-review-surface) > button[data-page-surface-corner-close] > svg {
 		width: 18px;
 		height: 18px;
 	}

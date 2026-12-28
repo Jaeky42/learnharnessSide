@@ -22,24 +22,37 @@ import { getBuiltinModels } from "@earendil-works/pi-ai/providers/all";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { piModels } from "../agent/models.ts";
 import { customProviderAvailable } from "./custom-provider.ts";
-import { chatGPTConnected, chatGPTModel, chatGPTModels, refreshChatGPTModels } from "../agent/chatgpt-bridge.ts";
+import { chatGPTConnected, chatGPTModel, chatGPTModels, chatGPTStatus, refreshChatGPTModels } from "../agent/chatgpt-bridge.ts";
 import { NATIVE_SUBSCRIPTIONS } from "../core/contracts/subscriptions.ts";
 import { nativeSubscriptionId, nativeSubscriptionConnected, nativeSubscriptionModel, nativeSubscriptionModels, refreshSubscriptionModels } from "../agent/subscription-bridge.ts";
 
-export async function refreshConnectionCatalog(provider?: string): Promise<void> {
+export async function refreshConnectionCatalog(provider?: string, { notifyCatalogReaders = true } = {}): Promise<void> {
 	await Promise.all([
 		// The subscription bridge still trusts only the bundled OpenAI catalog.
-		!provider || provider === "chatgpt" ? refreshChatGPTModels(getBuiltinModels("openai").filter((m): m is Model<"openai-responses"> => m.api === "openai-responses")) : Promise.resolve(),
+		!provider || provider === "chatgpt" ? refreshChatGPTModels(getBuiltinModels("openai").filter((m): m is Model<"openai-responses"> => m.api === "openai-responses"), notifyCatalogReaders) : Promise.resolve(),
 		!provider || nativeSubscriptionId(provider) ? refreshSubscriptionModels() : Promise.resolve(),
+		// AGY discovery can cold-start slowly. Only an explicit native admission
+		// or its dedicated status route waits for it, never the shared picker.
+		provider === ANTIGRAVITY_PROVIDER ? refreshAntigravityCatalog() : Promise.resolve(),
 	]);
 }
+// FORK (antigravity): Gemini picker filter and retired model exclusions.
+export const RETIRED_ANTIGRAVITY_MODELS: ReadonlySet<string> = new Set([
+	"gemini-4-argon",
+	"gemini-3.8-flash",
+]);
+
+export function isAntigravityPickerModel(id: string): boolean {
+	const lower = id.trim().toLowerCase();
+	return lower.startsWith("gemini-") && !RETIRED_ANTIGRAVITY_MODELS.has(lower);
+}
+
 function connectionModel(provider: string, id: string): Model<Api> | undefined {
 	if (provider === CLAUDE_CODE_PROVIDER && !claudeCodeAvailable()) return undefined;
-	// FORK (antigravity): gate Antigravity catalog lookup on opt-in + binary availability.
-	if (provider === ANTIGRAVITY_PROVIDER && !antigravityAvailable()) return undefined;
+	if (provider === ANTIGRAVITY_PROVIDER) return antigravityAvailable() ? antigravityModel(id) : undefined;
 	return provider === "chatgpt" ? chatGPTModel(id) : nativeSubscriptionId(provider) ? nativeSubscriptionModel(provider, id) : piModels().getModel(provider, id);
 }
-function connectionProviderIds(): string[] { return [...piModels().getProviders().map((p) => p.id), "chatgpt", ...NATIVE_SUBSCRIPTIONS.map((p) => p.logicalId)]; }
+function connectionProviderIds(): string[] { return [...piModels().getProviders().map((p) => p.id), ANTIGRAVITY_PROVIDER, "chatgpt", ...NATIVE_SUBSCRIPTIONS.map((p) => p.logicalId)]; }
 import { settingsStore } from "../store/settings.ts";
 import { effectiveSettings } from "./stores.ts";
 import { providerKeyPresent } from "./keys.ts";
@@ -52,12 +65,13 @@ import type {
 	RolePins,
 	SlotPins,
 } from "../core/contracts/models.ts";
+import type { ModelCatalogHttpResponse } from "../core/contracts/model-catalog-http.ts";
 import type { EffectiveModelSpec, EffectiveSlot } from "../core/settings-resolution.ts";
 import { AUTH_PROVIDER_KEYS, CUSTOM_PROVIDER } from "../core/auth-keys.ts";
 import { claudeCodeAvailable } from "./claude-code-config.ts";
 import { CLAUDE_CODE_PROVIDER } from "../agent/claude-code/constants.ts";
-// FORK (antigravity): CLI availability check & provider id.
-import { antigravityAvailable } from "./antigravity-config.ts";
+import { antigravityAvailable, antigravityCatalogError, antigravityDiscoveryNeeded, refreshAntigravityCatalog } from "./antigravity-config.ts";
+import { antigravityModel, antigravityModels } from "../agent/antigravity/catalog.ts";
 import { ANTIGRAVITY_PROVIDER } from "../agent/antigravity/constants.ts";
 import {
 	BACKGROUND_MODEL_ROLES,
@@ -67,6 +81,15 @@ import {
 	type ModelSlotName,
 	type ModelsSettings,
 } from "../core/settings.ts";
+
+/** First-paint picker display only. Do not fetch a connection catalog or use
+ * this snapshot as permission to send; the client still reads the record. */
+export function firstComposerModel(models: ModelsSettings | undefined, session?: ChatSettings) {
+	const model = session?.model ?? models?.strong?.model;
+	const thinkingLevel = session?.thinkingLevel ?? models?.strong?.thinkingLevel;
+	const entry = model && connectionModel(model.provider, model.id);
+	return { model, thinkingLevel, levels: entry ? getSupportedThinkingLevels(entry) : undefined };
+}
 
 /** The picker's client-safe model entry (contract: core/contracts/models.ts). */
 export type ModelDto = ModelCatalogEntry;
@@ -162,7 +185,6 @@ export function catalogProviders(): CatalogProvider[] {
 	})).concat([
 		{ id: "chatgpt", envVar: "", keyPresent: chatGPTConnected() },
 		{ id: CLAUDE_CODE_PROVIDER, envVar: "", keyPresent: claudeCodeAvailable() },
-		// FORK (antigravity): CLI provider discovery row.
 		{ id: ANTIGRAVITY_PROVIDER, envVar: "", keyPresent: antigravityAvailable() },
 		...NATIVE_SUBSCRIPTIONS.map((p) => ({ id: p.logicalId, envVar: "", keyPresent: nativeSubscriptionConnected(p.providerId) })),
 		// The custom endpoint: a row only when usable (base URL set). keyPresent
@@ -214,10 +236,14 @@ export function catalogContextLimits(): Map<string, number> {
 	const keyed = keyedProviderIds();
 	const index = new Map<string, number>();
 	for (const provider of piModels().getProviders()) {
-		if (!keyed.has(provider.id) || provider.id === CLAUDE_CODE_PROVIDER) continue;
+		if (!keyed.has(provider.id) || provider.id === CLAUDE_CODE_PROVIDER || provider.id === ANTIGRAVITY_PROVIDER) continue;
 		for (const model of piModels().getModels(provider.id)) {
 			index.set(`${provider.id}:${model.id}`, model.contextWindow);
 		}
+	}
+	// FORK (antigravity): expose Antigravity's catalog contextWindow fallback (live ACP cliContextWindow still wins when reported).
+	if (keyed.has(ANTIGRAVITY_PROVIDER)) {
+		for (const model of antigravityModels()) index.set(`${model.provider}:${model.id}`, model.contextWindow);
 	}
 	for (const model of [...chatGPTModels(), ...nativeSubscriptionModels()]) index.set(`${model.provider}:${model.id}`, model.contextWindow);
 	return index;
@@ -233,6 +259,8 @@ export function modelCatalog(): ModelCatalogResponse {
 		.getProviders()
 		.filter((p) => keyed.has(p.id))
 		.flatMap((p) => piModels().getModels(p.id))
+		// FORK (antigravity): retain Gemini picker filter & retired exclusions from the single discovered ACP catalog.
+		.concat(keyed.has(ANTIGRAVITY_PROVIDER) ? antigravityModels().filter((m) => isAntigravityPickerModel(m.id)) : [])
 		.map(toModelDto)
 		.sort((a, b) => (a.provider === b.provider ? a.id.localeCompare(b.id) : a.provider.localeCompare(b.provider)))
 		.concat([...chatGPTModels(), ...nativeSubscriptionModels()].map(toModelDto));
@@ -242,6 +270,20 @@ export function modelCatalog(): ModelCatalogResponse {
 		rolePins: catalogRolePins(),
 		slots: catalogSlots(),
 		providers: catalogProviders(),
+	};
+}
+
+/** App-only projection. Plugin inference keeps the last-known catalog's public shape. */
+export function modelCatalogHttp(): ModelCatalogHttpResponse {
+	const catalog = modelCatalog();
+	const catalogError = chatGPTStatus().catalogError;
+	return {
+		...catalog,
+		...(antigravityDiscoveryNeeded() ? { antigravityDiscoveryNeeded: true } : {}),
+		providers: catalog.providers.map((provider) => {
+			const error = provider.id === "chatgpt" ? catalogError : provider.id === ANTIGRAVITY_PROVIDER ? antigravityCatalogError() : undefined;
+			return error ? { ...provider, catalogError: error } : provider;
+		}),
 	};
 }
 
@@ -263,7 +305,7 @@ export function validateChatSettings(settings: ChatSettings): SettingsValidation
 		if (!providers.includes(provider)) {
 			return { ok: false, error: `Unknown provider "${provider}" — configured: ${providers.join(", ")}` };
 		}
-		if (!connectionModel(provider, id)) {
+		if (!connectionModel(provider, id) || (provider === ANTIGRAVITY_PROVIDER && !isAntigravityPickerModel(id))) {
 			return { ok: false, error: `No model "${id}" in the ${provider} catalog` };
 		}
 	}
@@ -300,7 +342,7 @@ function validateSlotSpec(name: ModelSlotName, slot: { model?: { provider: strin
 		if (!providers.includes(provider)) {
 			return { ok: false, error: `Unknown provider "${provider}" — configured: ${providers.join(", ")}` };
 		}
-		if (!connectionModel(provider, id)) {
+		if (!connectionModel(provider, id) || (provider === ANTIGRAVITY_PROVIDER && !isAntigravityPickerModel(id))) {
 			return { ok: false, error: `No model "${id}" in the ${provider} catalog` };
 		}
 	}

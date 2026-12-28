@@ -30,8 +30,8 @@
 
 import { useRef, useState, type ComponentProps } from "react";
 import { finishDictation } from "@/components/dictation";
-import { PluginProblemDock } from "@/components/plugin-problem-dock";
-import { PluginQuestionDock } from "@/components/plugin-question-dock";
+import { PluginProblemDockContent } from "@/components/plugin-problem-dock";
+import { PluginQuestionDockContent } from "@/components/plugin-question-dock";
 import { useIsPhone } from "@/components/phone/use-phone";
 import { DISMISS_PLUGIN_QUESTION_TEXT, isPhoneAnswerablePlugin, PARKED_PLUGIN_PROBLEM_TEXT, PARKED_PLUGIN_QUESTION_TEXT } from "@/components/phone/phone-plugins";
 import { Button } from "@/components/ui/button";
@@ -68,9 +68,9 @@ export function ParkedPluginQuestion({ ready = true, dismiss }: {
 	);
 }
 
-export function PhonePluginQuestionDock(props: ComponentProps<typeof PluginQuestionDock>) {
+export function PhonePluginQuestionDock(props: ComponentProps<typeof PluginQuestionDockContent>) {
 	const phone = useIsPhone();
-	if (!phone || isPhoneAnswerablePlugin(props.snapshot.pluginId)) return <PluginQuestionDock {...props} />;
+	if (!phone || isPhoneAnswerablePlugin(props.snapshot.pluginId)) return <PluginQuestionDockContent {...props} />;
 	return <ParkedPluginQuestion ready={props.ready} dismiss={props.dismiss} />;
 }
 
@@ -83,8 +83,8 @@ export function ParkedPluginProblem() {
 	);
 }
 
-export function PhonePluginProblemDock(props: ComponentProps<typeof PluginProblemDock>) {
+export function PhonePluginProblemDock(props: ComponentProps<typeof PluginProblemDockContent>) {
 	const phone = useIsPhone();
-	if (!phone || isPhoneAnswerablePlugin(props.snapshot.pluginId)) return <PluginProblemDock {...props} />;
+	if (!phone || isPhoneAnswerablePlugin(props.snapshot.pluginId)) return <PluginProblemDockContent {...props} />;
 	return <ParkedPluginProblem />;
 }

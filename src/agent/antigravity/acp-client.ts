@@ -1,38 +1,10 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
-import { createInterface, type Interface } from "node:readline";
+import { createInterface } from "node:readline";
+import { agyDiagnostic, agyDiagnosticEnabled } from "./diagnostics.ts";
 
-import { BRIDGE_SERVER_NAME, type AcpMcpServerHttp } from "./tool-bridge.ts";
-
-export type AcpSelectOption = { value: string; name: string };
-
-export type AcpConfigOption = {
-	id: string;
-	name?: string;
-	category?: string;
-	type?: string;
-	currentValue?: string;
-	options?: unknown[];
-};
-
-export type AcpAuthMethod = {
-	id: string;
-	name?: string;
-	description?: string;
-};
-
-export type AcpInitializeResult = {
-	protocolVersion?: number;
-	authMethods?: AcpAuthMethod[];
-};
-
-export type AcpNewSessionResult = {
-	sessionId: string;
-	configOptions?: AcpConfigOption[];
-};
-
-export type AcpSetConfigOptionResult = {
-	configOptions?: AcpConfigOption[];
-};
+export type AcpContentBlock =
+	| { type: "text"; text: string }
+	| { type: "image"; data: string; mimeType: string };
 
 export type AcpUsage = {
 	inputTokens?: number;
@@ -43,245 +15,216 @@ export type AcpUsage = {
 	totalTokens?: number;
 };
 
-export type AcpPromptResult = {
-	stopReason?: string;
-	usage?: AcpUsage;
-};
-
-export type AcpPermissionOption = {
-	optionId: string;
-	name?: string;
-	kind?: string;
-};
-
-export type AcpPermissionToolCall = {
-	name?: string;
-	rawInput?: Record<string, unknown>;
-	args?: Record<string, unknown>;
-	[key: string]: unknown;
-};
-
-export type AcpPermissionOutcome =
-	| { outcome: "selected"; optionId: string }
-	| { outcome: "cancelled" };
-
-export class JsonRpcError extends Error {
-	constructor(
-		readonly code: number,
-		message: string,
-		readonly data?: unknown,
-	) {
-		super(message);
-		this.name = "JsonRpcError";
-	}
-}
-
-export function isPlainRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-export function isAuthenticationRequiredError(error: unknown): boolean {
-	return error instanceof JsonRpcError
-		&& (error.code === -32000 || /authentication required|not signed in/i.test(error.message));
-}
-
-export function flattenSelectOptions(raw: unknown): AcpSelectOption[] {
-	if (!Array.isArray(raw)) return [];
-	const out: AcpSelectOption[] = [];
-	for (const entry of raw) {
-		if (!isPlainRecord(entry)) continue;
-		if (typeof entry.value === "string") {
-			out.push({
-				value: entry.value,
-				name: typeof entry.name === "string" ? entry.name : entry.value,
-			});
-		} else if (Array.isArray(entry.options)) {
-			out.push(...flattenSelectOptions(entry.options));
-		}
-	}
-	return out;
-}
-
-export function extractChunkText(update: Record<string, unknown>): string | null {
-	const content = update.content;
-	if (isPlainRecord(content) && content.type === "text" && typeof content.text === "string") {
-		return content.text;
-	}
-	return null;
-}
-
-const MCP_PREFIX = `mcp_${BRIDGE_SERVER_NAME}_`;
-
-export function isPermissionAllowed(
-	toolCall: AcpPermissionToolCall | undefined,
-	harnessToolNames: ReadonlySet<string>,
-): boolean {
-	if (!isPlainRecord(toolCall) || typeof toolCall.name !== "string") return false;
-	const rawInput = isPlainRecord(toolCall.rawInput) ? toolCall.rawInput : undefined;
-	const args = isPlainRecord(toolCall.args) ? toolCall.args : undefined;
-
-	if (toolCall.name === "call_mcp_tool") {
-		const rawServer = rawInput?.ServerName;
-		const argServer = args?.ServerName;
-		if (rawServer !== undefined && rawServer !== BRIDGE_SERVER_NAME) return false;
-		if (argServer !== undefined && argServer !== BRIDGE_SERVER_NAME) return false;
-		if (rawServer !== BRIDGE_SERVER_NAME && argServer !== BRIDGE_SERVER_NAME) return false;
-
-		const rawTool = rawInput?.ToolName;
-		const argTool = args?.ToolName;
-		if (rawTool !== undefined && argTool !== undefined && rawTool !== argTool) return false;
-		const toolName = rawTool ?? argTool;
-		return typeof toolName === "string" && harnessToolNames.has(toolName);
-	}
-
-	if (toolCall.name.startsWith(MCP_PREFIX)) {
-		const target = toolCall.name.slice(MCP_PREFIX.length);
-		if (!target || !harnessToolNames.has(target)) return false;
-		if (rawInput?.ServerName !== undefined && rawInput.ServerName !== BRIDGE_SERVER_NAME) return false;
-		if (args?.ServerName !== undefined && args.ServerName !== BRIDGE_SERVER_NAME) return false;
-		if (rawInput?.ToolName !== undefined && rawInput.ToolName !== target) return false;
-		if (args?.ToolName !== undefined && args.ToolName !== target) return false;
-		return true;
-	}
-
-	return false;
-}
-
-export function selectPermissionOutcome(
-	options: readonly AcpPermissionOption[] | undefined,
-	allowed: boolean,
-): AcpPermissionOutcome {
-	const list = Array.isArray(options) ? options : [];
-	if (allowed) {
-		const allowOnce = list.find((opt) => isPlainRecord(opt) && opt.kind === "allow_once" && typeof opt.optionId === "string");
-		if (allowOnce) return { outcome: "selected", optionId: allowOnce.optionId };
-		// Fail closed if no explicit allow_once option was provided.
-	}
-	const rejectOnce = list.find((opt) => isPlainRecord(opt) && opt.kind === "reject_once" && typeof opt.optionId === "string");
-	if (rejectOnce) return { outcome: "selected", optionId: rejectOnce.optionId };
-	return { outcome: "cancelled" };
-}
+export type AcpSessionUpdate = { sessionUpdate: string; [key: string]: unknown };
+export type AcpPromptResult = { stopReason?: string; usage?: AcpUsage };
 
 type PendingRequest = {
+	method: string;
+	onResponseReceived?: () => void;
 	resolve: (value: unknown) => void;
 	reject: (error: Error) => void;
 };
-
-type AcpClientCallbacks = {
-	harnessToolNames: ReadonlySet<string>;
-	onUpdate(update: Record<string, unknown>): void;
-	onMalformedOutput(error: Error): void;
-};
-
-export type AcpSessionNewParams = {
-	cwd: string;
-	mcpServers: AcpMcpServerHttp[];
-};
+export type AcpPermissionHandler = (params: Record<string, unknown>) => boolean;
+export type AcpRequestOptions = { signal?: AbortSignal; timeoutMs?: number; onSent?: () => void; onResponseReceived?: () => void };
 
 export class AcpClient {
 	private nextId = 1;
+	private readonly pending = new Map<number, PendingRequest>();
+	private readonly updateListeners = new Set<(update: AcpSessionUpdate, sessionId?: string) => void>();
+	private readonly closeListeners = new Set<(error: Error | null) => void>();
+	private readonly rl: ReturnType<typeof createInterface>;
 	private closed = false;
-	private readonly pending = new Map<string | number, PendingRequest>();
-	private readonly rl: Interface;
+	private readonly permissionDiagnostics = agyDiagnosticEnabled() ? { callbacks: 0, allowed: 0, rejected: 0, selectedAllow: 0, selectedReject: 0, cancelled: 0 } : undefined;
+	private exited = false;
+	private readonly exitedPromise: Promise<void>;
+	private readonly ownedGroup: number | undefined;
+	private groupGone = false;
 
 	constructor(
 		private readonly child: ChildProcessWithoutNullStreams,
-		private readonly callbacks: AcpClientCallbacks,
+		private allowPermission: AcpPermissionHandler = () => false,
+		ownsProcessGroup = false,
 	) {
-		this.rl = createInterface({ input: this.child.stdout });
+		this.ownedGroup = ownsProcessGroup && process.platform !== "win32" ? child.pid : undefined;
+		this.exitedPromise = new Promise(resolve => {
+			const exited = () => { this.exited = true; resolve(); };
+			child.once("close", exited);
+			// Spawn failure has no live process to wait for.
+			child.once("error", () => { if (child.pid === undefined) exited(); });
+		});
+		this.rl = createInterface({ input: child.stdout, crlfDelay: Infinity });
 		this.rl.on("line", (line) => this.handleLine(line));
+		this.rl.on("close", () => this.handleClose(new Error("agy acp output closed")));
+		// Drain stderr; native sign-in diagnostics may contain authorization URLs.
+		child.stderr.resume();
+		child.on("error", (error) => this.handleClose(error));
+		child.stdin.on("error", (error) => this.handleClose(error));
+		child.stdout.on("error", (error) => this.handleClose(error));
+		child.on("close", (code, signal) => {
+			this.handleClose(new Error(`agy acp exited (${signal ?? `code ${code ?? "unknown"}`})`));
+		});
 	}
 
-	request<T>(method: string, params?: Record<string, unknown>): Promise<T> {
-		if (this.closed) return Promise.reject(new Error("ACP client is closed"));
-		if (!this.child.stdin.writable || this.child.stdin.destroyed) {
-			return Promise.reject(new Error("agy CLI stdin is not writable"));
-		}
+	get isClosed(): boolean { return this.closed; }
 
+	setPermissionHandler(handler: AcpPermissionHandler): void { this.allowPermission = handler; }
+
+	onUpdate(listener: (update: AcpSessionUpdate, sessionId?: string) => void): () => void {
+		this.updateListeners.add(listener);
+		return () => this.updateListeners.delete(listener);
+	}
+
+	onClose(listener: (error: Error | null) => void): () => void {
+		if (this.closed) { listener(null); return () => {}; }
+		this.closeListeners.add(listener);
+		return () => this.closeListeners.delete(listener);
+	}
+
+	request<T = unknown>(method: string, params?: Record<string, unknown>, options: AcpRequestOptions = {}): Promise<T> {
+		if (this.closed) return Promise.reject(new Error("agy acp connection is closed"));
+		if (options.signal?.aborted) return Promise.reject(new Error("Request was aborted"));
 		const id = this.nextId++;
 		return new Promise<T>((resolve, reject) => {
-			this.pending.set(id, {
-				resolve: (value) => resolve(value as T),
-				reject,
-			});
-			this.write({ jsonrpc: "2.0", id, method, ...(params !== undefined ? { params } : {}) });
+			const timeoutMs = options.timeoutMs ?? (method === "session/prompt" ? 0 : 30_000);
+			const timer = timeoutMs > 0 ? setTimeout(() => fail(new Error(`agy acp ${method} timed out`)), timeoutMs) : undefined;
+			const onAbort = () => fail(new Error("Request was aborted"));
+			const cleanup = () => {
+				clearTimeout(timer);
+				options.signal?.removeEventListener("abort", onAbort);
+				this.pending.delete(id);
+			};
+			const fail = (error: Error) => { cleanup(); reject(error); };
+			let confirmed = !options.onSent;
+			let received = false;
+			let response: unknown;
+			const finish = () => { cleanup(); resolve(response as T); };
+			this.pending.set(id, { method, onResponseReceived: options.onResponseReceived, resolve: (value) => { received = true; response = value; if (confirmed) finish(); }, reject: fail });
+			options.signal?.addEventListener("abort", onAbort, { once: true });
+			try { this.write({ jsonrpc: "2.0", id, method, params }, () => {
+				try {
+					options.onSent?.();
+					confirmed = true;
+					if (received) finish();
+				} catch (error) { fail(error instanceof Error ? error : new Error(String(error))); this.close(); }
+			}); }
+			catch (error) { fail(error instanceof Error ? error : new Error(String(error))); }
 		});
 	}
 
 	notify(method: string, params?: Record<string, unknown>): void {
-		if (this.closed || !this.child.stdin.writable || this.child.stdin.destroyed) return;
-		this.write({ jsonrpc: "2.0", method, ...(params !== undefined ? { params } : {}) });
+		if (!this.closed) this.write({ jsonrpc: "2.0", method, params });
 	}
 
-	close(reason: Error = new Error("ACP connection closed")): void {
+	close(): void { this.handleClose(null); }
+
+	/** Only use when agentCapabilities.sessionCapabilities.close was
+	 * advertised. A clean JSON-RPC acknowledgement precedes writer retirement. */
+	async closeSession(sessionId: string): Promise<void> {
+		const result = await this.request<unknown>("session/close", { sessionId }, { timeoutMs: 5_000 });
+		if (!result || typeof result !== "object" || Array.isArray(result) || Object.entries(result).some(([key, value]) => key !== "_meta" || !value || typeof value !== "object" || Array.isArray(value))) throw new Error("Antigravity did not acknowledge native session close");
+	}
+
+	private groupAbsent(): boolean {
+		if (this.ownedGroup === undefined || this.groupGone) return true;
+		try { process.kill(-this.ownedGroup, 0); }
+		catch (error) { if ((error as NodeJS.ErrnoException).code === "ESRCH") this.groupGone = true; }
+		return this.groupGone;
+	}
+
+	private signalProcess(signal: NodeJS.Signals): void {
+		try {
+			if (this.ownedGroup !== undefined) {
+				if (!this.groupAbsent()) process.kill(-this.ownedGroup, signal);
+			} else if (!this.exited) this.child.kill(signal);
+		} catch { /* Retirement checks actual exit/absence; signaling alone proves nothing. */ }
+	}
+
+	/** Retire the launched writer and its owned POSIX process group. On
+	 * Windows the child close is the only available proof; escaped processes
+	 * are not attested by either check. */
+	async closeAndWait(): Promise<boolean> {
+		this.close();
+		const wait = async (milliseconds: number) => {
+			const deadline = Date.now() + milliseconds;
+			while (Date.now() < deadline) {
+				if (this.exited && this.groupAbsent()) return true;
+				let timer: ReturnType<typeof setTimeout> | undefined;
+				const delay = new Promise<void>(resolve => { timer = setTimeout(resolve, 50); });
+				try { await (this.exited ? delay : Promise.race([delay, this.exitedPromise])); }
+				finally { clearTimeout(timer); }
+			}
+			return this.exited && this.groupAbsent();
+		};
+		if (await wait(2_000)) return true;
+		this.signalProcess("SIGKILL");
+		return wait(2_000);
+	}
+
+	private write(payload: object, onSent?: () => void): void {
 		if (this.closed) return;
-		this.closed = true;
-		this.rl.close();
-		for (const entry of this.pending.values()) entry.reject(reason);
-		this.pending.clear();
-	}
-
-	private write(payload: object): void {
-		if (this.closed || !this.child.stdin.writable || this.child.stdin.destroyed) return;
-		this.child.stdin.write(`${JSON.stringify(payload)}\n`);
+		this.child.stdin.write(`${JSON.stringify(payload)}\n`, (error) => {
+			if (error) this.handleClose(error);
+			else if (!this.closed) onSent?.();
+		});
 	}
 
 	private handleLine(line: string): void {
-		if (this.closed || !line.trim()) return;
-		let parsed: unknown;
-		try {
-			parsed = JSON.parse(line);
-		} catch {
-			this.callbacks.onMalformedOutput(new Error("agy CLI emitted malformed stream output"));
-			return;
-		}
-		if (!isPlainRecord(parsed)) {
-			this.callbacks.onMalformedOutput(new Error("agy CLI emitted malformed stream output"));
-			return;
-		}
-
-		const id = typeof parsed.id === "string" || typeof parsed.id === "number" ? parsed.id : undefined;
-		const method = typeof parsed.method === "string" ? parsed.method : undefined;
-
-		// Response to one of our outgoing JSON-RPC requests.
-		if (id !== undefined && method === undefined) {
-			const entry = this.pending.get(id);
+		if (this.closed) return;
+		let msg: Record<string, unknown>;
+		try { msg = JSON.parse(line); } catch { return; }
+		if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0") return;
+		if (typeof msg.id === "number" && !msg.method) {
+			const entry = this.pending.get(msg.id);
 			if (!entry) return;
-			this.pending.delete(id);
-			if (isPlainRecord(parsed.error)) {
-				const code = typeof parsed.error.code === "number" ? parsed.error.code : -32000;
-				const message = typeof parsed.error.message === "string" ? parsed.error.message : "ACP request failed";
-				entry.reject(new JsonRpcError(code, message, parsed.error.data));
-			} else {
-				entry.resolve(parsed.result);
+			// Mark the receipt before subsequent lines in the same stdout read,
+			// even when onSent or a higher-level observer is still pending.
+			entry.onResponseReceived?.();
+			const error = msg.error as { message?: string; code?: number } | undefined;
+			// Vendor errors may embed credentials, authorization URLs and local
+			// paths. Keep protocol operation and numeric code, never raw data.
+			if (error) entry.reject(new Error(`Antigravity rejected ${entry.method} (ACP error ${typeof error.code === "number" ? error.code : "unknown"})`));
+			else if (Object.hasOwn(msg, "error") || !Object.hasOwn(msg, "result")) entry.reject(new Error(`Antigravity returned an invalid ACP response to ${entry.method}`));
+			else entry.resolve(msg.result);
+			return;
+		}
+		const params = (msg.params ?? {}) as Record<string, unknown>;
+		if (msg.method === "session/update") {
+			if ((params._meta as { isReplay?: unknown } | undefined)?.isReplay === true) return;
+			const update = params.update as AcpSessionUpdate | undefined;
+			if (update && typeof update.sessionUpdate === "string") {
+				for (const listener of this.updateListeners) listener(update, typeof params.sessionId === "string" ? params.sessionId : undefined);
 			}
 			return;
 		}
-
-		// Inbound JSON-RPC request from the agent requiring a response.
-		if (id !== undefined && method !== undefined) {
-			const params = isPlainRecord(parsed.params) ? parsed.params : undefined;
-			if (method === "session/request_permission") {
-				const toolCall = params && isPlainRecord(params.toolCall) ? (params.toolCall as AcpPermissionToolCall) : undefined;
-				const options = params && Array.isArray(params.options) ? (params.options as AcpPermissionOption[]) : undefined;
-				const allowed = isPermissionAllowed(toolCall, this.callbacks.harnessToolNames);
-				const outcome = selectPermissionOutcome(options, allowed);
-				this.write({ jsonrpc: "2.0", id, result: { outcome } });
-				return;
+		if (typeof msg.id !== "number" && typeof msg.id !== "string") return;
+		if (msg.method === "session/request_permission") {
+			const allowed = this.allowPermission(params);
+			const options = Array.isArray(params.options) ? params.options as Array<{ optionId?: string; kind?: string }> : [];
+			const chosen = (allowed ? ["allow_once"] : ["reject_once"])
+				.map(kind => options.find(option => option?.kind === kind && typeof option.optionId === "string")).find(Boolean);
+			if (this.permissionDiagnostics) {
+				this.permissionDiagnostics.callbacks++;
+				this.permissionDiagnostics[allowed ? "allowed" : "rejected"]++;
+				this.permissionDiagnostics[!chosen?.optionId ? "cancelled" : allowed ? "selectedAllow" : "selectedReject"]++;
 			}
-			this.write({
-				jsonrpc: "2.0",
-				id,
-				error: { code: -32601, message: "Method not allowed" },
-			});
-			return;
+			this.write({ jsonrpc: "2.0", id: msg.id, result: { outcome: chosen?.optionId
+				? { outcome: "selected", optionId: chosen.optionId }
+				: { outcome: "cancelled" } } });
+		} else if (typeof msg.method === "string") {
+			this.write({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "Method not supported" } });
 		}
+	}
 
-		// Inbound JSON-RPC notification.
-		if (method === "session/update") {
-			const params = isPlainRecord(parsed.params) ? parsed.params : undefined;
-			const update = params && isPlainRecord(params.update) ? params.update : undefined;
-			if (update) this.callbacks.onUpdate(update);
-		}
+	private handleClose(error: Error | null): void {
+		if (this.closed) return;
+		this.closed = true;
+		if (this.permissionDiagnostics) agyDiagnostic("acp.permissions", this.permissionDiagnostics);
+		this.rl.close();
+		try { this.child.stdin.end(); } catch { /* already closed */ }
+		this.signalProcess("SIGTERM");
+		for (const entry of this.pending.values()) entry.reject(error ?? new Error("agy acp connection closed"));
+		for (const listener of this.closeListeners) listener(error);
+		this.closeListeners.clear();
+		this.updateListeners.clear();
 	}
 }

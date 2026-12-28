@@ -64,6 +64,56 @@ export function chatFileTooNew(text: string): boolean {
 }
 
 /**
+ * Per-device native Antigravity ACP resume metadata (upstream v0.9.0+) lives
+ * locally on disk for atomic single-file commit barriers, and must NEVER leave
+ * the device in transmitted sync bundles (main chat OR side threads).
+ */
+export function hasPrivateChatResume(chat: Record<string, unknown>): boolean {
+	if (Object.hasOwn(chat, "antigravityResume")) return true;
+	if (Array.isArray(chat.sideChats)) {
+		for (const thread of chat.sideChats) {
+			if (thread && typeof thread === "object" && !Array.isArray(thread) && Object.hasOwn(thread, "antigravityResume")) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+const PRIVATE_RESUME_KEY = "antigravityResume";
+
+function containsEscapedResumeKey(text: string): boolean {
+	if (text.includes(PRIVATE_RESUME_KEY)) return true;
+	if (!text.includes("\\u")) return false;
+	return text.replace(/\\u([0-9a-fA-F]{4})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16))).includes(PRIVATE_RESUME_KEY);
+}
+
+/**
+ * Strip per-device private Antigravity resume fields from a chat JSON text
+ * before hashing, picture extraction or wire transfer. Leaves chats without
+ * private resume fields untouched byte-for-byte (including custom formatting
+ * and newer-format records that sync refuses to touch). Returns `null` if the
+ * text is unparseable JSON that still contains a raw/escaped resume key.
+ */
+export function stripPrivateChatResume(chatText: string): string | null {
+	if (!chatText.includes(PRIVATE_RESUME_KEY) && !chatText.includes("\\u")) return chatText;
+	const parsed = parsedObject(chatText);
+	if (!parsed) return containsEscapedResumeKey(chatText) ? null : chatText;
+	if (chatFormatTooNew(parsed) || !hasPrivateChatResume(parsed)) return chatText;
+	delete parsed.antigravityResume;
+	if (Array.isArray(parsed.sideChats)) {
+		parsed.sideChats = parsed.sideChats.map((thread) => {
+			if (thread && typeof thread === "object" && !Array.isArray(thread) && Object.hasOwn(thread, "antigravityResume")) {
+				const { antigravityResume: _private, ...rest } = thread as Record<string, unknown>;
+				return rest;
+			}
+			return thread;
+		});
+	}
+	return JSON.stringify(parsed, null, "\t");
+}
+
+/**
  * A bundle received from the other side, checked before anything is
  * written: every file must be the JSON it claims to be and belong to this
  * session, and the chat record must be in a format this build reads.
@@ -74,6 +124,7 @@ export function checkBundle(chatId: string, value: unknown): SessionBundle | nul
 	const raw = value as Record<string, unknown>;
 	const chat = parsedObject(raw.chat);
 	if (!chat || chat.id !== chatId || !Array.isArray(chat.messages) || chatFormatTooNew(chat)) return null;
+	if (hasPrivateChatResume(chat)) return null; // never accept per-device Antigravity resume data over sync
 	if (chat.topicLink !== undefined && !isChatTopicLink(chat.topicLink)) return null; // FORK (multi-session topics)
 	if (raw.home !== null && !parsedObject(raw.home)) return null;
 	if (!raw.jobs || typeof raw.jobs !== "object" || Array.isArray(raw.jobs)) return null;

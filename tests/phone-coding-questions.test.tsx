@@ -351,7 +351,7 @@ describe("the plugin's real editor in the host's practice dock", () => {
 describe("the answered card", () => {
 	it("Test output and Model solution are the plugin's text buttons inside the card", async () => {
 		const snapshot = { ...questionSnapshot(), requiresGrading: true, input: { ...questionSnapshot().input, payload: { ...(questionSnapshot().input as { payload: object }).payload, modelSolution: "def square(x): return x * x" } } } as unknown as PluginQuestionSnapshot;
-		const answer = { answer: "def square(x):\n    return x * x\n", grading: { result: { status: "failed", exitCode: 1, stdout: "", stderr: "AssertionError", stdoutTruncated: false, stderrTruncated: false } } };
+		const answer = { questionId: snapshot.questionId, pluginId: snapshot.pluginId, typeId: snapshot.typeId, contractVersion: snapshot.contractVersion, answer: "def square(x):\n    return x * x\n", grading: { result: { status: "failed", exitCode: 1, stdout: "", stderr: "AssertionError", stdoutTruncated: false, stderrTruncated: false } } };
 		await mount(<PluginQuestionAnswered snapshot={snapshot} answer={answer as never} chatId="chat" registration={questionRegistration} />);
 		const card = document.querySelector('[data-testid="plugin-question-answered"]')!;
 		assert.deepEqual([...card.querySelectorAll(".lh-coding-disclosure > button")].map(b => b.textContent), ["Test output", "Model solution"]);

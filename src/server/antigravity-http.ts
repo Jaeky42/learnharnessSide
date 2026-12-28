@@ -7,7 +7,7 @@
  * desktop/browser mode), and status/control routes additionally require the
  * app's `x-learnharness-antigravity: 1` header and non-cross-site Sec-Fetch-Site.
  *
- *   GET  /api/antigravity                 → AntigravityStatus
+ *   GET  /api/antigravity                 → AntigravityConnectionStatus
  *   POST /api/antigravity { op, ... }     → connect | code | cancel | consent | disconnect
  *   GET  /api/antigravity/open?id=<token> → one-use 303 redirect to Google OAuth
  */

@@ -388,4 +388,24 @@ describe("pictures inside messages", () => {
 		assert.deepEqual(w.since(0), ["POST  200", "PUT /chat_shared 409", "PUT /chat_shared/pictures/<picture> 200", "PUT /chat_shared 200"]);
 		assert.equal(fs.readFileSync(chatFile(w.serverDir, "chat_shared"), "utf-8"), fs.readFileSync(chatFile(desk.dataDir, "chat_shared"), "utf-8"));
 	});
+
+	it("a session with both pictures and local Antigravity resume metadata sends pictures once and strips resume data", async () => {
+		const w = world();
+		const desk = w.desktop("dev_aaaaaaaaaaaaaaaa");
+		const p = picture(40_000);
+		const img = block(30_000);
+		makeInlineSession(desk.dataDir, "chat_pic_agy", [img], [p]);
+		const record = JSON.parse(fs.readFileSync(chatFile(desk.dataDir, "chat_pic_agy"), "utf-8")) as Record<string, unknown>;
+		record.antigravityResume = { sessionId: "private-pic-session", messageCount: 1, fingerprint: "a".repeat(64) };
+		record.sideChats = [{ id: "s1", open: true, createdAt: "x", anchor: { messageId: "m1", partId: "p1", blockIndex: 0, blockText: "x" }, messages: [], antigravityResume: { sessionId: "private-pic-side", messageCount: 1, fingerprint: "b".repeat(64) } }];
+		writeChat(desk.dataDir, "chat_pic_agy", record);
+
+		await desk.sync.tick();
+		assert.deepEqual(w.since(0), ["POST  200", "PUT /chat_pic_agy 409", "PUT /chat_pic_agy/pictures/<picture> 200", "PUT /chat_pic_agy/pictures/<picture> 200", "PUT /chat_pic_agy 200"]);
+		const serverText = fs.readFileSync(chatFile(w.serverDir, "chat_pic_agy"), "utf-8");
+		assert.equal(serverText.includes("antigravityResume"), false);
+		assert.equal(serverText.includes("private-pic-session"), false);
+		assert.equal(serverText.includes("private-pic-side"), false);
+		assert.deepEqual(new Set(pictures.picturesIn(serverText).keys()), new Set([p.id, img.id]));
+	});
 });

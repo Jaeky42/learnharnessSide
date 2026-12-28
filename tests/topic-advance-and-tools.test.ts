@@ -689,4 +689,83 @@ describe("SideChatService cross-session topicHandoffBrief wiring", () => {
 			/Unit 1 established vector spaces, basis, and matrix representations of linear maps\./,
 		);
 	});
+
+	it("injects record.topicLink.handoffBrief into native ACP Side Tutor handoff even when background use is off", async () => {
+		const { spawn } = await import("node:child_process");
+		const { modelFromAntigravityOffer, setAntigravityModels } = await import("../src/agent/antigravity/catalog.ts");
+		const { rejectAntigravityStream } = await import("../src/agent/antigravity/provider.ts");
+		const { configureAntigravityBackgroundPolicy } = await import("../src/agent/antigravity/bridge.ts");
+		const { nativeSideLessonHandoff } = await import("../src/agent/side-chat.ts");
+
+		const chat = stores.chatStore.createChat("2. Native Eigenvalues");
+		const segMsg = assistantMsg([{ type: "text", text: "Let Av = lambda v for nonzero v." }]);
+		stores.chatStore.saveMessages(chat.id, [segMsg]);
+		const handoffBrief = "Unit 1 established linear independence and basis transformations.";
+		stores.chatStore.saveTopicLink?.(chat.id, {
+			folderId: "folder_la_native",
+			unitId: "eigen",
+			order: 2,
+			handoffBrief,
+		});
+		const anchor = {
+			messageId: segMsg.id,
+			partId: `${segMsg.id}-t0`,
+			blockIndex: 0,
+			blockText: "Let Av = lambda v for nonzero v.",
+		};
+
+		const record = stores.chatStore.getChat(chat.id)!;
+		const handoff = nativeSideLessonHandoff(
+			record.messages,
+			{ id: "side_native_topic", anchor, open: true, createdAt: new Date().toISOString(), messages: [] },
+			true,
+			{ topicHandoffBrief: handoffBrief },
+		);
+		assert.ok(handoff.lessonContext);
+		assert.match(handoff.lessonContext, /### Earlier sessions in this topic/);
+		assert.ok(handoff.lessonContext.includes(handoffBrief));
+
+		const agyModel = modelFromAntigravityOffer({ id: "gemini-4-neon", name: "Gemini Neon" });
+		setAntigravityModels([agyModel]);
+		configureAntigravityBackgroundPolicy({ backgroundAllowed: () => false });
+
+		let capturedPrompt = "";
+		const fixtureScript = `
+const rl = require('node:readline').createInterface({ input: process.stdin });
+const send = obj => process.stdout.write(JSON.stringify(obj) + '\\n');
+const reply = (id,result) => send({ jsonrpc:'2.0', id, result });
+rl.on('line', line => {
+  const req = JSON.parse(line);
+  if (req.method === 'initialize') reply(req.id, { protocolVersion: 1, agentInfo: { name: 'Antigravity ACP Server', version: '1.5.28' }, agentCapabilities: { promptCapabilities: { image: true }, mcpCapabilities: { http: true }, sessionCapabilities: { resume: {}, close: {} } } });
+  else if (req.method === 'session/new' || req.method === 'session/resume') reply(req.id, { sessionId: 'side-topic-session', configOptions: [{ id: 'model', type: 'select', currentValue: 'gemini-4-neon', options: [{ value: 'gemini-4-neon', name: 'Gemini Neon' }] }] });
+  else if (req.method === 'session/close') reply(req.id, {});
+  else if (req.method === 'session/prompt') {
+    process.stderr.write('PROMPT:' + JSON.stringify(req.params.prompt) + '\\n');
+    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'side-topic-session', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Because v = 0 trivially satisfies Av = lambda v for every lambda.' } } } });
+    reply(req.id, { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 12, totalTokens: 22 } });
+  }
+});`;
+		const runAcp = (_args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }) => {
+			const child = spawn(process.execPath, ["-e", fixtureScript], { cwd: options.cwd, env: options.env, stdio: ["pipe", "pipe", "pipe"] });
+			child.stderr.on("data", (chunk: Buffer) => { capturedPrompt += chunk.toString("utf8"); });
+			return child;
+		};
+
+		try {
+			const service = createSideChatService({
+				chatStore: stores.chatStore,
+				engineFor: async () => ({ model: agyModel, level: "off", streamFn: rejectAntigravityStream }),
+				instructions: () => composeSideChatInstructions(),
+				runAcp,
+			});
+			const askRes = await service.ask(chat.id, { anchor, text: "Why nonzero?", quotes: [] });
+			assert.equal(askRes.status, 200);
+			const body = await askRes.text();
+			assert.match(body, /trivially satisfies Av = lambda v/);
+			assert.match(capturedPrompt, /### Earlier sessions in this topic/);
+			assert.ok(capturedPrompt.includes(handoffBrief));
+		} finally {
+			configureAntigravityBackgroundPolicy({ backgroundAllowed: () => true });
+		}
+	});
 });

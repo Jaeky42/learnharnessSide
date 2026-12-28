@@ -1,5 +1,9 @@
 # Plugins: what was tried, security, and the Apple Pencil
 
+## Core plugin catalog at v0.9.3
+
+The fork packages Flashcards, Coding Questions, Drawing Pad and Rich Code Blocks. The upstream Session Notes plugin is deferred. Use the existing Notes drawer and its Ctrl+Shift+N shortcut. The authoring bundle omits the deferred project even where upstream documentation describes it.
+
 ## The Drawing Pad
 
 ### The Drawing Pad, as tried on a computer (nothing of upstream's changed)

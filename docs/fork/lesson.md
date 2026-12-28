@@ -156,11 +156,13 @@
 
 ## Demos and figures load inline as soon as they finish
 
+Use **Pin to side** on a running demo to move it to the shared right panel. **Show inline** returns it to the transcript. Opening or pinning a demo must not produce a second delivery card.
+
 - **What the learner gets:** as soon as a background `demo` or `visual` job finishes (`status !== "running"` with `job.result` present) — including while a question is open in the dock and delivery is still pending — the demo or figure expands **inline** at its original dispatch slot (`tool-demo` / `tool-visual`), instead of waiting for the teacher's next wake turn. Build-failed results (`html: ""` / `svg: ""`) expand to their failure card inline; model/key refusals and learner aborts stay on `DispatchCard`. Text `research` and `pdf` briefs are unchanged (their dispatch cards settle quietly and their briefs wait for the steer message). On SSR / page reload, already-delivered demos and figures render inline on frame 0 with zero `"Dispatched…"` flash and zero duplicate card at the steer message, preserving saved `ui.inverted` state (even if toggled before steer delivery).
 - **How:**
   - `components/jobs-context.ts`: exports `ArtifactDeliveryContext` (`deliveredByToolCallId` and `inlineClaimedToolCallIds`).
   - `components/chat.tsx`: derives `ArtifactDeliveryContext` via `useMemo` from `messages` (indexing delivered `demo`/`visual` steers by `toolCallId` and claiming `output-available` `tool-demo` / `tool-visual` slots) and provides it around `JobsContext.Provider`.
-  - `components/artifacts/demo-card.tsx` (`DemoCard`, `DemoFrame`) and `components/artifacts/visual-card.tsx` (`VisualCard`, `VisualOutputCard`): render `DemoOutputCard` / `VisualOutputCard` from `deliveredByToolCallId` first (SSR frame-0 safe), then from finished `JobsContext` records (excluding refusals and aborts), otherwise `DispatchCard`; keep local toggle state separate from `savedInverted` (`chosen ?? savedInverted ?? resolvedMode === "dark"`) so late-arriving `ui.inverted` applies without overwriting manual flips.
+  - `components/artifacts/demo-card.tsx` (`DemoCard`, `DemoPresentation`, `DemoFrame`) and `components/artifacts/visual-card.tsx` (`VisualCard`, `VisualOutputCard`): render `DemoOutputCard` / `VisualOutputCard` from `deliveredByToolCallId` first (SSR frame-0 safe), then from finished `JobsContext` records (excluding refusals and aborts), otherwise `DispatchCard`; keep local toggle state separate from `savedInverted` (`chosen ?? savedInverted ?? resolvedMode === "dark"`) so late-arriving `ui.inverted` applies without overwriting manual flips.
   - `components/artifacts/steer-card.tsx` (`SubagentSteerCard`): returns `null` for `demo`/`visual` result steers whose `toolCallId` is in `inlineClaimedToolCallIds`, while keeping `research`, `pdf`, `plugin`, `aborted`, and unclaimed `demo`/`visual` steers untouched.
   - `src/core/contracts/jobs.ts`, `src/server/jobs.ts`, `app/api/chats/[id]/artifact-ui/route.ts`: persist pre-delivery invert flips onto `JobRecord.ui` and carry `job.ui` into `buildSubagentSteer`.
 
@@ -205,6 +207,12 @@
 - **Code:** `components/phone/touch-selection.ts` (the constants, the placement rule, the visible screen and the visible lesson, the browser gate, the shifted frame); small, commented edits in upstream's `components/selection-actions.ts` (the touch timing and the held press) and `components/selection-toolbar.tsx` (the touch placement). **Tests:** `tests/selection-touch.test.ts` (the five measured rows, the two no-room fallbacks and the clamp, the dock (a message box, an open question, none), the shifted body, the desktop app keeping upstream's behaviour for a finger and a pen, scripted touch sequences, following a resize (placed again at each change and never hidden, once per frame, the side switching as the centre crosses the middle, the selection cleared, a new press and hold settling first, hidden during an autoscroll and back 150 ms after it plus a frame, a press on the toolbar during it), and the mouse's timing and placement unchanged).
 
 ## Dictation
+
+The microphone button types into the current composer. Voice lessons have a separate [voice flow](voice.md).
+
+- Deepgram stays selected by default. The browser requests a temporary token from the app and streams audio directly to Deepgram.
+- Selecting OpenAI, Groq or a custom transcription endpoint sends the recording to the LearnHarness host for forwarding to the selected service. The host uses the configured credential. Changing the custom URL clears the old credential.
+- Parakeet is desktop-only in this fork. The desktop user must download the model explicitly. A phone connected to a self-hosted instance cannot use that server for Parakeet transcription.
 
 - **Dictation in Firefox** (owner's report, Firefox on an Android phone: "it clicks for 1 second, then turns off").
   - **The cause below is a working assumption:** no Firefox could be run in the development sandbox, and the owner couldn't try Chrome on the same phone. The owner's phone is the proof.

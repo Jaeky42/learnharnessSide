@@ -1,3 +1,4 @@
+// FORK (antigravity consent)
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,6 +17,8 @@ import type { PluginModelSpec } from "../src/core/plugin-agents.ts";
 import type { PluginInferenceOptions, PluginInferenceRequest } from "../src/core/plugins.ts";
 import { usageWasAdmitted, type SubscriptionDispatchLifecycle } from "../src/agent/subscription-request-cycle.ts";
 import { CLAUDE_CODE_PROVIDER } from "../src/agent/claude-code/constants.ts";
+import { ANTIGRAVITY_PROVIDER } from "../src/agent/antigravity/constants.ts";
+import { ANTIGRAVITY_BACKGROUND_OFF_ERROR, configureAntigravityBackgroundPolicy } from "../src/agent/antigravity/bridge.ts";
 
 const spec = { provider: "fixture", id: "explicit-model", thinkingLevel: "medium" } as const;
 const usage = () => ({ input: 3, output: 4, cacheRead: 1, cacheWrite: 0, totalTokens: 8, cost: { input: 0.1, output: 0.2, cacheRead: 0.01, cacheWrite: 0, total: 0.31 } });
@@ -135,6 +138,67 @@ test("one-shot Claude Code calls never receive a reusable session id", async (t)
 	for (const call of f.calls) assert.equal(call.options.sessionId, undefined);
 });
 
+test("Antigravity rejects raw plugin stream and complete before discovery or engine access", async (t) => {
+	const pin = { ...spec, provider: ANTIGRAVITY_PROVIDER };
+	const f = fixture(t, { model: pin });
+	const forbidden = () => { throw new Error("Raw inference must not access connection state"); };
+	const adapter = createPluginInference({ signal: f.signal.signal, dataDirectory: f.directory }, {
+		catalog: forbidden, prepareModel: forbidden, providerKeyPresent: forbidden, engineForSpec: forbidden,
+	});
+	for (const purpose of ["user", "background"] as const) {
+		const req = { ...request(pin), purpose };
+		await assert.rejects(adapter.inference.complete(req), /not available for raw plugin inference/);
+		await assert.rejects(collect(adapter.inference.stream(req)), /not available for raw plugin inference/);
+	}
+	assert.deepEqual(ledger(f.directory), []);
+	assert.equal(f.calls.length, 0);
+});
+
+test("Antigravity managed selection permits only native model/thinking controls and presents no raw transport", async (t) => {
+	const pin = { ...spec, provider: ANTIGRAVITY_PROVIDER };
+	const f = fixture(t, { model: pin });
+	await assert.rejects(f.adapter.engineFor(pin, "user", { temperature: 0.5 }), /native|Antigravity managed tasks/);
+	const managed = await f.adapter.engineFor(pin, "user", { reasoning: "medium" });
+	assert.equal(managed.model.provider, ANTIGRAVITY_PROVIDER);
+	assert.equal(managed.background, false);
+	const final = await managed.streamFn(managed.model, normalizeContext(request(pin).context), {}).result();
+	assert.equal(final.stopReason, "error");
+	assert.equal(f.calls.length, 0, "even a fixture engine cannot expose a raw Antigravity transport through the managed adapter");
+});
+
+test("Antigravity managed background selection enforces user consent before discovery, while user purpose remains allowed", async (t) => {
+	const pin = { ...spec, provider: ANTIGRAVITY_PROVIDER };
+	const f = fixture(t, { model: pin });
+	let prepared = 0;
+	let catalogReads = 0;
+	let engineBuilt = 0;
+	const adapter = createPluginInference({ signal: f.signal.signal, dataDirectory: f.directory }, {
+		prepareModel: () => { prepared++; return undefined; },
+		catalog: () => { catalogReads++; return f.catalog; },
+		providerKeyPresent: () => true,
+		engineForSpec: (model, background, lifecycle) => {
+			engineBuilt++;
+			return f.deps.engineForSpec(model, background, lifecycle);
+		},
+	});
+	configureAntigravityBackgroundPolicy({ backgroundAllowed: () => false });
+	t.after(() => configureAntigravityBackgroundPolicy({ backgroundAllowed: () => true }));
+	await assert.rejects(adapter.engineFor(pin, "background"), (err: unknown) => err instanceof Error && err.message === ANTIGRAVITY_BACKGROUND_OFF_ERROR);
+	assert.equal(prepared, 0, "refused before catalog discovery");
+	assert.equal(catalogReads, 0);
+	assert.equal(engineBuilt, 0);
+
+	const foreground = await adapter.engineFor(pin, "user");
+	assert.equal(foreground.model.provider, ANTIGRAVITY_PROVIDER);
+	assert.equal(foreground.background, false);
+	assert.equal(engineBuilt, 1);
+
+	configureAntigravityBackgroundPolicy({ backgroundAllowed: () => true });
+	const background = await adapter.engineFor(pin, "background");
+	assert.equal(background.background, true);
+	assert.equal(engineBuilt, 2);
+});
+
 test("stream forwards native events without text-only conversion; native error states are returned by complete", async (t) => {
 	const events: AssistantMessageEvent[] = [];
 	const expected = { ...output(), stopReason: "error" as const, errorMessage: "Native provider quota error" };
@@ -163,6 +227,34 @@ test("every model is explicit and available: missing, unknown, removed keys and 
 	await assert.rejects(f.adapter.engineFor(spec, "user"), (error: unknown) => (error as { code?: string }).code === "provider_key_missing");
 	assert.equal(f.calls.length, 0);
 	assert.deepEqual(ledger(f.directory), []);
+});
+
+test("a retired model in plugin-owned settings is refused until the plugin saves a replacement", async (t) => {
+	const directory = mkdtempSync(join(tmpdir(), "lh-plugin-retired-model-"));
+	const key = process.env.OPENROUTER_API_KEY;
+	process.env.OPENROUTER_API_KEY = "fixture-openrouter-key";
+	const controller = new AbortController();
+	t.after(() => {
+		controller.abort();
+		if (key === undefined) delete process.env.OPENROUTER_API_KEY;
+		else process.env.OPENROUTER_API_KEY = key;
+		rmSync(directory, { recursive: true, force: true });
+	});
+	const adapter = createPluginInference({ signal: controller.signal, dataDirectory: directory });
+	const settingsFile = join(directory, "settings.json");
+	const readPin = () => (JSON.parse(readFileSync(settingsFile, "utf8")) as { model: PluginModelSpec }).model;
+	const retired = { provider: "openrouter", id: "recursive/flint-v1.0:free" };
+	writeFileSync(settingsFile, JSON.stringify({ model: retired }));
+	await assert.rejects(adapter.inference.complete(request(readPin())), /Selected model unavailable in host catalog/);
+	assert.deepEqual(readPin(), retired, "inference does not rewrite a plugin's saved settings");
+	assert.deepEqual(readdirSync(directory), ["settings.json"], "refusal does not record usage");
+
+	const pick = (await adapter.inference.catalog()).models.find(({ provider, id }) => provider === "openrouter" && id === "recursive/flint-v1.1:free");
+	assert.ok(pick);
+	const repicked = { provider: pick.provider, id: pick.id };
+	writeFileSync(settingsFile, JSON.stringify({ model: repicked }));
+	const { model } = await adapter.engineFor(readPin(), "background");
+	assert.deepEqual({ provider: model.provider, id: model.id }, repicked);
 });
 
 test("runtime rejects unsupported transport/auth/deferred options and invalid numeric values", async (t) => {

@@ -1,27 +1,33 @@
 /**
- * End-to-end Google Antigravity `allowBackgroundUse` consent & CLI isolation tests:
+ * End-to-end Google Antigravity `allowBackgroundUse` consent & native ACP isolation tests:
  *  - `automaticFollowUpAllowed` and live foreground `Agent` queue revocation when
  *    `allowBackgroundUse` is off or revoked after handoff, plus immediate wakeup
  *    when `allowBackgroundUse` is re-enabled via `antigravityLogin().consent(true)`.
- *  - `jobRunner.runJob` (Researcher, Demo, Visual) and `formatExtractionError`
- *    refusing background work cleanly without spawning `agy` when background use is off.
- *  - `interpretOnEngine` (Voice View) and `createPluginInference` one-shot calls
- *    omitting `sessionId` for `ANTIGRAVITY_PROVIDER`.
- *  - `contextLimitForModel` (StatsBar) reading `cliContextWindow` for `antigravity:*`.
+ *  - `createAppAgent` and `jobRunner.runJob` (Demo) refusing background work
+ *    cleanly without spawning `agy` when background use is off, plus `formatExtractionError`.
+ *  - `interpretOnEngine` (Voice View) running via managed native ACP with `background: false`
+ *    even when `allowBackgroundUse` is false.
+ *  - `createPluginInference` rejecting raw `complete()` for `ANTIGRAVITY_PROVIDER` while
+ *    gating managed `engineFor(..., "background")` on `allowBackgroundUse`.
  */
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
 import { Agent, type AgentMessage } from "@earendil-works/pi-agent-core";
-import { createAssistantMessageEventStream, type AssistantMessage, type SimpleStreamOptions } from "@earendil-works/pi-ai";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { AssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-stream";
-import { contextLimitForModel } from "../components/stats-bar.tsx";
+import { createAppAgent } from "../src/agent/app-agent.ts";
+import type { RunAcpBinary } from "../src/agent/antigravity/acp-agent.ts";
 import { ANTIGRAVITY_BACKGROUND_OFF_ERROR } from "../src/agent/antigravity/bridge.ts";
-import { piEngineForSpec, piModels } from "../src/agent/models.ts";
+import { modelFromAntigravityOffer, setAntigravityModels } from "../src/agent/antigravity/catalog.ts";
+import { rejectAntigravityStream } from "../src/agent/antigravity/provider.ts";
+import { piEngineForSpec } from "../src/agent/models.ts";
 import { formatExtractionError } from "../src/agent/subagents/extraction.ts";
 import { createJobRunner } from "../src/agent/subagents/runner.ts";
+import { usageWasAdmitted } from "../src/agent/subscription-request-cycle.ts";
 import { buildSubagentSteer, type RolePins, type SteerMessage } from "../src/core/contracts.ts";
 import { ANTIGRAVITY_PROVIDER } from "../src/core/contracts/antigravity.ts";
 import { toLlmMessages } from "../src/core/native-messages.ts";
@@ -55,11 +61,14 @@ const {
 const { persistTurn } = await import("../src/server/turn-service.ts");
 const { antigravityLogin } = await import("../src/server/antigravity-login.ts");
 const { notifyAntigravityChange } = await import("../src/server/antigravity-config.ts");
-const { providerKeyPresent } = await import("../src/server/keys.ts");
 const { interpretOnEngine } = await import("../src/server/voice-interpret.ts");
 const { createPluginInference } = await import("../src/server/plugin-inference.ts");
 
+const neonModel = modelFromAntigravityOffer({ id: "gemini-4-neon", name: "Gemini 4 Neon" });
+setAntigravityModels([neonModel]);
+
 after(() => {
+	setAntigravityModels([]);
 	fs.rmSync(directory, { recursive: true, force: true });
 	if (savedPath === undefined) delete process.env.PATH;
 	else process.env.PATH = savedPath;
@@ -77,7 +86,8 @@ function setAntigravityConsent(enabled: boolean, allowBackgroundUse: boolean): v
 for (const revokeAfterQueue of [false, true]) {
 	test(`antigravity mixed learner+automatic queue: foreground runs, automatic result stays deferred (${revokeAfterQueue ? "revoked after handoff" : "initially off"}), and consent wakes it`, { timeout: 5000 }, async () => {
 		setAntigravityConsent(true, revokeAfterQueue);
-		const model = piModels().getModel(ANTIGRAVITY_PROVIDER, "gemini-4-neon")!;
+		setAntigravityModels([neonModel]);
+		const model = neonModel;
 		const chat = stores.chatStore.createChat("Antigravity mixed queue");
 		stores.chatStore.saveSettings(chat.id, { model: { provider: ANTIGRAVITY_PROVIDER, id: model.id } });
 
@@ -161,9 +171,38 @@ for (const revokeAfterQueue of [false, true]) {
 	});
 }
 
-test("jobRunner refuses background Demo/Research jobs without spawning agy when allowBackgroundUse is false, and formatExtractionError classifies background-off", async () => {
+test("native createAppAgent and jobRunner refuse background runs without spawning agy when allowBackgroundUse is false", async () => {
 	setAntigravityConsent(true, false);
-	assert.equal(providerKeyPresent(ANTIGRAVITY_PROVIDER), true, "foreground availability stays true");
+	setAntigravityModels([neonModel]);
+	let spawns = 0;
+	let deniedReason: string | undefined;
+	let denied = 0;
+	const engine = piEngineForSpec({ provider: ANTIGRAVITY_PROVIDER, id: neonModel.id }, true, {
+		captured() {},
+		beforeDispatch() {},
+		noDispatch(reason) { deniedReason = reason; },
+	});
+	assert.equal(engine.background, true);
+	const agent = createAppAgent(
+		{
+			initialState: { model: engine.model, systemPrompt: "Worker", messages: [], thinkingLevel: "off" },
+			streamFn: rejectAntigravityStream,
+		},
+		{
+			background: engine.background,
+			lifecycle: engine.lifecycle,
+			onBackgroundDenied: () => { denied++; },
+			runAcp: () => { spawns++; throw new Error("must not spawn agy"); },
+		},
+	);
+	await agent.prompt("Run background demo");
+	const last = agent.state.messages.at(-1);
+	assert.equal(spawns, 0);
+	assert.equal(deniedReason, "background");
+	assert.equal(denied, 1, "the runtime reports the refusal once to the host");
+	assert.ok(last?.role === "assistant" && last.stopReason === "error");
+	assert.equal(last.errorMessage, ANTIGRAVITY_BACKGROUND_OFF_ERROR);
+	assert.equal(usageWasAdmitted(last.usage), false, "unadmitted background refusal records zero usage");
 
 	const chat = stores.chatStore.createChat("Demo background off");
 	const deliveredSteers: SteerMessage[] = [];
@@ -171,10 +210,9 @@ test("jobRunner refuses background Demo/Research jobs without spawning agy when 
 		chatStore: stores.chatStore,
 		jobStore: stores.jobStore,
 		deliver: async (steer) => { deliveredSteers.push(steer); },
-		engineFor: () => piEngineForSpec({ provider: ANTIGRAVITY_PROVIDER, id: "gemini-4-neon" }, true),
+		engineFor: () => piEngineForSpec({ provider: ANTIGRAVITY_PROVIDER, id: neonModel.id }, true),
 		providerKeyMissing: () => null,
 	});
-
 	const demoJob = stores.jobStore.createJob({
 		kind: "demo",
 		chatId: chat.id,
@@ -195,60 +233,54 @@ test("jobRunner refuses background Demo/Research jobs without spawning agy when 
 	);
 });
 
-test("Voice View interpretOnEngine, plugin one-shot inference, and StatsBar contextLimitForModel handle ANTIGRAVITY_PROVIDER as a CLI provider", async () => {
-	setAntigravityConsent(true, true);
-	const model = piModels().getModel(ANTIGRAVITY_PROVIDER, "gemini-4-neon")!;
+test("Voice View interpretOnEngine runs via managed native ACP even when allowBackgroundUse is off, and plugin inference enforces raw refusal + background consent", async () => {
+	setAntigravityConsent(true, false);
+	setAntigravityModels([neonModel]);
 
-	// 1. Voice View omits sessionId for Antigravity
-	const voiceOptions: Array<SimpleStreamOptions | undefined> = [];
+	// 1. Voice View uses managed native ACP with background: false
+	const fakeVoiceAcp: RunAcpBinary = (_args, options) => spawn(process.execPath, ["-e", `
+		const rl = require("node:readline").createInterface({ input: process.stdin });
+		const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+		rl.on("line", (line) => {
+			const msg = JSON.parse(line);
+			if (msg.method === "initialize") {
+				send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentInfo: { name: "Antigravity ACP Server", version: "1.5.28" }, agentCapabilities: { sessionCapabilities: { close: {} } } } });
+			} else if (msg.method === "session/new") {
+				send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "voice-sess", configOptions: [{ id: "model", type: "select", currentValue: "gemini-4-neon", options: [{ value: "gemini-4-neon", name: "Gemini 4 Neon" }] }] } });
+			} else if (msg.method === "session/prompt") {
+				send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "voice-sess", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: '{"action":"say","text":"hi"}' } } } });
+				send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn", usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } } });
+			} else if (msg.method === "session/close") {
+				send({ jsonrpc: "2.0", id: msg.id, result: {} });
+			}
+		});
+	`], { cwd: options.cwd, env: options.env, stdio: ["pipe", "pipe", "pipe"] });
+
 	const reply = await interpretOnEngine(
-		{
-			model,
-			level: "low",
-			streamFn: (m, _ctx, opts) => {
-				voiceOptions.push(opts);
-				const s = createAssistantMessageEventStream();
-				queueMicrotask(() => {
-					const msg: AssistantMessage = {
-						role: "assistant",
-						api: m.api,
-						provider: m.provider,
-						model: m.id,
-						content: [{ type: "text", text: '{"action":"say","text":"hi"}' }],
-						stopReason: "stop",
-						timestamp: Date.now(),
-						usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-					};
-					s.push({ type: "start", partial: msg });
-					s.push({ type: "done", reason: "stop", message: msg });
-					s.end();
-				});
-				return s;
-			},
-		},
+		{ model: neonModel, level: "off", streamFn: rejectAntigravityStream },
 		{ chatId: "voice-chat-1", system: "Interpret", user: "Hello", signal: new AbortController().signal },
+		undefined,
+		undefined,
+		fakeVoiceAcp,
 	);
 	assert.equal(reply, '{"action":"say","text":"hi"}');
-	assert.equal(voiceOptions.length, 1);
-	assert.equal(voiceOptions[0]?.sessionId, undefined);
 
-	// 2. Plugin one-shot inference omits sessionId for Antigravity
-	const pluginOptions: Array<SimpleStreamOptions | undefined> = [];
+	// 2. Plugin inference rejects raw complete() and enforces allowBackgroundUse on managed background engineFor
 	const controller = new AbortController();
 	const adapter = createPluginInference(
 		{ signal: controller.signal, dataDirectory: path.join(directory, "plugin-usage") },
 		{
 			catalog: () => ({
 				models: [{
-					id: model.id,
-					name: model.name,
+					id: neonModel.id,
+					name: neonModel.name,
 					provider: ANTIGRAVITY_PROVIDER,
 					reasoning: true,
 					input: ["text", "image"],
-					supportedLevels: ["low", "medium", "high", "xhigh", "max"],
+					supportedLevels: ["low", "medium", "high", "xhigh"],
 					cost: null,
-					contextWindow: null,
-					maxTokens: null,
+					contextWindow: 1_048_576,
+					maxTokens: 65_536,
 				}],
 				defaults: null,
 				rolePins: Object.fromEntries(BACKGROUND_MODEL_ROLES.map((r) => [r, null])) as RolePins,
@@ -256,49 +288,27 @@ test("Voice View interpretOnEngine, plugin one-shot inference, and StatsBar cont
 				providers: [{ id: ANTIGRAVITY_PROVIDER, envVar: "", keyPresent: true }],
 			}),
 			providerKeyPresent: () => true,
-			engineForSpec: () => ({
-				model,
+			engineForSpec: (_spec, background) => ({
+				model: neonModel,
 				level: "medium",
-				streamFn: (m, _ctx, opts) => {
-					pluginOptions.push(opts);
-					const s = createAssistantMessageEventStream();
-					queueMicrotask(() => {
-						const msg: AssistantMessage = {
-							role: "assistant",
-							api: m.api,
-							provider: m.provider,
-							model: m.id,
-							content: [{ type: "text", text: "plugin-ok" }],
-							stopReason: "stop",
-							timestamp: Date.now(),
-							usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-						};
-						s.push({ type: "start", partial: msg });
-						s.push({ type: "done", reason: "stop", message: msg });
-						s.end();
-					});
-					return s;
-				},
+				streamFn: rejectAntigravityStream,
+				background,
 			}),
 		},
 	);
-	const completed = await adapter.inference.complete({
-		purpose: "user",
-		model: { provider: ANTIGRAVITY_PROVIDER, id: model.id },
-		context: { messages: [{ role: "user", content: "ping", timestamp: 0 }] },
-	});
-	assert.equal(completed.stopReason, "stop");
-	assert.equal(pluginOptions.at(-1)?.sessionId, undefined);
-
-	// 3. StatsBar contextLimitForModel uses live cliContextWindow for antigravity:*
-	const limits = new Map<string, number>([["openai:gpt-5", 400_000]]);
-	assert.equal(contextLimitForModel("antigravity:gemini-4-neon", limits, null), null);
-	assert.equal(
-		contextLimitForModel("antigravity:gemini-4-neon", limits, { model: "antigravity:gemini-4-neon", tokens: 1_048_576 }),
-		1_048_576,
+	await assert.rejects(
+		adapter.inference.complete({
+			purpose: "user",
+			model: { provider: ANTIGRAVITY_PROVIDER, id: neonModel.id },
+			context: { messages: [{ role: "user", content: "ping", timestamp: 0 }] },
+		}),
+		/not available for raw plugin inference/,
 	);
-	assert.equal(
-		contextLimitForModel("antigravity:gemini-4-neon", limits, { model: "antigravity:gemini-3.7-flash", tokens: 1_048_576 }),
-		null,
+	await assert.rejects(
+		adapter.engineFor({ provider: ANTIGRAVITY_PROVIDER, id: neonModel.id }, "background"),
+		/Google Antigravity background use is off/,
 	);
+	const userEngine = await adapter.engineFor({ provider: ANTIGRAVITY_PROVIDER, id: neonModel.id }, "user");
+	assert.equal(userEngine.streamFn, rejectAntigravityStream);
+	assert.equal(userEngine.background, false);
 });

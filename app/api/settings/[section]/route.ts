@@ -30,18 +30,20 @@
  * lands here.
  */
 
-import { isBuiltinThemeId, type AgentSettings, type AppearanceSettings, type ChatSettings, type ModelsSettings } from "@/src/core";
+import { PARAKEET_DESKTOP_ONLY_MESSAGE, isBuiltinThemeId, type AgentSettings, type AntigravitySettings, type AppearanceSettings, type ChatSettings, type DictationSettings, type ModelsSettings } from "@/src/core";
 import {
 	SETTINGS_SECTIONS,
 	allSegmentPaths,
 	clampChatLevel,
 	clampModelsLevels,
+	clearCustomSttKey,
 	effectiveSettings,
 	fileAccessConfigurationError,
 	notifyAntigravityChange, // FORK (antigravity)
 	promptOverrides,
 	readSettingsRecord,
 	refreshWorkerRequestAdmission,
+	serverModeEnabled,
 	themeStore,
 	validateChatSettings,
 	validateModelsSettings,
@@ -67,6 +69,10 @@ export async function PUT(request: Request, ctx: { params: Promise<{ section: st
 	const parsed = parser(body);
 	if (!parsed.ok) {
 		return Response.json({ error: parsed.error }, { status: 400 });
+	}
+	// FORK (desktop dictation): enforce the same restriction for direct settings writes.
+	if (section === "dictation" && (parsed.settings as DictationSettings).engine === "parakeet" && serverModeEnabled()) {
+		return Response.json({ error: PARAKEET_DESKTOP_ONLY_MESSAGE }, { status: 400 });
 	}
 	// Compare against the same record that this whole-section write replaces.
 	const record = readSettingsRecord() ?? { version: 1 };
@@ -133,6 +139,19 @@ export async function PUT(request: Request, ctx: { params: Promise<{ section: st
 	// The agent section lands HEALED when orphaned prompt switches were
 	// found above (the healed copy) — after every write the record and
 	// file reality agree.
+	// FORK (antigravity): an explicit allowBackgroundUse: false refusal must
+	// survive section PUTs that omit allowBackgroundUse (e.g. toggling enabled
+	// or clearing with {}); only an explicit allowBackgroundUse: true re-enables it.
+	const antigravityOut =
+		section === "antigravity"
+			? (() => {
+					const incoming = parsed.settings as AntigravitySettings;
+					return incoming.allowBackgroundUse === undefined && record.antigravity?.allowBackgroundUse === false
+						? { ...incoming, allowBackgroundUse: false }
+						: incoming;
+				})()
+			: undefined;
+
 	const sectionOut =
 		section === "chat"
 			? clampChatLevel(parsed.settings as ChatSettings, effectiveSettings().models.strong)
@@ -140,11 +159,22 @@ export async function PUT(request: Request, ctx: { params: Promise<{ section: st
 				? clampModelsLevels(parsed.settings as ModelsSettings)
 				: section === "agent" && agentHealed
 					? agentHealed
-					: parsed.settings;
+					: section === "antigravity" && antigravityOut
+						? antigravityOut
+						: parsed.settings;
 
 	// Read-modify-write ONE section of the record; everything else rides
 	// along untouched (other sections, unknown keys — sanitize preserves).
 	const next = { ...record, [section]: sectionOut };
+	if (section === "dictation" && (record.dictation?.customBaseUrl ?? "") !== ((sectionOut as DictationSettings).customBaseUrl ?? "")) {
+		try {
+			// Rebinding must not retain a usable credential even if a later
+			// settings write fails or the old URL is subsequently restored.
+			clearCustomSttKey();
+		} catch {
+			return Response.json({ error: "Unable to clear the previous custom transcription credential." }, { status: 500 });
+		}
+	}
 	const stored = writeSettingsRecord(next);
 	// FORK (antigravity): wake consent-deferred work or pull queued automatic steers immediately.
 	if (section === "antigravity") notifyAntigravityChange();

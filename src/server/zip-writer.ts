@@ -16,7 +16,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { pipeline, Transform } from "node:stream";
+import { pipeline, Readable, Transform } from "node:stream";
 import zlib from "node:zlib";
 
 export interface ZipSource {
@@ -24,6 +24,9 @@ export interface ZipSource {
 	name: string;
 	/** The file on disk. */
 	path: string;
+	/** FORK (Antigravity): select safe bytes from this checked handle before
+	 * committing a local ZIP header. Return null to omit a torn record. */
+	prepare?: (handle: fs.promises.FileHandle, size: number) => Promise<AsyncIterable<Buffer> | null>;
 }
 
 // ─── Entry names ─────────────────────────────────────────────────────────────
@@ -163,7 +166,7 @@ function endRecord(count: number, size: number, offset: number): Buffer {
 // ─── The stream ──────────────────────────────────────────────────────────────
 
 /** Open for reading without following a symlink at the last step; null when gone or not a regular file. */
-async function openRegular(file: string, root: string | null): Promise<{ handle: fs.promises.FileHandle; mtime: Date } | null> {
+async function openRegular(file: string, root: string | null): Promise<{ handle: fs.promises.FileHandle; mtime: Date; size: number } | null> {
 	let handle: fs.promises.FileHandle | undefined;
 	try {
 		handle = await fs.promises.open(/* turbopackIgnore: true */ file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
@@ -174,7 +177,7 @@ async function openRegular(file: string, root: string | null): Promise<{ handle:
 			const real = await fs.promises.realpath(/* turbopackIgnore: true */ file);
 			if (path.relative(root, real).startsWith("..") || path.isAbsolute(path.relative(root, real))) { await handle.close(); return null; }
 		}
-		return { handle, mtime: info.mtime };
+		return { handle, mtime: info.mtime, size: info.size };
 	} catch {
 		await handle?.close().catch(() => {});
 		return null;
@@ -208,13 +211,16 @@ export async function* zipChunks(sources: ZipSource[], options: ZipOptions = {})
 		let size = 0;
 		let compressed = 0;
 		let deflate: zlib.DeflateRaw | undefined;
-		let read: fs.ReadStream | undefined;
+		let read: Readable | undefined;
 		// The handle is open from here on, so EVERYTHING up to its close sits in
 		// this try: a download cancelled while the generator rests at a yield (the
 		// header's too) ends it there, and only a finally runs. An open handle left
 		// to the garbage collector is an error on Node 26, not a warning.
 		try {
 			if (done.length >= HARD_FILES) throw new ZipLimitError();
+			if (opened.size > HARD_BYTES) throw new ZipLimitError();
+			const prepared = await source.prepare?.(opened.handle, opened.size);
+			if (prepared === null) continue;
 			const head = localHeader(name, stamp);
 			offset += head.length;
 			yield head;
@@ -227,7 +233,9 @@ export async function* zipChunks(sources: ZipSource[], options: ZipOptions = {})
 				},
 			});
 			deflate = zlib.createDeflateRaw({ level: 6 });
-			read = opened.handle.createReadStream({ highWaterMark: 64 * 1024 });
+			read = prepared
+				? Readable.from(prepared, { objectMode: false, highWaterMark: 64 * 1024 })
+				: opened.handle.createReadStream({ highWaterMark: 64 * 1024 });
 			pipeline(read, counter, deflate, () => { /* the error, if any, reaches the loop below through deflate */ });
 			for await (const piece of deflate as AsyncIterable<Buffer>) {
 				compressed += piece.length;

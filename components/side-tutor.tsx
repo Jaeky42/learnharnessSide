@@ -513,7 +513,12 @@ export function SideTutor({ chatId, messages, side, dictation, openRequest = 0, 
 	const ask = async () => {
 		// Still dictating to the tutor: end the run first, so the last words
 		// are in the box before it is read (the lesson's "nothing gets lost").
-		if (tutorDictating && dictation) await dictation.finishFor(SIDE_TUTOR_DICTATION_ID);
+		if (tutorDictating && dictation) {
+			// A failed or cancelled recording can still deliver partial text.
+			// Keep the draft for an explicit retry, as the lesson composer does.
+			try { await dictation.finishFor(SIDE_TUTOR_DICTATION_ID); }
+			catch { return; }
+		}
 		const question = inputTextRef.current.trim();
 		const target = side.state;
 		if (!question || busy || !target) return;

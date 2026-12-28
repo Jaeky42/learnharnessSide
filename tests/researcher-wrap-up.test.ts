@@ -6,6 +6,7 @@
  */
 
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { describe, it } from "node:test";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import {
@@ -22,6 +23,10 @@ import type { PiEngine } from "../src/agent/models.ts";
 import type { SearchProvider } from "../src/core/search.ts";
 import { RESEARCH_WRAP_UP_MESSAGE, runResearcherAgent } from "../src/agent/subagents/researcher.ts";
 import { runSubagent } from "../src/agent/subagents/pi-run.ts";
+import { modelFromAntigravityOffer, setAntigravityModels } from "../src/agent/antigravity/catalog.ts";
+import { rejectAntigravityStream } from "../src/agent/antigravity/provider.ts";
+import { ANTIGRAVITY_BACKGROUND_OFF_ERROR, configureAntigravityBackgroundPolicy } from "../src/agent/antigravity/bridge.ts";
+import type { RunAcpBinary } from "../src/agent/antigravity/acp-agent.ts";
 
 const BRIEF = "## Summary\nThe brief.\n\n## Gaps\nNone.";
 const WRAP_BRIEF = "## Summary\nWrap-up brief.\n\n## Gaps\nSome.";
@@ -244,5 +249,98 @@ describe("researcher wrap-up", () => {
 		});
 		assert.equal(result.text, "");
 		assert.equal(calls, 3);
+	});
+
+	it("native ACP researcher continues via session/resume for wrap-up, refuses wrap-up tools, counts usage once per prompt, and closes session", { timeout: 15_000 }, async () => {
+		const agyModel = modelFromAntigravityOffer({ id: "gemini-4-neon", name: "Gemini Neon" });
+		setAntigravityModels([agyModel]);
+		configureAntigravityBackgroundPolicy({ backgroundAllowed: () => true });
+
+		const events: string[] = [];
+		const fixtureScript = `
+const rl = require('node:readline').createInterface({ input: process.stdin });
+let server;
+let resumed = false;
+const sessionId = 'research-wrapup-session';
+const send = obj => process.stdout.write(JSON.stringify(obj) + '\\n');
+const reply = (id, result) => send({ jsonrpc: '2.0', id, result });
+async function tool(name, args, id) {
+  const res = await fetch(server.url, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: server.headers[0].value }, body: JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } }) });
+  return (await res.json()).result;
+}
+rl.on('line', async line => {
+  const req = JSON.parse(line);
+  if (req.method === 'initialize') reply(req.id, { protocolVersion: 1, agentInfo: { name: 'Antigravity ACP Server', version: '1.5.28' }, agentCapabilities: { promptCapabilities: { image: true }, mcpCapabilities: { http: true }, sessionCapabilities: { resume: {}, close: {} } } });
+  else if (req.method === 'session/new' || req.method === 'session/resume') {
+    resumed = req.method === 'session/resume';
+    process.stderr.write('EVENT:' + req.method + '\\n');
+    server = req.params.mcpServers[0];
+    if (server) await fetch(server.url, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: server.headers[0].value }, body: JSON.stringify({ jsonrpc: '2.0', id: 0, method: 'tools/list', params: {} }) });
+    reply(req.id, { sessionId, configOptions: [{ id: 'model', type: 'select', currentValue: 'gemini-4-neon', options: [{ value: 'gemini-4-neon', name: 'Gemini Neon' }] }] });
+  } else if (req.method === 'session/close') {
+    process.stderr.write('EVENT:session/close\\n');
+    reply(req.id, {});
+  } else if (req.method === 'session/prompt') {
+    if (!resumed) {
+      await tool('web_search', { query: 'initial-query' }, 1);
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Need to synthesize.' } } } });
+      reply(req.id, { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } });
+    } else {
+      const promptText = JSON.stringify(req.params.prompt);
+      process.stderr.write('WRAPUP_HAS_TEXT:' + promptText.includes(${JSON.stringify(RESEARCH_WRAP_UP_MESSAGE)}) + '\\n');
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ${JSON.stringify(WRAP_BRIEF)} } } } });
+      const refused = await tool('web_search', { query: 'forbidden-wrapup-query' }, 2);
+      process.stderr.write('WRAPUP_TOOL_REFUSED:' + JSON.stringify(refused) + '\\n');
+      reply(req.id, { stopReason: 'cancelled', usage: { inputTokens: 12, outputTokens: 8, totalTokens: 20 } });
+    }
+  }
+});`;
+		const runAcp: RunAcpBinary = (_args, options) => {
+			const child = spawn(process.execPath, ["-e", fixtureScript], { cwd: options.cwd, env: options.env, stdio: ["pipe", "pipe", "pipe"] });
+			child.stderr.on("data", (chunk: Buffer) => { events.push(chunk.toString("utf8")); });
+			return child;
+		};
+		const search = stubSearch();
+		const usages: Usage[] = [];
+		const text = await runResearcherAgent("research sigma.js", {
+			engine: { model: agyModel, level: "off", streamFn: rejectAntigravityStream },
+			search: () => search,
+			onUsage: (u) => usages.push(u),
+			runAcp,
+		});
+		const log = events.join("");
+		assert.equal(text, WRAP_BRIEF);
+		assert.equal(search.queries.length, 1, "only initial search ran; wrap-up tool call refused");
+		assert.ok(!search.queries.some((q) => q.includes("forbidden-wrapup-query")));
+		assert.equal(usages.length, 2, "one usage report per prompt");
+		assert.equal(usages[0]!.totalTokens, 15);
+		assert.equal(usages[1]!.totalTokens, 20);
+		assert.match(log, /EVENT:session\/new/);
+		assert.match(log, /WRAPUP_HAS_TEXT:true/);
+		assert.match(log, /EVENT:session\/close/);
+	});
+
+	it("Antigravity researcher refuses background execution before spawning agy when background use is off", async () => {
+		const agyModel = modelFromAntigravityOffer({ id: "gemini-4-neon", name: "Gemini Neon" });
+		setAntigravityModels([agyModel]);
+		configureAntigravityBackgroundPolicy({ backgroundAllowed: () => false });
+		let spawns = 0;
+		const runAcp: RunAcpBinary = () => {
+			spawns++;
+			throw new Error("must not spawn agy when background use is off");
+		};
+		try {
+			await assert.rejects(
+				runResearcherAgent("research blocked", {
+					engine: { model: agyModel, level: "off", streamFn: rejectAntigravityStream },
+					search: () => stubSearch(),
+					runAcp,
+				}),
+				(err: unknown) => err instanceof Error && err.message === ANTIGRAVITY_BACKGROUND_OFF_ERROR,
+			);
+			assert.equal(spawns, 0);
+		} finally {
+			configureAntigravityBackgroundPolicy({ backgroundAllowed: () => true });
+		}
 	});
 });
