@@ -20,11 +20,14 @@ Before changing any file in `electron/`, `electron-builder*.yml`, `.github/workf
 ## 2. Standalone Server Curation (`scripts/build-server.mjs`)
 
 - Always run `node scripts/build-server.mjs` after `npm run build` before smoke testing or running `.next/standalone/server.js` (otherwise core plugins fail to load).
-- `build-server.mjs` aborts if `.next/standalone/data`, `auth.json`, `*-credentials.json`, or `.env*` exist (remove any stray repo-root `data/` created by tests run without `LH_DATA_DIR`), and verifies external `.next/node_modules/*` symlinks resolve to top-level `standalone/node_modules` for Windows NSIS compatibility.
+- If `build-server.mjs` detects data or credentials in the standalone payload, stop packaging. Investigate tracing and rebuild in a clean environment without deleting local data or bypassing the guard. Keep its symlink checks for Windows NSIS compatibility.
 
 ## 3. Workflow & Branch Safety
 
 - Only two workflows exist (`side-tutor-windows.yml` and `server-image.yml`); upstream's workflows remain deleted (`docs/fork/upstream.md`).
 - Keep `package.json` `"version"` at upstream's base (`0.8.0`) in git; `side-tutor-windows.yml` stamps `<major>.<minor>.<GITHUB_RUN_NUMBER>` ephemerally on the runner.
-- Run workflow contract tests (`tests/deploy-files.test.ts`, `tests/server-image-languages.test.ts`, `tests/plugin-setup.test.ts`, `tests/server-image-browser.test.ts`) after any `.github/workflows/` edit.
-- Never push to `side-tutor` or `claude/pensive-goldberg-7dty2m` without explicit owner approval.
+- Follow `AGENTS.md` for commit and publication approvals. Run the workflow contract tests after any `.github/workflows/` edit.
+
+```bash
+NODE_ENV=test npx tsx --test tests/agent-workflow.test.ts tests/deploy-files.test.ts tests/server-image-languages.test.ts tests/plugin-setup.test.ts tests/server-image-browser.test.ts
+```

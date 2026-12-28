@@ -10,11 +10,15 @@ name: Side Tutor Windows build
 on:
   push:
     branches: [side-tutor]
-    # Notes for coding agents and docs don't change the app: no build, no release.
+    # Keep the coding-agent and docs exclusions in sync with server-image.yml.
     paths-ignore:
+      - "AGENTS.md"
       - "CLAUDE.md"
       - "GEMINI.md"
       - ".agents/**"
+      - ".claude/agents/**"
+      - ".claude/settings.json"
+      - ".codex/agents/**"
       - "docs/**"
   workflow_dispatch:
 

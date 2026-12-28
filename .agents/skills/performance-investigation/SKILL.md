@@ -1,70 +1,26 @@
 ---
 name: performance-investigation
-description: >-
-  Use this skill whenever the user asks to analyze, profile, audit, benchmark,
-  or optimize LearnHarness application performance (including long-session scroll/render
-  latency, Cloud Sync polling overhead, store I/O, or Electron/VPS container memory).
+description: Diagnose, benchmark or optimize LearnHarness performance, including long lessons, Cloud Sync polling, store I/O and desktop or server memory.
 ---
 
-# Performance Investigation Mode (`/performance-investigation`)
+# Investigate LearnHarness performance
 
-Execute performance work strictly through the five phases below. Never jump ahead to editing source code before completing baseline establishment, evidence-backed analysis, and explicit user approval.
+Use [AGENTS.md](../../../AGENTS.md) for decisions and delegation. Start with the [previous findings and owner decisions](../../../docs/fork/performance.md) and [measurement notes](../../../docs/fork/development.md#performance-measurements). The owner wants long-session optimizations to preserve visible behavior unless they explicitly change that constraint.
 
----
+## Establish a baseline
 
-## Phase 1: Establish the Baseline (Read-Only)
+- Identify the target device, runtime, workload and symptom. Opening a lesson, scrolling a settled lesson and reconnecting after idle need different measurements. Resolve any material ambiguity before choosing a benchmark.
+- Record the revision, production build, fixture size, device or emulator, throttling, sync state, commands, repetitions and metric with units. Keep application code unchanged during diagnosis. Give a performance analyst a bounded question when delegating.
+- Use a fresh temporary directory outside the repo for `LH_DATA_DIR` and a separate scratch `LH_AUTH_FILE`. Generate synthetic sessions from a copy of `tests/fixtures/golden-data/`. Give repeated messages unique IDs and every dispatch card a matching job record. Missing jobs leave spinners running and distort CPU and scroll measurements.
 
-1. Read `docs/fork/performance.md` and the **"Performance measurements"** section in `docs/fork/development.md` first so prior optimizations, settled owner decisions, and known measurement traps are clear.
-2. Identify the target runtime and subsystem:
-   - Windows Electron desktop (`LearnHarness Side Tutor`) vs. self-hosted VPS (`LH_SERVER_MODE=1`, 1 GB per-account container ceiling) vs. mobile Safari/PWA (`<640px`).
-   - Subsystem: React/DOM rendering (`components/chat.tsx`, `app/offscreen.css` `content-visibility: auto`), SSE / 10s Cloud Sync polling (`components/cloud/cloud-state.tsx` `useSyncExternalStore`), synchronous `fs` JSON/JSONL stores (`src/store/`), knowledge-graph projection/layout, or AI stream/subagent concurrency.
-3. Identify relevant metrics and existing harnesses/telemetry.
-4. If the performance objective or target device is ambiguous, stop and ask the user via `ask_question` (**one question per call**, `USER DECISION REQUIRED`).
-5. **Do not modify application source code during Phase 1.**
+## Isolate the cause
 
----
+Measure startup from open. For steady-state measurements, wait for layout to settle, typically about a minute for a long lesson. Compare equivalent runs with one variable changed. For a periodic freeze, correlate long tasks with sync responses and compare a control with unchanged sync state.
 
-## Phase 2: Investigate (Read-Only + Scratch Diagnostics)
+Rank findings by likely impact, confidence, effort and regression risk. Give each finding a path or symbol, reproduction steps, observed numbers and limitations. Keep unmeasured hypotheses separate. An audit ends with findings and recommendations.
 
-1. Delegate bounded, non-overlapping investigations via `invoke_subagent`:
-   - **`performance-analyst` (`Model: "pro"`)** for profiling, bottleneck root-cause analysis, concurrency/memory evaluation, and non-destructive scratch benchmarks.
-   - **`explore` or built-in `research` (`Model: "flash"`)** for lightweight path/symbol lookups and call-graph discovery.
-   - Implementation subagents (`routine-implementer`, `complex-implementer`) **wait until Phase 5**.
-2. Follow LearnHarness measurement discipline (`docs/fork/development.md`):
-   - Always point scratch servers and scripts at temporary `LH_DATA_DIR` / `LH_AUTH_FILE` directories outside the repository (never leave a stray `data/` folder in the repo root).
-   - When generating synthetic long-session fixtures by repeating golden teaching chat messages (`tests/fixtures/golden-data/`), assign unique message IDs **and create matching job records for every dispatch card** — otherwise missing job records render infinite CSS spinners that distort idle CPU and scroll measurements.
-   - **Wait until a long lesson has settled (~60 seconds after opening)** before measuring idle, scroll, or sync-poll freezes; early measurements (~6s after open) capture initial layout/settle churn rather than steady-state bottlenecks.
-3. Strictly separate **measured bottlenecks** (with concrete numbers and reproduction commands) from **hypotheses**.
+## Verify a requested fix
 
----
+For implementation work, follow the shared approval rules before editing. Rebuild and repeat the baseline under the same conditions. Report before and after values, variation and regressions, including unchanged or worse results. Identify emulated results and any device checks still needed. If the workload cannot be reproduced, state what remains unmeasured.
 
-## Phase 3: Report Ranked Findings
-
-Present a structured audit report ranking each candidate improvement by **expected impact, confidence, implementation effort, and regression risk**. For every item, include:
-
-- **Problem & affected component** (exact file paths and symbols)
-- **Evidence & confidence level** (measured data vs. code-traced hypothesis)
-- **Expected performance benefit** (if empirically supportable)
-- **Implementation difficulty** (`low` / `moderate` / `high`)
-- **Regression or compatibility risk** (e.g., offscreen Find/citation jumps via `revealOffscreenTarget`, Cloud Sync lease state, mobile Safari scroll)
-- **Recommended priority**
-
----
-
-## Phase 4: User Approval Gate
-
-1. Present the prioritized optimization plan (using an `implementation_plan.md` artifact with `RequestFeedback: true` for non-trivial changes).
-2. Ask the user via `ask_question` (**one question per call**) which optimizations to implement and resolve any tradeoffs affecting functionality, UX, memory, or visual fidelity.
-3. **Do not implement consequential optimizations before receiving explicit user approval.**
-
----
-
-## Phase 5: Implementation & Validation
-
-Once the user approves specific optimizations:
-
-1. Delegate bounded edits to `routine-implementer` (`Model: "pro"`) or `complex-implementer` (`Model: "pro"`) with exclusive file ownership.
-2. Re-run the exact baseline benchmark/profile after the change to capture **before vs. after measurements** under identical conditions.
-3. Run regression tests (`NODE_ENV=test npx tsx --test ...`), `npm run typecheck`, and `npm run lint`.
-4. Run independent `test-verifier` (`Model: "pro"`), and run `deep-reviewer` (`Model: "pro"`) if the optimization touches sync, storage atomicity, concurrency, or security boundaries.
-5. Report **measured gains**, remaining bottlenecks, and any measurement limitations (e.g., Chromium emulation vs. physical iPhone/iPad). **Never present theoretical estimates as measured performance gains.**
+Use [verify-and-ship](../verify-and-ship/SKILL.md) for regression checks and the [review policy](../../../docs/fork/review-policy.md) for independent verification. Exercise behavior the change could affect, such as Find and citation jumps into off-screen messages, touch scrolling or session ownership after reconnect.

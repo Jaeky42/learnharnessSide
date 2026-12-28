@@ -1,52 +1,46 @@
-# Option B: Selective-review policy (Antigravity / Gemini & legacy Claude Code)
+# Delegation and review
 
-**Operating mode:** The lead agent plans, interviews for design decisions, orchestrates subagents, integrates results, and selectively reviews. Implementation and routine verification are delegated. In Google Antigravity, `GEMINI.md` (with `.agents/agents/`, `.agents/rules/`, and `.agents/skills/`) is the primary executable policy; `CLAUDE.md` (with `.claude/`) remains alongside it for legacy Claude Code compatibility. This file is the operator reference.
+[AGENTS.md](../../AGENTS.md) sets the decision, approval and commit rules for all three tools. This guide covers the handoff from a lead to workers and back. Read the relevant [topic guide](README.md) alongside the change.
 
-## Lead selective-review decision rule (Option B)
+## Choose the checks by impact
 
-Perform a **focused lead source/diff review** when at least one condition holds:
+| Example | Who works on it | Evidence before the lead commits |
+| --- | --- | --- |
+| Fix a broken documentation link or a small defect with a clear expected result | Lead or one implementer | Inspect the diff and check the link or reproduce the fix with a targeted test. |
+| Add an option to the lesson screen | Lead plans, workers implement, a different agent verifies | Check the combined behavior against the approved plan. Include desktop and phone coverage for affected layouts. |
+| Change release triggers, account isolation, private notes access, sync leases, storage formats or concurrent writes | Lead plans, workers implement, independent verifier and specialist review the result | Test both success and failure cases. The specialist traces the risky boundary. The lead checks the contract, recovery path and evidence. |
 
-1. **Architecture moved:** The approved API contracts, data model, subsystem boundaries, dependency model, deployment stack, or integration design changed during implementation.
-2. **Cross-module integration risk:** Multiple subagents changed interacting components and automated tests do not adequately establish the end-to-end interface or failure behavior.
-3. **Material unresolved finding:** An independent verifier or reviewer found a critical defect, or reports conflict on correctness and the remaining uncertainty cannot be settled by a narrow test.
-4. **High-consequence judgment:** Security/auth boundaries, multi-account container/network isolation, Cloud Sync protocol/lease invariants, destructive data migrations, or irreversible operational flows need lead-architect sign-off beyond isolated code review.
-5. **Meaningful milestone:** At each major milestone, the lead agent performs a **short integration assessment** of architecture and verification evidence, reading underlying diff sections only when triggers 1–4 apply or test coverage is insufficient.
+Choose by consequences even for short patches. A change to a release filter deserves review of both missed releases and accidental publication. Use the [verification skill](../../.agents/skills/verify-and-ship/SKILL.md) for commands and environment caveats.
 
-Do **not** run a lead source review for a routine patch solely because it finished, and do not routinely re-read the entire patch after passing independent reviews.
+## Assign a worker
 
-## Cheap-first review ladder
+Use project roles in `.codex/agents/`, `.claude/agents/` or `.agents/agents/` (Antigravity). Codex profiles leave model selection to the session. The other tools keep model routing in their native role files. Respect the host's permissions and concurrency limit, with at most five workers and no nested delegation.
 
-- **Gate 0 — Implementer (`pro`):** Exact test commands and results, acceptance-criteria checklist, changed-file summary.
-- **Gate 1 — Automation:** Focused unit/integration tests, `npm run typecheck`, `npm run lint`, and standalone/gateway builds as relevant. Mechanical failures return directly to the responsible implementer.
-- **Gate 2 — Independent `test-verifier` (`pro` in Antigravity; Sonnet medium in legacy Claude):** For material feature or bugfix changes, independently inspect the diff against requirements, run relevant tests, and report reproducible findings; skip only for trivial proven edits.
-- **Gate 3 — Independent `deep-reviewer` (`pro` in Antigravity; Opus high in legacy Claude):** Read-only senior audit for difficult logic, security/auth, multi-account isolation, Cloud Sync protocol/leases, data integrity, and complex cross-component interfaces.
-- **Gate 4 — Lead selective review (active lead Gemini model in Antigravity; Fable high in legacy Claude):** Only when the Option B decision rule above triggers; focus on architecture and material risks rather than style.
+| Role | Assignment |
+| --- | --- |
+| `explore` (`Explore` in Claude Code) | Answer a bounded question from code, tests and documented decisions. Read only. |
+| `routine-implementer` | Implement a well-specified change and its regression checks. |
+| `complex-implementer` | Own a change across interfaces or platforms and exercise its failure paths. |
+| `performance-analyst` | Measure a defined workload with [the performance skill](../../.agents/skills/performance-investigation/SKILL.md). Leave source untouched. |
+| `test-verifier` | Run independent checks against the integrated work and report unmet criteria. |
+| `deep-reviewer` | Inspect the diff and affected contracts for high-consequence failures. Read only. |
 
-Gate 3 and Gate 4 are not mandatory for every routine change. For a high-consequence architectural change, both an independent `deep-reviewer` code audit and the lead agent's architectural sign-off may be appropriate for **different questions**.
+If a role isn't exposed, give an available subagent its brief and restrictions directly. If delegation is unavailable, perform the applicable checks locally and say which independent checks remain outstanding. Never count an implementer's own checks as independent verification.
 
-## Lead reviewer input contract
+### What to send
 
-Before the lead agent conducts a direct source review, assemble a compact evidence package:
+Give each worker enough context to work without the conversation history. Include the goal, role, allowed files, dependencies, agreed behavior, exclusions, relevant docs, acceptance checks and expected evidence. Pass the actual patch or an accessible commit to a reviewer who can't inspect the working tree. Include new files and changes made during integration.
 
-- Approved plan and explicit acceptance criteria (links/paths preferred)
-- Changed file list and narrow relevant diff sections
-- Interfaces or contracts changed and why
-- Tests actually executed and exact outcomes
-- Independent verifier/reviewer findings by severity, with evidence
-- 1–3 precise architectural or risk questions that only the lead needs to settle
+For example, a verifier checking release filters can work from this brief.
 
-Avoid dumping full logs, unrestricted repository sweeps, or whole-repo diffs unless required to resolve a specific defect. Verify critical claims against actual source/diffs rather than relying solely on worker prose summaries.
+> Read both release workflows and their tests. Verify that a push changing only coding instructions skips publishing, while a push that also edits the teacher still runs. Check the server branch, the Windows branch and manual runs separately. Report the commands and any uncovered paths. Leave the checkout unchanged and run no remote jobs.
 
-**Review result:** `APPROVED`, `CHANGES REQUIRED`, or `INCONCLUSIVE`, with a concise rationale and bounded next steps. After remediation, verify the fix with tests; run a second lead source review **only** if remediation introduces new architectural risk or leaves a critical finding unresolved.
+Run independent writers concurrently only when they own disjoint files. Settle shared interfaces first. Assign one owner for shared tests, generated files and lockfiles. Keep conflicting edits and tests that share a service or data directory sequential. Return unresolved choices to the lead before changing scope.
 
-## Concurrency, Gemini tier routing, and limits
+## Integrate, verify and repair
 
-- **Concurrency:** Up to **5 concurrent subagents** (defaulting to 2–3 active implementers plus a focused scout or verifier when workstreams are genuinely independent). No overlapping file edits across parallel writers, and max spawn depth is 1 (subagents never spawn subagents).
-- **Antigravity Gemini model routing (owner decision):**
-  - **`flash`:** Read-only scouting (`.agents/agents/explore.md` and built-in `research`) and live UI checks (built-in `browser`).
-  - **`pro`:** All code implementation, verification, deep review, and performance analysis (`routine-implementer`, `complex-implementer`, `test-verifier`, `deep-reviewer`, `performance-analyst`).
-- **Sequencing:** Review gates run after the relevant implementation exists; never spawn reviewers before code is written. Stop automatic retries and replan after **two** unsuccessful repair cycles.
-
-## Definition of done
-
-Work is complete when approved deliverables exist, relevant tests/typecheck/lint/builds have been **executed** with exact results recorded, material independent review findings have been resolved or explicitly disclosed, and the lead's milestone assessment has passed. Report the subagent roles/models used, verification proof, remaining risks, and anything requiring physical device or live VPS confirmation.
+1. **Implementers** report what changed, the exact commands run and their outcomes, and anything blocked or untested. Use paths and symbols instead of pasting full logs.
+2. **Lead** inspects the combined diff including new files. Check interfaces and run the applicable automation before requesting independent verification. Resolve test failures with the owning writer.
+3. **Verifier** checks the final behavior against the request and acceptance criteria. Report pass, failure or inconclusive for each material criterion with evidence. **Specialist** reports actionable findings in severity order with location, failure scenario and supporting evidence. Separate observed defects from hypotheses.
+4. **Lead** checks important claims against the source and test output. Resolve disagreement with a focused reproduction. After a repair, rerun affected checks and have the independent reviewer confirm material fixes. After two unsuccessful repairs of the same issue, revisit the cause and plan. Ask the owner only if a material decision changes.
+5. **Lead** compares the reviewed changes with the staged diff before committing. Report unresolved findings, missing verification and device-only checks honestly. Only record a release after it actually ships.

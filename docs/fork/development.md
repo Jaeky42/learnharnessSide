@@ -25,7 +25,7 @@
 - **Run server mode locally:** `LH_SERVER_MODE=1 LH_DATA_DIR=<tmp>/data LH_AUTH_FILE=<tmp>/secrets/auth.json npx next dev -p 3100`.
   - The setup code is printed in the log.
   - The login cookie is `Secure`, which browsers accept on `http://localhost`.
-  - `next dev` rewrites one line of `AGENTS.md`; run `git checkout -- AGENTS.md` before committing.
+  - Next.js can update the managed block in `AGENTS.md` and regenerate `next-env.d.ts`. Check the diff before and after the run. Preserve the managed block and pre-existing edits. Review incidental changes by hunk.
 - **The dev server keeps server objects across code reloads.** After editing `src/server/obsidian-sync.ts`, restart `next dev`; otherwise routes call methods the old manager object doesn't have.
 - **The local dev server** (`next dev` on port 3100) doesn't survive between turns in a cloud session; start it with `setsid nohup … &` and check it answers before each browser run.
 - **`next dev` only:** upstream's lesson screen assigns to a ref's property during render, which React's development server renderer refuses ("object is not extensible"). The lesson page's server render answers 500 and the page then renders in the browser. Production builds aren't affected. It is upstream's, not the merge's.
@@ -42,14 +42,13 @@
 
 ## Two copies for a sync run
 
-- **Two real copies for a sync run:** `npx next build`, then `node scripts/build-server.mjs`, then start `.next/standalone/server.js` twice.
-  - `build-server.mjs` refuses when `.next/standalone/data` exists. That happens when the repo has a local `data/` folder (tests that don't set `LH_DATA_DIR` leave one): the tracer sweeps it in. Delete `.next/standalone/data` and run the script again. A clean checkout (CI, the image) has no `data/`.
+- **Two real copies for a sync run.** Run `npm run build`, then `node scripts/build-server.mjs`, then start `.next/standalone/server.js` twice. Use separate ports and fresh scratch paths outside the repo for each copy's `LH_DATA_DIR` and `LH_AUTH_FILE`. Set `LH_SERVER_MODE=1` only on the server copy. Perform all record edits and disconnect simulations below on these disposable copies.
+  - If `build-server.mjs` refuses a payload containing data or credentials, investigate tracing and rebuild in a clean environment. Keep the original files intact and never bypass the check.
   - The server process is titled `next-server`; `pkill -f "node server.js"` doesn't find it.
   - Plain `http` works between the two because the desktop accepts it for `127.0.0.1`.
 - **A full two-copy run with the loop on:** start both copies as above (`NODE_ENV=production`), pair through `POST /api/cloud {op:"pair", …}` from a page of the desktop copy (the code comes from `POST /api/server-auth/desktops {op:"code"}` in a signed-in page of the server copy), and then only watch: compare the two data folders' files. `LH_SYNC_LOOP=off` on the desktop copy turns the timed rounds off for a run that calls `{op:"sync"}` itself.
   - To play "the server is away", stop only the copy on the server's port (find it by `PORT=` in `/proc/<pid>/environ`) and start it again with the same folders.
   - With a page of the desktop copy open on the home screen, the graph view settles new concepts and saves their places a few seconds after a sync; the places are equal on both sides one round later, not at once.
-  - A local `next build` rewrites `next-env.d.ts` and `AGENTS.md`; put both back before committing (`git checkout -- AGENTS.md next-env.d.ts`).
 - **Browser runs of the sync screens (Phase 6):**
   - Stop a copy with `kill -9`, as Windows does to the app's server. A plain `kill` lets it run on for a while, still syncing, so the other side never sees it go offline.
   - The server counts a PC as offline 30 seconds after it last heard from it; wait at least that long before expecting "offline since …" or the warning box.

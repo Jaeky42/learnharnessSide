@@ -12,7 +12,7 @@ globs: "app/**, components/**, src/**, lib/**, next.config.ts, proxy.ts, config.
 - **`proxy.ts` replaces `middleware.ts`:** Request gating, desktop API refusal, server-mode login redirects, sync lease write refusal, and non-credential UI marker cookies (`lh_server=1`, `lh_cloud=1`) live in `proxy.ts` (with `/api/plugins/[^/]+/documents/markdown/?$` bypassed to avoid stream body cloning and gated inside its route).
 - **Dynamic per-machine state:** `app/layout.tsx` calls `await connection()` (`next/server`) so themes and disk settings are never baked at build time. All dynamic route `params` and `searchParams` are `Promise<...>` and must be `await`ed.
 - **Turbopack file tracing (`config.ts` & `next.config.ts`):** Keep `/* turbopackIgnore: true */` on mutable runtime `path.resolve`/`path.join` calls (`DATA_ROOT`, `AUTH_FILE`, `LEDGER_FILES`) so Turbopack never sweeps user data or keys into `.next/standalone`. Never add a broad `dist/**/*` exclude to `outputFileTracingExcludes` in `next.config.ts` (it strips externalized `node_modules` packages such as `@earendil-works/pi-ai`).
-- **Generated files side effect:** `next dev` and `next build` rewrite `AGENTS.md` and `next-env.d.ts`; run `git checkout -- AGENTS.md next-env.d.ts` before committing unintended diffs.
+- **Generated changes.** Check `AGENTS.md` and `next-env.d.ts` before and after running Next.js. Preserve the managed block and existing edits. Review unexpected changes by hunk and never restore an entire file just to discard generated changes.
 
 ## 2. Strict Hexagonal Import Law (`eslint.config.mjs`)
 

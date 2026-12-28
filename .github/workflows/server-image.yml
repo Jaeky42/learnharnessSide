@@ -3,17 +3,22 @@ name: Server image
 # Builds the LearnHarness server image (Dockerfile; docs/fork/server.md) and
 # publishes it to this fork's GitHub container registry:
 #   side-tutor branch            → :latest  (alongside the desktop release)
-#   cloud sync feature branch    → :dev     (for testing on the server)
-# Servers follow one channel (deploy/.env LH_CHANNEL) and pull it nightly.
+#   claude/pensive-goldberg-7dty2m → :dev   (the owner's live server)
+# The deploy job updates the live server after a successful :dev publication.
 # Separate from side-tutor-windows.yml on purpose: it never creates a
 # GitHub Release, so it can't change what installed desktop apps download.
 on:
   push:
     branches: [side-tutor, claude/pensive-goldberg-7dty2m]
+    # Keep the coding-agent and docs exclusions in sync with side-tutor-windows.yml.
     paths-ignore:
+      - "AGENTS.md"
       - "CLAUDE.md"
       - "GEMINI.md"
       - ".agents/**"
+      - ".claude/agents/**"
+      - ".claude/settings.json"
+      - ".codex/agents/**"
       - "docs/**"
   workflow_dispatch:
 

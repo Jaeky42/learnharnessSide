@@ -1,6 +1,6 @@
 # The fork's docs
 
-This repository is a fork of amosblomqvist/learnharness, based on upstream **v0.8.0** (merged with `git merge`, first v0.6.0, then v0.7.0 and then v0.8.0, each on top of the one before; the owner's choices at the three merges are in `docs/fork/upstream.md`). The 0.8.0 round (the merge, Coding questions and the voice work) is shipped to both release branches at `bd47a3f`, as release 0.8.57, and not yet confirmed on the owner's devices: `docs/fork/status.md`. The fork adds:
+This repository is a fork of amosblomqvist/learnharness, merged through upstream **v0.8.0**. See [upstream.md](upstream.md) for merge decisions and [status.md](status.md) for releases and device checks. The fork includes these features.
 
 - the side tutor and the notes drawer;
 - a separately installed Windows app that updates itself from this fork's releases;
@@ -11,13 +11,17 @@ This repository is a fork of amosblomqvist/learnharness, based on upstream **v0.
 - native multi-session topics (connected master topic maps, unit handoffs, mid-lesson 2-compaction splits, and shared topic notes);
 - smaller additions to the lesson screen, the model lists and the agents.
 
-Everything in `docs/fork/` is the fork's. Every other file under `docs/` is the upstream project's and is left as upstream wrote it, so that a later upstream release merges cleanly.
+Keep fork documentation here. Elsewhere in `docs/`, preserve upstream documentation and regenerate `docs/plugin-api/` when its source changes.
+
+## Coding agents
+
+Codex, Claude Code and Gemini share [AGENTS.md](../../AGENTS.md). Start there for decisions and local commits. The [review guide](review-policy.md) describes worker assignments and independent checks. [CLAUDE.md](../../CLAUDE.md) and [GEMINI.md](../../GEMINI.md) cover tool-specific setup. Use the map below to load the relevant guides on demand.
 
 ## The map: read this before you change that
 
 | Before changing… | Read |
 |---|---|
-| anything: what shipped, on which branch, what the owner has confirmed, what is open | `status.md` |
+| releases, branch state, device confirmations and open work | `status.md` |
 | the release workflows, the Windows packaging, which branch gets a push, the order of updating the server and the PC | `releases.md` |
 | the Tutor: its window, bubble, look, Dictate button, conversations, phone sheet | `side-tutor.md` |
 | the notes drawer | `notes.md` |
@@ -32,7 +36,7 @@ Everything in `docs/fork/` is the fork's. Every other file under `docs/` is the 
 | a file that upstream also has, or anything at the next upstream release | `upstream.md` (the 0.6.0, 0.7.0 and 0.8.0 decisions, and the list of the fork's edits to upstream files) |
 | anything for speed on long sessions | `performance.md` |
 
-In Google Antigravity, `GEMINI.md` and the progressive domain rules in `.agents/rules/*.md` route sessions to the matching topic files above on demand (staying within Antigravity's 24 KB per-rule limit); in legacy Claude Code sessions, `CLAUDE.md` loads them directly. These additional files are read when the work needs them:
+Use the following references for setup, history and previous plans.
 
 | File | Holds |
 |---|---|
@@ -40,7 +44,6 @@ In Google Antigravity, `GEMINI.md` and the progressive domain rules in `.agents/
 | `history/<topic>.md` | for each topic file: how it got built (rounds, attempts, reverts) and the records of what was run and measured; also text about screens that no longer exist, each marked with what retired it |
 | `history/ship-log.md` | each round's ship record, as written at the time: branch, commits, release, way back, what the owner said |
 | `plans/` | the approved plans (`multi-account-plan.md`, `multi-account-build.md`, `phone-plugins-plan.md`, and `voice-session-plan.md`: a voice view inside a teaching lesson; Phase 0, the trial page, is built and tried, and Phases 1 and 2, the lesson speaks and is answered by voice, reached both release branches with the 0.8.0 round's ship) and one draft that is not approved (`own-coding-plugin-plan.md`, with its spike in `spikes/`) |
-| `review-policy.md` | the operator reference for the Option B selective-review policy in `GEMINI.md` (and legacy `CLAUDE.md`) |
 
 ## How each topic file is laid out
 
@@ -60,17 +63,8 @@ Each `##` section is one subject. Inside it, in this order:
 - A recipe or a development note: `development.md`.
 - Keep everything technical. The fork is public: no personal information.
 
-## How the owner works
+## Working with the owner
 
-- **Per AGENTS.md:**
-  - Investigate first, then ask design questions **one per `ask_question` call** (or `AskUserQuestion` in legacy Claude Code).
-  - Get the phase plan approved, then build.
-  - Never guess a design or wording decision.
-- **The owner prefers visuals.** Use diagrams and mockups in questions, and phone-friendly step-by-step guides as Artifact pages for anything done on the server. Each command is tagged with where it runs, and the guide has fill-in boxes for values like the domain.
-- **The owner is new to servers.** The PC is Windows (PowerShell, not Command Prompt). Spell out every command and what success looks like. Never ask the owner to paste secrets, setup codes or sign-in codes into chat.
-- **Each phase ends with:**
-  - tests and `npm test` / typecheck / lint;
-  - a real browser check (Playwright) in server mode;
-  - a commit and push to the branch;
-  - a "what to try on your server" list.
-- The guide's server commands must each start with `cd ~/learnharnessSide/deploy &&`: `docker compose` only works from that folder (the owner hit this).
+- Use diagrams or mockups for design choices. For manual server steps, provide a phone-friendly guide with fields for values such as the domain. Use an Artifact page when available.
+- Label where each command runs and describe what success looks like. Use PowerShell on Windows. Start server commands in the deployment directory with `cd ~/learnharnessSide/deploy &&`.
+- Keep secrets, setup codes and sign-in codes out of chat. For device-specific changes, include a short list of what to try on the affected devices.
