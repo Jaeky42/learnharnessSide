@@ -46,7 +46,11 @@ The [server image runs](https://github.com/Jaeky42/learnharnessSide/actions/work
 
 Across the same seven pushes, all seven `:latest` builds failed on the first attempt. Five hit the Linux cleanup assertion, including [run 153](https://github.com/Jaeky42/learnharnessSide/actions/runs/48904037998/attempts/1). The six successful [Windows runs](https://github.com/Jaeky42/learnharnessSide/actions/workflows/side-tutor-windows.yml) took a median of 7m30s. The app build and installer packaging each took about 85 seconds. Windows runs independently of Linux.
 
-With four runners available immediately, the estimated median time to update the live server is about 10–11 minutes. For each run, replace the old quality time with the longer of the remaining checks or one runner's setup plus 33–45% of the main test time. Keep image and deploy times unchanged. This estimate adds roughly four runner minutes per image workflow. The first hosted runs will show how evenly test time is distributed and whether jobs queue.
+### First parallel checks
+
+On 28 December 2026, all four Linux runners started within four seconds of each push. The last required check finished 6m46s after [live run 157](https://github.com/Jaeky42/learnharnessSide/actions/runs/52407887399) began and 7m00s after [run 158 for `:latest`](https://github.com/Jaeky42/learnharnessSide/actions/runs/52407889632) began. Each app runner received 217 files. The first group took longest on both branches.
+
+The four live checks used a combined 21m02s of runner time. The single check in [the previous live release](https://github.com/Jaeky42/learnharnessSide/actions/runs/52242554891) used 12m52s and finished 12m55s after the push. These are observed job durations before billing adjustments. Compare several releases before treating the first result as typical.
 
 ## Which branch feeds what
 
