@@ -98,7 +98,7 @@ gh() {
 	function execute(tip: string, status = "0", ref = "refs/heads/side-tutor") {
 		return spawnSync("bash", ["-eo", "pipefail", "-c", stubs + publish], {
 			encoding: "utf8", env: {
-				GITHUB_REPOSITORY: "owner/project", GITHUB_SHA: context.sha, GITHUB_REF: ref,
+				NODE_ENV: "test", GITHUB_REPOSITORY: "owner/project", GITHUB_SHA: context.sha, GITHUB_REF: ref,
 				SIDE_VERSION: "0.9.123", TIP: tip, LOOKUP_STATUS: status,
 			},
 		});
@@ -165,7 +165,8 @@ exit "$STATUS"
 	function execute(current: string, status = "0") {
 		return spawnSync(process.execPath, ["scripts/wait-for-windows-tests.mjs"], {
 			cwd: root, timeout: 5000, encoding: "utf8", env: {
-				PATH: dir, GITHUB_REPOSITORY: "owner/project", GITHUB_RUN_ID: "42", GITHUB_SHA: context.sha, GITHUB_RUN_ATTEMPT: "2",
+				NODE_ENV: "test", PATH: dir, GITHUB_REPOSITORY: "owner/project", GITHUB_RUN_ID: "42",
+				GITHUB_SHA: context.sha, GITHUB_RUN_ATTEMPT: "2",
 				ALL: pages([tests, failedBuild, rebuilding]), CURRENT: current, STATUS: status,
 			},
 		});
