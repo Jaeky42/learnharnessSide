@@ -36,6 +36,8 @@
 
 The server workflow starts the Docker build, three groups of app tests and a fourth job for typechecking, Python skill tests, serial plugin SDK type tests, Coding Questions tests and lint in parallel. Each gets its own clean checkout. Windows builds run independently.
 
+The multi-account test copies the deployment stack into the runner's temporary directory. A [Compose override](https://docs.docker.com/reference/compose-file/merge/#replace-value) there lets Docker choose free loopback ports for Caddy. The readiness probe and crossing tests use that stack's HTTPS port and trust its local CA. Production keeps ports 80 and 443.
+
 The image stays on its original runner through the smoke and multi-account tests. The workflow never uploads a candidate image as an artifact or pushes a staging tag. On pushes, GitHub schedules **Quality gate** only after the entire quality matrix succeeds. The image runner [checks the job results](../../scripts/wait-for-server-quality.mjs) every ten seconds until that gate and all four checks succeed for the same run and commit. A failed, cancelled or skipped check blocks publication. An API error or timeout also blocks it. The image runner can spend additional runner minutes waiting, and a failing check can leave a completed image build unused.
 
 Only the image job can write packages. Before login it verifies both local tags still identify the image tested and the branch tip still matches the commit. Only a push to the live branch can deploy, after both the gate and image job succeed. Manual runs build and test without waiting for a publication signal, logging in, pushing or deploying.

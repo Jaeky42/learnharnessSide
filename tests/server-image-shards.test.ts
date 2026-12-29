@@ -167,6 +167,47 @@ test("the image stays local while the matrix runs and only a push can publish af
 	assert.deepEqual(image.steps.filter(step => /docker (login|push)\b/.test(step.run ?? "")), [publish]);
 });
 
+test("the CI stack uses Docker's loopback port for both HTTPS checks", { skip: process.platform !== "linux" }, t => {
+	const dir = mkdtempSync(join(tmpdir(), "lh-ci-ports-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	mkdirSync(join(dir, "deploy"));
+	writeFileSync(join(dir, "deploy/make-secrets.sh"), "#!/bin/sh\ntouch .env\n", { mode: 0o700 });
+	const step = image.steps.find(s => s.name === "Multi-account stack and crossing tests")?.run;
+	assert.ok(step);
+	const stubs = `
+docker() {
+  case "$*" in
+    "compose port caddy 443") echo "$BINDING"; return "$PORT_STATUS" ;;
+    "compose logs --no-log-prefix gateway") echo "Setup code: TEST-0000" ;;
+  esac
+}
+curl() { echo "curl $*" >&2; echo 303; }
+node() { echo "node $*" >&2; }
+sleep() { exit 2; }
+`;
+	function execute(binding: string, portStatus = 0) {
+		const temp = mkdtempSync(join(dir, "runner-"));
+		const result = spawnSync("bash", ["-c", stubs + step], {
+			cwd: dir, encoding: "utf8", timeout: 5000,
+			env: { NODE_ENV: "test", RUNNER_TEMP: temp, CHANNEL: "dev", IMAGE: "test", BINDING: binding, PORT_STATUS: String(portStatus) },
+		});
+		const override = readFileSync(join(temp, "stack/compose.override.yaml"), "utf8");
+		assert.match(override, /ports: !override/);
+		assert.deepEqual(yaml.load(override.replace("!override", "")), {
+			services: { caddy: { ports: ["127.0.0.1::80", "127.0.0.1::443", "127.0.0.1::443/udp"] } },
+		});
+		return result;
+	}
+	const ok = execute("127.0.0.1:38761");
+	assert.equal(ok.status, 0, ok.stderr);
+	assert.match(ok.stderr, /curl .*--cacert .*caddy-root\.crt .*https:\/\/localhost:38761\//);
+	assert.match(ok.stderr, /node test\/crossing\.mjs --base https:\/\/localhost:38761 --ca .*caddy-root\.crt/);
+	for (const invalid of [execute(""), execute("0.0.0.0:443"), execute("127.0.0.1:88888"), execute("127.0.0.1:38761", 1)]) {
+		assert.equal(invalid.status, 1);
+		assert.doesNotMatch(invalid.stderr, /curl |node test/);
+	}
+});
+
 test("Linux keeps the serial SDK checks, full plugin setup and all three app groups", () => {
 	assert.equal(quality.strategy["fail-fast"], false);
 	assert.equal(quality["continue-on-error"], undefined);
