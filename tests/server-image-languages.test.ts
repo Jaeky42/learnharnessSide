@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { describe, it } from "node:test";
 
@@ -39,7 +40,12 @@ describe("the server image runs the Coding questions languages", () => {
 	it("both workflows run the test-environment test; the image workflow the runner's too", () => {
 		const testEnvironment = "plugins/coding-questions/tests/test-environment.test.ts";
 		const runner = "plugins/coding-questions/tests/runner.test.ts";
-		const runLines = (file: string) => read(file).split("\n").filter((line) => /^\s*(?:-\s+)?run:/.test(line));
+		const yaml = createRequire(import.meta.url)("js-yaml");
+		const runLines = (file: string) => {
+			const jobs = yaml.load(read(file)).jobs as Record<string, { steps: { run?: string }[] }>;
+			return Object.values(jobs).flatMap(job => job.steps.flatMap(step => step.run?.split("\n") ?? []))
+				.filter(line => /^\s*(?:NODE_ENV="test" )?npx tsx --test /.test(line));
+		};
 		const linux = runLines(".github/workflows/server-image.yml");
 		assert.ok(linux.some((line) => /npx tsx --test /.test(line) && line.includes(testEnvironment) && line.includes(runner)), "server-image.yml runs both plugin test files");
 		const windows = runLines(".github/workflows/side-tutor-windows.yml");

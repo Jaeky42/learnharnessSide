@@ -158,10 +158,8 @@ registerHooks({resolve(specifier,context,next){ const result=next(specifier,cont
 	const kill = () =>
 		new Promise((resolve) => {
 			if (exited) return resolve();
-			const done = () => resolve();
-			child.once("exit", done);
-			child.kill("SIGTERM");
-			setTimeout(() => {
+			// FORK (CI): a prompt exit should release the fallback timer too.
+			const forceKill = setTimeout(() => {
 				if (!exited) {
 					try {
 						child.kill("SIGKILL");
@@ -169,8 +167,13 @@ registerHooks({resolve(specifier,context,next){ const result=next(specifier,cont
 						/* already gone */
 					}
 				}
-				done();
+				resolve();
 			}, 3000);
+			child.once("exit", () => {
+				clearTimeout(forceKill);
+				resolve();
+			});
+			child.kill("SIGTERM");
 		});
 
 	let failed = null;

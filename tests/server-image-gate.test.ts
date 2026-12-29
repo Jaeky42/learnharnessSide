@@ -44,6 +44,9 @@ test("failed-jobs reruns can reuse green jobs but stale successes cannot authori
 	assert.equal(qualityPassed([...green, running], retry), false);
 	const imageOnly = [...checks, gate, imageFailure, running];
 	assert.equal(qualityPassed(imageOnly, retry), true);
+	for (const conclusion of ["cancelled", "skipped", "timed_out", "success", null]) {
+		assert.equal(qualityPassed([...checks, gate, { ...imageFailure, conclusion }, running], retry), false);
+	}
 	for (const name of [undefined, "", "unknown check"]) {
 		assert.throws(() => qualityPassed([...imageOnly, { ...job("check", 2), name, conclusion: "failure" }], retry), /job name/);
 	}

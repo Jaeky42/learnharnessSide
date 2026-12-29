@@ -509,7 +509,7 @@ Not built; each is a decision for the owner.
 | `components/settings/accounts-section.tsx`, `account-accounts-group.tsx`, `owner-mode.ts`, `account-section.tsx`, `sign-out-storage.ts`, `settings-dialog.tsx` | The screens ("The screens" above); the dialog edit is marked in the file. |
 | `Dockerfile`, `scripts/build-gateway.mjs`, `deploy/compose.yaml`, `Caddyfile`, `make-secrets.sh`, `update.sh`, `docker-entrypoint.sh`, `.env.example` | The image's two extra programs and wrapper scripts; the stack; the seed of "helpers at once". |
 | `deploy/test/crossing.mjs`, `deploy/test/README.md` | The crossing tests against a running stack (`--list` prints what it tries and touches nothing). |
-| `.github/workflows/server-image.yml`, `side-tutor-windows.yml` | The new "Multi-account stack and crossing tests" step after the single-copy smoke test; the Windows step's wider test list. |
+| `.github/workflows/server-image.yml`, `side-tutor-windows.yml` | The multi-account stack and crossing tests alongside the single-copy smoke test; the Windows step's wider test list. |
 
 #### Tests
 

@@ -4,6 +4,10 @@
 # /data volume. Deploy with deploy/compose.yaml (Caddy in front for HTTPS).
 
 # ── build ────────────────────────────────────────────────────────────────
+# FORK (CI): CI supplies only incremental compiler inputs via --build-context.
+# Ordinary docker builds start empty. Never bring a host .next tree into /src.
+FROM scratch AS compiler-seed
+
 FROM node:26-bookworm-slim AS build
 WORKDIR /src
 ENV NEXT_TELEMETRY_DISABLED=1 \
@@ -13,15 +17,24 @@ RUN npm install -g npm@11
 COPY package.json package-lock.json ./
 RUN npm ci
 COPY . .
+# The plugin installs depend on source and lockfiles, not the release stamp.
+RUN LH_PLUGIN_SETUP_CONCURRENCY=4 npm_config_prefer_offline=true npm run plugins:setup
+COPY --from=compiler-seed / /src/.next/cache/
 ARG LH_BUILD_VERSION=""
 ARG LH_BUILD_HOMEPAGE=""
 ENV LH_BUILD_VERSION=${LH_BUILD_VERSION} LH_BUILD_HOMEPAGE=${LH_BUILD_HOMEPAGE}
 # Upstream 0.6.0: the core plugins are built from plugins/ into core-plugins/
 # (their own dependencies first), and build-server.mjs refuses without them.
-RUN npm run plugins:setup && npm run build && node scripts/smoke-provider-runtime.mjs && node scripts/build-server.mjs
+RUN npm run build && node scripts/smoke-provider-runtime.mjs && node scripts/build-server.mjs \
+ && node scripts/check-build-stamp.mjs .next/standalone
 # Multi-account: the gateway and the maker, two single-file bundles
 # (docs/fork/plans/multi-account-build.md). Not part of the standalone server.
 RUN node scripts/build-gateway.mjs
+
+# This is an optional local export, independent of the production image.
+FROM scratch AS compiler-output
+COPY --from=build /src/.next/cache/.tsbuildinfo /.tsbuildinfo
+COPY --from=build /src/.next/cache/turbopack/ /turbopack/
 
 # ── run ──────────────────────────────────────────────────────────────────
 FROM node:26-bookworm-slim

@@ -7,7 +7,11 @@ import { pathToFileURL } from "node:url";
 const gateName = "Quality gate";
 const imageName = "Build, smoke-test and publish";
 // tests/server-image-shards.test.ts checks these names against the workflow.
-export const qualityNames = ["Typecheck, SDK tests, lint", "Tests (shard 1/3)", "Tests (shard 2/3)", "Tests (shard 3/3)"];
+export const qualityNames = [
+	"Typecheck, plugin tests, lint",
+	"Plugin SDK type tests",
+	...Array.from({ length: 6 }, (_, i) => `Tests (shard ${i + 1}/6)`),
+];
 const knownNames = new Set([...qualityNames, gateName, imageName, "Update the server"]);
 
 export function qualityPassed(jobs, { runId, sha, attempt }) {
@@ -65,10 +69,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 	const run = `repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}`;
 	// The workflow step sets a hard timeout. API errors and malformed responses
 	// fail the step, so the subsequent login and pushes cannot run.
+	const start = Date.now();
 	for (;;) {
 		const jobs = listJobs(`${run}/jobs?filter=all&per_page=100`);
 		if (!qualityPassed(jobs, context)) {
-			await delay(10_000);
+			// Check frequently near the finish, then back off on slow runs.
+			await delay(Date.now() - start < 120_000 ? 2_000 : 10_000);
 			continue;
 		}
 		// Cross-check retries against the attempt-specific endpoint in case

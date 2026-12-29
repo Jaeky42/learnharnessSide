@@ -8,7 +8,6 @@ const testsJobName = "Windows tests";
 const buildJobName = "Windows build";
 const knownNames = new Set([testsJobName, buildJobName]);
 const validStatuses = new Set(["queued", "in_progress", "completed", "waiting", "requested", "pending"]);
-const POLL_MS = 10_000;
 const MAX_WAIT_MS = 31 * 60_000;
 
 export function jobsFromPages(pages) {
@@ -87,14 +86,15 @@ if (import.meta.main) {
 		throw new Error("Missing or invalid GitHub Actions run environment");
 	}
 	const run = `repos/${GITHUB_REPOSITORY}/actions/runs/${context.runId}`;
-	const deadline = Date.now() + MAX_WAIT_MS;
+	const start = Date.now();
+	const deadline = start + MAX_WAIT_MS;
 	// The workflow step also sets a hard timeout. API errors and malformed
 	// responses fail the step, so upload and release creation cannot run.
 	for (;;) {
 		const jobs = listJobs(`${run}/jobs?filter=all&per_page=100`);
 		if (!windowsTestsPassed(jobs, context)) {
 			if (Date.now() >= deadline) throw new Error("Timed out waiting for Windows tests");
-			await delay(POLL_MS);
+			await delay(Date.now() - start < 120_000 ? 2_000 : 10_000);
 			continue;
 		}
 		// Cross-check retries against the attempt-specific endpoint in case

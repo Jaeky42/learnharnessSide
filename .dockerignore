@@ -3,6 +3,13 @@
 # which refuse to package data/ or auth files anyway).
 .git
 node_modules
+plugins/*/node_modules
+plugins/*/.sdk
+plugins/*/dist
+core-plugins
+.core-plugins-*
+public/plugin-authoring
+*.tsbuildinfo
 .next
 dist
 data

@@ -43,11 +43,18 @@ test("two independent Windows jobs prepare the same stamped checkout and retain 
 		assert.ok(job.steps.every(step => !step["continue-on-error"]));
 	}
 	const setup = checkJob.steps.slice(0, 5);
-	assert.deepEqual(buildJob.steps.slice(0, 5), setup);
+	assert.deepEqual(buildJob.steps.slice(0, 3), setup.slice(0, 3));
+	assert.deepEqual(buildJob.steps[4], setup[4]);
 	assert.equal(setup[0]?.with?.["persist-credentials"], false);
 	assert.equal(setup[1]?.with?.["node-version"], "26");
+	assert.equal(setup[1]?.with?.cache, "npm");
+	assert.equal(String(setup[1]?.with?.["cache-dependency-path"]).trim(), "package-lock.json\nplugins/*/package-lock.json");
 	assert.equal(setup[2]?.run, "npm ci");
+	assert.equal(setup[2]?.env?.npm_config_prefer_offline, "true");
 	assert.equal(setup[3]?.run, "npm run plugins:setup");
+	assert.equal(setup[3]?.env?.LH_PLUGIN_SETUP_CONCURRENCY, "4");
+	assert.deepEqual(buildJob.steps[3]?.env, setup[3]?.env);
+	assert.match(buildJob.steps[3]?.run ?? "", /npm run plugins:setup/);
 	assert.match(setup[4]?.run ?? "", /GITHUB_RUN_NUMBER/);
 	const commands = (job: Job) => job.steps.filter(s => s.run?.includes("--test ")).map(s => s.run!);
 	const checks = commands(checkJob);
@@ -58,6 +65,55 @@ test("two independent Windows jobs prepare the same stamped checkout and retain 
 	assert.match(checks[3]!, /coding-questions\/tests\/test-environment.test.ts/);
 	assert.equal(commands(buildJob).length, 1);
 	assert.match(commands(buildJob)[0]!, /electron .*pdf-native-render.*svg-native-render.*browser-service/);
+});
+
+test("Windows builds restore only compiler state and create a freshly stamped differential installer", () => {
+	const caches = jobs.flatMap(job => job.steps.filter(s => s.uses?.startsWith("actions/cache")));
+	assert.equal(caches.length, 1);
+	const cache = caches[0]!;
+	assert.equal(String(cache.with?.path).trim(), ".next/cache/.tsbuildinfo\n.next/cache/turbopack");
+	assert.match(String(cache.with?.key), /next-win-.*package-lock\.json.*plugins\/\*\/package-lock\.json.*next\.config\.ts.*tsconfig\.json/);
+	const steps = buildJob.steps;
+	assert.ok(steps.indexOf(cache) > steps.findIndex(step => step.run?.includes("GITHUB_RUN_NUMBER")));
+	assert.ok(steps.indexOf(cache) < steps.findIndex(step => step.run === "npm run build"));
+	const pack = steps.find(step => step.run?.includes("npx electron-builder"));
+	assert.equal(pack?.env?.ELECTRON_BUILDER_COMPRESSION_LEVEL, "3");
+	assert.match(pack?.run ?? "", /--win --x64 --publish never --config electron-builder\.side-tutor\.yml/);
+	assert.doesNotMatch(pack?.run ?? "", /--dir|differentialPackage|--prepackaged/);
+});
+
+test("plugin setup and Electron preload must both finish successfully", { skip: process.platform !== "linux" }, () => {
+	const command = buildJob.steps[3]!.run!;
+	const mocks = `
+node() { echo "node $*"; return "$RUNTIME"; }
+npm() { echo "npm $*"; return "$PLUGINS"; }
+`;
+	for (const [runtime, plugins] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+		const result = spawnSync("bash", ["-c", mocks + command], {
+			encoding: "utf8", timeout: 5000, env: { NODE_ENV: "test", RUNTIME: String(runtime), PLUGINS: String(plugins) },
+		});
+		assert.equal(result.status, runtime || plugins, result.stderr);
+		assert.match(result.stdout, /node -e .*accessSync\(require\("electron"\)\)/);
+		assert.match(result.stdout, /npm run plugins:setup/);
+	}
+});
+
+test("installer retries stop immediately on success or after the third failure", { skip: process.platform !== "linux" }, () => {
+	const command = buildJob.steps.find(step => step.run?.includes("npx electron-builder"))!.run!;
+	const mocks = `
+attempts=0
+npx() { echo "package"; attempts=$((attempts + 1)); test "$attempts" -eq "$SUCCESS"; }
+rm() { test "$*" = "-rf dist"; }
+sleep() { echo "sleep $1"; }
+`;
+	for (const success of [1, 2, 3, 4]) {
+		const result = spawnSync("bash", ["-eo", "pipefail", "-c", mocks + command], {
+			encoding: "utf8", timeout: 5000, env: { NODE_ENV: "test", SUCCESS: String(success) },
+		});
+		assert.equal(result.status, success > 3 ? 1 : 0, result.stderr);
+		assert.equal(result.stdout.match(/^package$/gm)?.length, Math.min(success, 3));
+		assert.equal(result.stdout.match(/^sleep 30$/gm)?.length ?? 0, Math.min(success - 1, 2));
+	}
 });
 
 test("all checks precede the first upload, including on manual runs", () => {
