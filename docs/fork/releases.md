@@ -34,11 +34,30 @@
 
 ## Linux release checks
 
-The server workflow runs the quality job alongside three groups of app tests. The quality job runs typechecking, Python skill tests, serial plugin SDK type tests, Coding Questions tests and lint. Each group gets its own clean checkout and dependencies. All four jobs must pass before the image job starts. Image smoke tests, multi-account tests, publication and the live server update retain their existing order. Windows builds run independently.
+The server workflow starts the Docker build, three groups of app tests and a fourth job for typechecking, Python skill tests, serial plugin SDK type tests, Coding Questions tests and lint in parallel. Each gets its own clean checkout. Windows builds run independently.
+
+The image stays on its original runner through the smoke and multi-account tests. The workflow never uploads a candidate image as an artifact or pushes a staging tag. On pushes, GitHub schedules **Quality gate** only after the entire quality matrix succeeds. The image runner [checks the job results](../../scripts/wait-for-server-quality.mjs) every ten seconds until that gate and all four checks succeed for the same run and commit. A failed, cancelled or skipped check blocks publication. An API error or timeout also blocks it. The image runner can spend additional runner minutes waiting, and a failing check can leave a completed image build unused.
+
+Only the image job can write packages. Before login it verifies both local tags still identify the image tested and the branch tip still matches the commit. Only a push to the live branch can deploy, after both the gate and image job succeed. Manual runs build and test without waiting for a publication signal, logging in, pushing or deploying.
+
+On a [routine failed-job retry](../../AGENTS.md#finish-locally), the runner checks both the full job history and the [current attempt](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run-attempt). The newest result for each job counts. An image-only retry can reuse a green gate from the same run if the previous image job failed. Any repeated quality check needs a new successful gate. Retrying the image job always rebuilds and tests the image on a fresh runner.
 
 For a local coverage check, run `NODE_ENV=test npx tsx --test tests/server-image-shards.test.ts` after dependency and plugin setup. The SDK tests and the three groups must cover every root `tests/*.test.ts` and `tests/*.test.tsx` file exactly once. The separate plugin and Python suites remain outside that list.
 
 To inspect one group, run `node scripts/server-image-shards.mjs 1` from the repository root, substituting `2` or `3` for the others. The group containing `tests/obsidian-sync.test.ts` needs `LH_TEST_OB_CLI` set to the pinned program's `cli.js` for the end-to-end cases. Follow the [workflow's install step](../../.github/workflows/server-image.yml) to match CI.
+
+Use Bash and Node 26 to run a group in the same order as CI. The [runner](../../scripts/run-server-image-tests.mjs) passes explicit paths to the Node test API so long suites can start early. The command-line test runner can reorder those paths.
+
+```bash
+(
+  set -e
+  list=$(mktemp)
+  trap 'rm -f "$list"' EXIT
+  node scripts/server-image-shards.mjs 1 > "$list"
+  mapfile -t files < "$list"
+  NODE_ENV=test node scripts/run-server-image-tests.mjs "${files[@]}"
+)
+```
 
 ### Timing baseline
 

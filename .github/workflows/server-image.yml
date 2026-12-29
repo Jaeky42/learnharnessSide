@@ -24,7 +24,6 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 concurrency:
   group: server-image-${{ github.ref }}
@@ -34,8 +33,7 @@ env:
   NEXT_TELEMETRY_DISABLED: "1"
 
 jobs:
-  # FORK (CI): image needs every member of this matrix to succeed.
-  # Finish the other groups on failure so a rerun can target just the failed jobs.
+  # FORK (CI): finish all groups so a rerun can target just the failed jobs.
   quality:
     name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
@@ -70,10 +68,7 @@ jobs:
       # FORK (upstream 0.9.3): keep external skill coverage in our Linux checks.
       - run: python3 -B -m unittest discover -s tests/skills -v
         if: matrix.lane == 'quality'
-      # Upstream's plugin SDK type tests (tests/plugin-*types.test.ts) each run
-      # the TypeScript compiler with a 30-second limit. Beside the fork's larger
-      # suite on this runner one of them ran out of time, twice in a row. They
-      # run on their own here, one at a time; nothing is skipped.
+      # Keep the SDK compiler processes serial to limit memory contention.
       - name: Plugin SDK type tests, on their own
         if: matrix.lane == 'quality'
         run: npx tsx --test --test-concurrency=1 tests/plugin-*types.test.ts
@@ -129,15 +124,33 @@ jobs:
           mapfile -t files < "$RUNNER_TEMP/app-tests"
           test "${#files[@]}" -gt 0 || { echo "::error::Empty test shard"; exit 1; }
           echo "${#files[@]} test files"
-          npx tsx --test "${files[@]}"
+          node scripts/run-server-image-tests.mjs "${files[@]}"
 
+  # GitHub marks this job successful only after every matrix member passes.
+  # The image runner checks this result before it can log in to the registry.
+  ready:
+    name: Quality gate
+    needs: quality
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - run: echo "All quality checks passed"
+
+  # Keep the tested image on this runner. No intermediate tags or artifacts
+  # are published while the parallel quality checks are still running.
   image:
     name: Build, smoke-test and publish
-    needs: quality
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+      packages: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Name and tag
         run: |
           image="ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
@@ -153,6 +166,8 @@ jobs:
             --build-arg LH_BUILD_VERSION="$VERSION" \
             --build-arg LH_BUILD_HOMEPAGE="https://github.com/$GITHUB_REPOSITORY" \
             -t "$IMAGE:$CHANNEL" -t "$IMAGE:$CHANNEL-${GITHUB_SHA::7}" .
+          id="$(docker image inspect --format '{{.Id}}' "$IMAGE:$CHANNEL")"
+          echo "TESTED_IMAGE_ID=$id" >> "$GITHUB_ENV"
       - name: Smoke-test the image
         run: |
           docker run -d --name lh -p 3000:3000 "$IMAGE:$CHANNEL"
@@ -242,11 +257,25 @@ jobs:
             sleep 2
           done
           node test/crossing.mjs --base https://localhost --ca "$RUNNER_TEMP/caddy-root.crt" --compose-dir "$stack" || { echo "::error::a crossing between accounts was not refused (or the run could not finish)"; dump; exit 1; }
+      - name: Wait for the quality gate
+        if: github.event_name == 'push'
+        timeout-minutes: 32
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/wait-for-server-quality.mjs
       - name: Publish
         if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
+          test -n "$TESTED_IMAGE_ID"
+          for tag in "$CHANNEL" "$CHANNEL-${GITHUB_SHA::7}"; do
+            actual="$(docker image inspect --format '{{.Id}}' "$IMAGE:$tag")"
+            test "$actual" = "$TESTED_IMAGE_ID"
+          done
+          tip="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$GITHUB_REF_NAME" --jq .object.sha)"
+          test "$tip" = "$GITHUB_SHA"
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker push "$IMAGE:$CHANNEL"
           docker push "$IMAGE:$CHANNEL-${GITHUB_SHA::7}"
@@ -263,7 +292,7 @@ jobs:
   # a workflow on another branch cannot read them.
   deploy:
     name: Update the server
-    needs: image
+    needs: [ready, image]
     if: github.event_name == 'push' && github.ref == 'refs/heads/claude/pensive-goldberg-7dty2m'
     runs-on: ubuntu-24.04
     environment: server

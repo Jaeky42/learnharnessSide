@@ -29,5 +29,5 @@ Before changing any file in `electron/`, `electron-builder*.yml`, `.github/workf
 - Follow `AGENTS.md` for commit and publication approvals. Run the workflow contract tests after any `.github/workflows/` edit.
 
 ```bash
-NODE_ENV=test npx tsx --test tests/agent-workflow.test.ts tests/deploy-files.test.ts tests/server-image-languages.test.ts tests/plugin-setup.test.ts tests/server-image-browser.test.ts tests/server-image-shards.test.ts
+NODE_ENV=test npx tsx --test tests/agent-workflow.test.ts tests/deploy-files.test.ts tests/plugin-setup.test.ts tests/server-image-*.test.ts
 ```

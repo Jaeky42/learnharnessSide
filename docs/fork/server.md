@@ -182,9 +182,9 @@ Both controls appear **only on the cloud server**. The page knows it's on the se
 - **Provider:** chosen at setup time. Hetzner CX23 is being considered, with DigitalOcean as the fallback.
   - Use **x86**, not ARM, because the native add-ons, the Claude CLI and `ob` are only confirmed on x86.
   - The server needs a **public IPv4** address.
-- **Images:** `.github/workflows/server-image.yml` runs typecheck, tests and lint, builds and smoke-tests the image, then pushes it to `ghcr.io/jaeky42/learnharnessside`:
+- **Images.** The [server workflow](releases.md#linux-release-checks) builds and tests its local image alongside the quality checks. All checks must pass before the image runner publishes to `ghcr.io/jaeky42/learnharnessside`.
   - `:latest` from `side-tutor`;
-  - `:dev` from the cloud sync feature branch;
+  - `:dev` from `claude/pensive-goldberg-7dty2m`;
   - plus a tag per commit.
   - It never creates a GitHub Release, so it can't affect desktop updates.
   - The package is **public**. GitHub creates it private, so set it to public once in the package settings.
@@ -543,7 +543,7 @@ The existing tests that guard "unchanged" (`tests/server-auth.test.ts`, `sync-in
   - **Not chosen:** a button in Settings that leaves a request file in a folder shared with the host, where a systemd watcher runs the same script (the recommendation: the app could only ever ask for that one script; it needs one set-up command on the host); and a helper container with Docker access (third-party software with full control of the host, one step away from the app's agents).
   - An update that changes files under `deploy/` still needs `git pull` on the server first, by hand.
 - **Updating from GitHub after a push** (owner's choice of three ways to deploy without logging in: "id like to to be b"; the others were the Shortcut as it is, and running commands through the owner's PC). On the server's branch since the voice trial ship. **Set up by the owner and working:** the key's own test from the PC printed `files: unchanged`, `update: ok`, `site: answers`, `result: ok`, twice, and the job's first run with the secrets (the push of voice Phase 1, run 132) updated the real server 20 seconds after the image was published: `files: ok`, `update: ok`, `site: answers`, `result: ok`, with nothing else in the public log.
-  - **What happens:** `.github/workflows/server-image.yml` has a third job, `deploy` ("Update the server"). It runs only for a push to `claude/pensive-goldberg-7dty2m`, after the image is built, tested and published. It logs in to the server over SSH with a key that can run one script, `deploy/ci-update.sh`, and shows that script's four result lines.
+  - **What happens.** The `deploy` job in `.github/workflows/server-image.yml` runs only for a push to `claude/pensive-goldberg-7dty2m`, after the quality gate and image publication succeed. It logs in to the server over SSH with a key that can run one script, `deploy/ci-update.sh`, and shows that script's four result lines.
   - **`deploy/ci-update.sh`** (the key's forced command; also runnable by hand):
     1. starts the work detached from the SSH session, so a dropped connection can't stop an update halfway, and waits up to 25 minutes for its result; one run at a time (a lock in the login user's home, taken over only when the run that holds it is gone);
     2. **files:** the checkout must be on the branch its channel follows (`LH_CHANNEL` in `deploy/.env`: `dev` is `claude/pensive-goldberg-7dty2m`, `latest` or unset is `side-tutor`); that branch is fetched and fast-forwarded. A checkout on another branch, local changes in the way or a failed fetch end the run there: a new image is never started with old deploy files;

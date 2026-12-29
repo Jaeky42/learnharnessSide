@@ -646,16 +646,16 @@ describe("deploy/update.sh", () => {
 // .github/workflows/server-image.yml). The repository and its logs are public.
 describe("the deploy job in server-image.yml", () => {
 	type Step = { name?: string; id?: string; if?: string; uses?: string; run?: string; env?: Record<string, string> };
-	type Job = { needs?: string; if?: string; environment?: string; permissions?: unknown; concurrency?: { group: string; "cancel-in-progress": boolean }; "timeout-minutes"?: number; steps: Step[] };
+	type Job = { needs?: string | string[]; if?: string; environment?: string; permissions?: unknown; concurrency?: { group: string; "cancel-in-progress": boolean }; "timeout-minutes"?: number; steps: Step[] };
 	const text = read(".github/workflows/server-image.yml");
-	const workflow = yaml.load(text) as { permissions: Record<string, string>; jobs: Record<"quality" | "image" | "deploy", Job> };
+	const workflow = yaml.load(text) as { permissions: Record<string, string>; jobs: Record<"quality" | "ready" | "image" | "deploy", Job> };
 	const job = workflow.jobs.deploy;
 	const scripts = job.steps.map((step) => step.run ?? "");
 	const updateScript = job.steps.find((step) => step.name === "Update the server")?.run ?? "";
 
-	it("exists, follows the image job, and runs only for a push to the server's own branch", () => {
+	it("requires the quality gate and image publication on the server's own branch", () => {
 		assert.ok(job, "a job named deploy");
-		assert.equal(job.needs, "image");
+		assert.deepEqual(job.needs, ["ready", "image"]);
 		assert.equal(job.if, "github.event_name == 'push' && github.ref == 'refs/heads/claude/pensive-goldberg-7dty2m'");
 		assert.ok(!/side-tutor/.test(job.if ?? ""), "never for side-tutor");
 		assert.ok(!/workflow_dispatch/.test(job.if ?? ""), "never for a manual run");
@@ -663,7 +663,10 @@ describe("the deploy job in server-image.yml", () => {
 
 	it("has no rights, its own queue that never cancels a running update, and a time limit", () => {
 		assert.deepEqual(job.permissions, {});
-		assert.equal(workflow.permissions.packages, "write", "the workflow's own rights are what the job drops");
+		assert.deepEqual(workflow.permissions, { contents: "read" });
+		assert.equal(workflow.jobs.quality.permissions, undefined);
+		assert.deepEqual(workflow.jobs.ready.permissions, {});
+		assert.deepEqual(workflow.jobs.image.permissions, { contents: "read", actions: "read", packages: "write" });
 		assert.equal(job.concurrency?.["cancel-in-progress"], false);
 		assert.ok(job.concurrency?.group && !job.concurrency.group.startsWith("server-image-"));
 		assert.equal(job["timeout-minutes"], 30);
@@ -760,8 +763,9 @@ describe("the deploy job in server-image.yml", () => {
 		for (const file of ["deploy_key", "deploy_known_hosts"]) assert.ok(last.run?.includes(file), file);
 	});
 
-	it("leaves the rest of the workflow as it was", () => {
-		assert.deepEqual(Object.keys(workflow.jobs), ["quality", "image", "deploy"]);
+	it("keeps the image local to its runner until publication", () => {
+		assert.deepEqual(Object.keys(workflow.jobs), ["quality", "ready", "image", "deploy"]);
+		assert.doesNotMatch(text, /actions\/(?:upload|download)-artifact|docker (?:save|load|export)\b/);
 		assert.ok(workflow.jobs.image.steps.some((step) => step.name === "Publish"));
 	});
 });

@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import test from "node:test";
 import { setupPlugins } from "../scripts/setup-plugins.mjs";
+
+// FORK (CI): exact standard SDK script shared by the four TypeScript core plugins.
+const STANDARD_SDK_SCRIPT = "node ../../scripts/build-plugin-types.mjs .sdk";
 
 function fixture(run: (root: string, plugin: (id: string, sdk?: boolean, lock?: boolean) => void) => void) {
 	const root = mkdtempSync(path.join(tmpdir(), "lh-plugin-setup-"));
@@ -76,4 +79,122 @@ test("contributor and CI entry points prepare plugins before typechecking or bui
 		}
 	}
 	assert.match(readFileSync(path.join(root, "docs", "development.md"), "utf8"), /npm run plugins:setup/);
+});
+
+// FORK (CI): record the compiler output path inside the declarations. This
+// identifies the source of every copy and lets us verify temporary cleanup.
+function sdkFixture(root: string, plugin: (id: string) => void, fail = false) {
+	const log = path.join(root, "generated.log");
+	mkdirSync(path.join(root, "scripts"));
+	writeFileSync(path.join(root, "scripts", "build-plugin-types.mjs"), `
+		import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+		import { join } from "node:path";
+		const out = process.argv[2];
+		appendFileSync(${JSON.stringify(log)}, out + "\\n");
+		if (${fail}) process.exit(1);
+		mkdirSync(join(out, "src"));
+		writeFileSync(join(out, "index.d.ts"), out);
+		writeFileSync(join(out, "src", "api.d.ts"), out);
+	`);
+	function add(id: string, scripts: Record<string, string> = {}) {
+		plugin(id);
+		const dir = path.join(root, "plugins", id);
+		writeFileSync(path.join(dir, "package.json"), JSON.stringify({ scripts: { sdk: STANDARD_SDK_SCRIPT, ...scripts } }));
+		return path.join(dir, ".sdk");
+	}
+	const generated = () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [];
+	return { add, generated };
+}
+
+test("standard SDKs share a fresh build each run, copied before each locked install", () => {
+	fixture((root, plugin) => {
+		const { add, generated } = sdkFixture(root, plugin);
+		const targets = ["a", "b", "c", "d"].map(id => add(id));
+		mkdirSync(targets[0]!);
+		writeFileSync(path.join(targets[0]!, "stale.d.ts"), "unrelated");
+		for (const attempt of [1, 2]) {
+			const installs: string[] = [];
+			setupPlugins(root, { run(args: string[], cwd: string) {
+				assert.deepEqual(args, ["ci"]);
+				const output = generated();
+				assert.equal(output.length, attempt);
+				const sdk = path.join(cwd, ".sdk");
+				installs.push(sdk);
+				for (const file of ["index.d.ts", "src/api.d.ts"]) {
+					assert.equal(readFileSync(path.join(sdk, file), "utf8"), output.at(-1));
+				}
+			} });
+			assert.deepEqual(installs, targets);
+			assert.equal(new Set(generated()).size, attempt);
+			for (const dir of generated()) assert.equal(existsSync(dir), false);
+			assert.equal(existsSync(path.join(targets[1]!, "stale.d.ts")), false);
+		}
+	});
+});
+
+test("custom SDK commands and npm hooks keep their normal execution order", () => {
+	fixture((root, plugin) => {
+		const { add, generated } = sdkFixture(root, plugin);
+		add("a");
+		add("b", { presdk: "echo pre" });
+		add("c", { postsdk: "echo post" });
+		add("d", { sdk: STANDARD_SDK_SCRIPT + " && echo extra" });
+		plugin("e");
+		add("f");
+		const calls: string[] = [];
+		setupPlugins(root, { run(args: string[], cwd: string) { calls.push([path.basename(cwd), ...args].join(" ")); } });
+		assert.deepEqual(calls, ["a ci", "b run sdk", "b ci", "c run sdk", "c ci", "d run sdk", "d ci", "e ci", "f ci"]);
+		assert.equal(generated().length, 1);
+	});
+});
+
+test("preflight and earlier errors prevent generation, and failed setup cleans its temporary SDK", () => {
+	for (const failure of ["lock", "early", "sdk", "install"]) {
+		fixture((root, plugin) => {
+			const { add, generated } = sdkFixture(root, plugin, failure === "sdk");
+			if (failure === "early") plugin("a");
+			const first = add("b");
+			const last = add("c");
+			if (failure === "lock") plugin("z", false, false);
+			const calls: string[] = [];
+			const expected = failure === "lock" ? /package-lock/ : failure === "sdk" ? /build-plugin-types: failed/ : /install failed/;
+			assert.throws(() => setupPlugins(root, { run(_args: string[], cwd: string) {
+				calls.push(path.basename(cwd));
+				throw new Error("install failed");
+			} }), expected);
+			assert.deepEqual(calls, failure === "early" ? ["a"] : failure === "install" ? ["b"] : []);
+			assert.equal(existsSync(first), failure === "install");
+			assert.equal(existsSync(last), false);
+			assert.equal(generated().length, ["sdk", "install"].includes(failure) ? 1 : 0);
+			for (const dir of generated()) assert.equal(existsSync(dir), false);
+		});
+	}
+});
+
+test("SDK copies leave unrelated files and the targets of directory and file links untouched", () => {
+	fixture((root, plugin) => {
+		const { add, generated } = sdkFixture(root, plugin);
+		const outside = path.join(root, "outside");
+		mkdirSync(outside);
+		const original = path.join(outside, "original");
+		writeFileSync(original, "keep");
+		const linked = add("linked");
+		const broken = add("broken");
+		const nested = add("nested");
+		symlinkSync(outside, linked, "dir");
+		symlinkSync(path.join(root, "missing"), broken, "dir");
+		mkdirSync(nested);
+		writeFileSync(path.join(nested, "keep.txt"), "keep");
+		symlinkSync(original, path.join(nested, "index.d.ts"));
+		symlinkSync(outside, path.join(nested, "src"), "dir");
+		setupPlugins(root, { run() {} });
+		assert.equal(readFileSync(original, "utf8"), "keep");
+		assert.equal(readFileSync(path.join(nested, "keep.txt"), "utf8"), "keep");
+		assert.equal(existsSync(path.join(outside, "index.d.ts")), false);
+		assert.equal(existsSync(path.join(outside, "api.d.ts")), false);
+		for (const sdk of [linked, broken, nested]) {
+			assert.equal(lstatSync(sdk).isSymbolicLink(), false);
+			assert.equal(readFileSync(path.join(sdk, "src/api.d.ts"), "utf8"), generated()[0]);
+		}
+	});
 });
