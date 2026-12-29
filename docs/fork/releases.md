@@ -46,7 +46,7 @@ For a local coverage check, run `NODE_ENV=test npx tsx --test tests/server-image
 
 To inspect one group, run `node scripts/server-image-shards.mjs 1` from the repository root, substituting `2` or `3` for the others. The group containing `tests/obsidian-sync.test.ts` needs `LH_TEST_OB_CLI` set to the pinned program's `cli.js` for the end-to-end cases. Follow the [workflow's install step](../../.github/workflows/server-image.yml) to match CI.
 
-Use Bash and Node 26 to run a group in the same order as CI. The [runner](../../scripts/run-server-image-tests.mjs) passes explicit paths to the Node test API so long suites can start early. The command-line test runner can reorder those paths.
+Use Bash and Node 26 to run a group in the same order as CI. The [runner](../../scripts/run-server-image-tests.mjs) passes explicit paths to the Node test API so long suites can start early. Launch it through `npx tsx` so the plugin installation test can find npm. The group testing the headless helper resolves Electron first to keep any download outside its five-second test timeout.
 
 ```bash
 (
@@ -55,7 +55,12 @@ Use Bash and Node 26 to run a group in the same order as CI. The [runner](../../
   trap 'rm -f "$list"' EXIT
   node scripts/server-image-shards.mjs 1 > "$list"
   mapfile -t files < "$list"
-  NODE_ENV=test node scripts/run-server-image-tests.mjs "${files[@]}"
+  if grep -Fxq 'tests/headless-helper-lifecycle.test.ts' "$list"; then
+    node -e "const fs = require('node:fs'); fs.accessSync(require('electron'), fs.constants.X_OK)"
+  else
+    test "$?" -eq 1
+  fi
+  NODE_ENV=test npx tsx scripts/run-server-image-tests.mjs "${files[@]}"
 )
 ```
 

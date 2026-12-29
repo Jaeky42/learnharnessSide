@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync, type SpawnSyncReturns } from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -101,6 +101,44 @@ test("only the runner with Obsidian requests the CLI and a lookup error fails th
 	assert.notEqual(execute(1, "grep() { return 2; }\n").status, 0);
 });
 
+test("the workflow provides npm to test processes and prepares Electron only for the helper shard", { skip: process.platform !== "linux" }, t => {
+	const dir = mkdtempSync(join(tmpdir(), "lh-shard-env-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const command = quality.steps.find(s => s.name === "Run selected app tests")?.run;
+	assert.ok(command);
+	mkdirSync(join(dir, "tests"));
+	mkdirSync(join(dir, "node_modules/electron"), { recursive: true });
+	writeFileSync(join(dir, "package.json"), '{"private":true,"type":"module"}');
+	for (const name of ["tsx", ".bin"]) symlinkSync(join(root, "node_modules", name), join(dir, "node_modules", name));
+	mkdirSync(join(dir, "scripts"));
+	copyFileSync(join(root, "scripts/run-server-image-tests.mjs"), join(dir, "scripts/run-server-image-tests.mjs"));
+	writeFileSync(join(dir, "node_modules/electron/index.js"), `
+		require("node:fs").writeFileSync("electron-ready", "");
+		module.exports = process.execPath;
+	`);
+	const env: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: "test", RUNNER_TEMP: dir, npm_config_offline: "true" };
+	// A parent test launched from npm would otherwise hide a missing npx.
+	for (const key of Object.keys(env)) {
+		if (key.startsWith("NODE_TEST_") || key === "npm_execpath") delete env[key];
+	}
+	for (const helper of [false, true]) {
+		const file = helper ? "tests/headless-helper-lifecycle.test.ts" : "tests/ordinary.test.ts";
+		writeFileSync(join(dir, "app-tests"), file + "\n");
+		writeFileSync(join(dir, file), `
+			import assert from "node:assert/strict";
+			import { existsSync } from "node:fs";
+			import test from "node:test";
+			test("environment", () => {
+				assert.ok(process.env.npm_execpath && existsSync(process.env.npm_execpath));
+				assert.equal(existsSync("electron-ready"), ${helper});
+			});
+		`);
+		const result: SpawnSyncReturns<string> = spawnSync("bash", ["-c", command], { cwd: dir, env, encoding: "utf8", timeout: 30_000 });
+		assert.equal(result.status, 0, result.stderr + result.stdout);
+		assert.match(result.stdout, /pass 1\b/);
+	}
+});
+
 test("the image stays local while the matrix runs and only a push can publish after all checks", () => {
 	assert.equal(quality.name, "${{ matrix.name }}");
 	assert.deepEqual(tasks.map(task => task.name), qualityNames);
@@ -150,6 +188,6 @@ test("Linux keeps the serial SDK checks, full plugin setup and all three app gro
 	assert.ok(selectStep.run?.includes("tests/obsidian-sync.test.ts"));
 	assert.equal(ob.if, `matrix.lane == 'shard' && steps.${selectStep.id}.outputs.needs_obsidian == 'true'`);
 	assert.ok(ob.run?.includes("obsidian-headless@$version") && ob.run.includes("LH_TEST_OB_CLI="));
-	assert.ok(run.run?.includes('node scripts/run-server-image-tests.mjs "${files[@]}"'));
+	assert.ok(run.run?.includes('npx tsx scripts/run-server-image-tests.mjs "${files[@]}"'));
 	assert.equal(run.env?.NODE_ENV, "test");
 });

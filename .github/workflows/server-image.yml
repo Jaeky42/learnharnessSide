@@ -124,7 +124,15 @@ jobs:
           mapfile -t files < "$RUNNER_TEMP/app-tests"
           test "${#files[@]}" -gt 0 || { echo "::error::Empty test shard"; exit 1; }
           echo "${#files[@]} test files"
-          node scripts/run-server-image-tests.mjs "${files[@]}"
+          # Electron downloads its binary on first require. Keep that work
+          # outside the five-second helper lifecycle tests on their runner.
+          if grep -Fxq 'tests/headless-helper-lifecycle.test.ts' "$RUNNER_TEMP/app-tests"; then
+            node -e "const fs = require('node:fs'); fs.accessSync(require('electron'), fs.constants.X_OK)"
+          else
+            test "$?" -eq 1
+          fi
+          # The local plugin installation test uses npm_execpath from npx.
+          npx tsx scripts/run-server-image-tests.mjs "${files[@]}"
 
   # GitHub marks this job successful only after every matrix member passes.
   # The image runner checks this result before it can log in to the registry.
