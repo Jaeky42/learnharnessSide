@@ -1,14 +1,22 @@
 import { readBoundedFormData, FormBodyLimitError } from "../../lib/bounded-form-data.ts";
+import { MAX_DOCUMENT_MARKDOWN_BYTES } from "../../lib/notes-import-limits.ts";
 import { convertPdf } from "../agent/subagents/pdf-ops.ts";
 import { joinPages } from "../agent/subagents/pdf-markdown.ts";
 import { PluginHostError } from "./plugin-host.ts";
 
 export const MAX_DOCUMENT_BODY_BYTES = 26 * 1024 * 1024;
 export const MAX_DOCUMENT_FILE_BYTES = 25 * 1024 * 1024;
-export const MAX_DOCUMENT_MARKDOWN_BYTES = 2 * 1024 * 1024;
+export { MAX_DOCUMENT_MARKDOWN_BYTES };
 export const MAX_DOCUMENT_PDF_PAGES = 1000;
 const PDF_MAGIC = [0x25, 0x50, 0x44, 0x46, 0x2d];
 const CONTROL = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]/;
+
+// FORK (phone attachments): optional per-caller filename extension allow-list
+// so chat attachments can restrict extensions without narrowing the plugin API.
+export interface DocumentConvertOptions {
+	allowedExtensions?: RegExp;
+	unsupportedExtensionMessage?: string;
+}
 
 /** Pure upload conversion only: no learning, provider, or storage services.
  * Compose ONE instance process-wide. The fail-fast slot covers body reading,
@@ -17,7 +25,7 @@ export function createPluginDocumentConverter(deps: { convertPdf?: typeof conver
 	const pdfConverter = deps.convertPdf ?? convertPdf;
 	let busy = false;
 	return {
-		async convert(request: Request, signal: AbortSignal): Promise<{ name: string; markdown: string; notices: string[] }> {
+		async convert(request: Request, signal: AbortSignal, options?: DocumentConvertOptions): Promise<{ name: string; markdown: string; notices: string[] }> {
 			if (busy) throw new PluginHostError(409, "Document conversion is busy. Please retry.");
 			busy = true;
 			try {
@@ -38,6 +46,10 @@ export function createPluginDocumentConverter(deps: { convertPdf?: typeof conver
 				}
 				const file = entry[1];
 				if (file.size > MAX_DOCUMENT_FILE_BYTES) throw new PluginHostError(413, "Too big. Max 25 MiB.");
+				// FORK (phone attachments): enforce caller extension allow-list before reading bytes or invoking PDF conversion.
+				if (options?.allowedExtensions && !options.allowedExtensions.test(file.name)) {
+					throw new PluginHostError(400, options.unsupportedExtensionMessage ?? "This file type isn't supported.");
+				}
 				const bytes = new Uint8Array(await file.arrayBuffer());
 				signal.throwIfAborted();
 				let markdown: string;
@@ -75,4 +87,15 @@ export function createPluginDocumentConverter(deps: { convertPdf?: typeof conver
 			} finally { busy = false; }
 		},
 	};
+}
+
+// FORK (phone attachments): one process-wide document converter shared across
+// separately compiled Next route bundles (plugins + POST /api/attachments/markdown)
+// without booting the plugin host when converting chat attachments.
+const SHARED_DOCUMENT_CONVERTER_KEY = Symbol.for("learnharness.document-converter");
+export type DocumentConverter = ReturnType<typeof createPluginDocumentConverter>;
+
+export function getSharedDocumentConverter(): DocumentConverter {
+	const global = globalThis as typeof globalThis & { [SHARED_DOCUMENT_CONVERTER_KEY]?: DocumentConverter };
+	return (global[SHARED_DOCUMENT_CONVERTER_KEY] ??= createPluginDocumentConverter());
 }

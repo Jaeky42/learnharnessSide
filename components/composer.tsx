@@ -1,6 +1,8 @@
 "use client";
 
 import { enterSends } from "@/components/phone/enter-key"; // FORK (phone)
+import { usePhoneAttachments } from "./phone/use-phone-attachments"; // FORK (phone attachments)
+import { useIsTouchScreen } from "./phone/use-phone";
 
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { ArrowRightIcon, CornerDownLeftIcon, SquareIcon } from "lucide-react";
@@ -66,6 +68,7 @@ export function ChatSessionComposer({
 	onNext,
 	pendingInput = false,
 	clipboard,
+	readingAttachments,
 }: {
 	busy: boolean;
 	value: string;
@@ -83,6 +86,7 @@ export function ChatSessionComposer({
 	onNext?: () => void;
 	pendingInput?: boolean;
 	clipboard?: LearnerImageClipboard;
+	readingAttachments?: React.RefObject<boolean>;
 }) {
 	const [draft, setDraft] = useState(value);
 	useLayoutEffect(() => { setDraft(value); }, [revision, value]);
@@ -108,6 +112,7 @@ export function ChatSessionComposer({
 			nextProblem={nextProblem}
 			onNext={onNext}
 			clipboard={clipboard}
+			readingAttachments={readingAttachments}
 		/>
 	);
 }
@@ -131,6 +136,8 @@ export function Composer({
 	defaultDropTarget = true,
 	fileInsertion = true,
 	clipboard,
+	readingAttachments,
+	finishingDictation = false,
 }: {
 	busy: boolean;
 	value: string;
@@ -166,16 +173,29 @@ export function Composer({
 	/** Learner composers paste by default. Chat retains its draft above the
 	 * morphing dock; the plugin-only composer explicitly opts out. */
 	clipboard?: LearnerImageClipboard | false;
+	/** FORK (phone attachments): practice also listens for Enter outside this form. */
+	readingAttachments?: React.RefObject<boolean>;
+	finishingDictation?: boolean;
 }) {
 	const controller = useOptionalInteractionLayers();
 	const local = useLearnerImageClipboard(clipboard === undefined && !starting);
 	const images = clipboard === false ? undefined : clipboard ?? local;
-	const canSend = sendAllowed && (canSendWithoutImages || !!images?.images.length);
+	// FORK (phone attachments): keep the editor and Stop available while a
+	// document is being read. Never send a partial draft or advance practice.
+	const touch = useIsTouchScreen();
+	const attachments = usePhoneAttachments(value, onChange, touch && fileInsertion ? images?.addImages : undefined);
+	useLayoutEffect(() => {
+		if (!readingAttachments) return;
+		readingAttachments.current = attachments.reading;
+		return () => { readingAttachments.current = false; };
+	}, [attachments.reading, readingAttachments]);
+	const pickerLocked = starting || !sendAllowed || finishingDictation || attachments.reading;
+	const canSend = !attachments.reading && sendAllowed && (canSendWithoutImages || !!images?.images.length);
 	const act = () => {
-		if (starting) return;
+		if (starting || (attachments.reading && !busy)) return;
 		const action = enterAction({ busy, canSend, nextProblem });
 		if (action === "stop") onStop();
-		else if (action === "send") onSend(images?.capture);
+		else if (action === "send") { attachments.clear(); onSend(images?.capture); }
 		else if (action === "next") onNext?.();
 	};
 	const ownInputRef = useRef<HTMLDivElement>(null);
@@ -192,6 +212,12 @@ export function Composer({
 			}}
 		>
 			{images && <LearnerImageStrip clipboard={images} />}
+			{attachments.notice && <div className="flex items-start gap-2 px-2 pt-1 text-xs text-muted-foreground">
+				<p role="status" className="max-h-12 min-w-0 flex-1 overflow-y-auto break-words">{attachments.notice}</p>
+				<button type="button" className="min-h-8 shrink-0 px-1 underline" onClick={attachments.clear}>
+					{attachments.reading ? "Cancel" : "Dismiss"}
+				</button>
+			</div>}
 			<div className="flex items-end gap-1.5">
 			<PathInput
 				ref={editorRef}
@@ -223,9 +249,13 @@ export function Composer({
 				}}
 				placeholder={placeholder}
 				autoFocus={autoFocus}
+				// Leave room for previews, notices and the footer above a phone keyboard.
+				style={touch && (attachments.notice || images?.images.length) ? {
+					maxHeight: "clamp(2.5rem, calc(var(--lh-vvh, 100dvh) - 17rem), 12rem)",
+				} : undefined}
 				className="field-sizing-content lh-input max-h-48 min-h-10 flex-1 resize-none bg-transparent px-2.5 py-2 outline-none placeholder:text-muted-foreground"
 			/>
-			<AttachFilesButton editorRef={editorRef} />
+			<AttachFilesButton editorRef={editorRef} onPickFiles={attachments.pick} pickerLocked={pickerLocked} />
 			{/* The button follows the text (owner report 2026-10-03): while
 				 a turn runs WITH text typed it stays the SEND affordance
 				 (click = steer — steering must be clickable, not Enter-only);
@@ -240,7 +270,7 @@ export function Composer({
 				 (click and Enter share one lane), and typing anything
 				 returns the regular send. The green is the app's correct-
 				 answer register (answered-card's success token). */}
-				{nextProblem && !busy && !canSend ? (
+				{nextProblem && !busy && !canSend && !attachments.reading ? (
 					<button
 						type="submit"
 						data-testid="next-problem-button"

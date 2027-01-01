@@ -2,8 +2,8 @@ import { apiRequestRefusal } from "./desktop-access.ts";
 import { serverGate, serverModeEnabled } from "./server-auth.ts";
 
 /**
- * Side-tutor fork: the API gate for a route that skips the proxy (the one
- * streamed plugin document endpoint). The same rule as proxy.ts: on the
+ * Side-tutor fork: the API gate shared by streamed plugin documents and
+ * phone attachments that skip the proxy. The same rule as proxy.ts: on the
  * cloud server the login gate decides, everywhere else upstream's request
  * policy. Checked before the route reads its parameters or its body.
  */

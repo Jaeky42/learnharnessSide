@@ -19,7 +19,8 @@ import { deliverJobResult, setPluginJobRecovery } from "./jobs.ts";
 import { createPluginHost } from "./plugin-host.ts";
 import { createCommunityPluginCatalog } from "./community-plugin-catalog.ts";
 import { createPluginTransport } from "./plugin-transport.ts";
-import { createPluginDocumentConverter } from "./plugin-documents.ts";
+// FORK (phone attachments): share one process-wide converter with chat attachments.
+import { getSharedDocumentConverter } from "./plugin-documents.ts";
 import type { AgentBuildOptions } from "../agent/teacher-agent.ts";
 import { stores } from "./stores.ts";
 import { isTurnRunning } from "./turn-liveness.ts";
@@ -60,7 +61,8 @@ function runtime(): Runtime {
 		downloadCommunityUpdate: communityPluginCatalog.downloadUpdate,
 		// The process-global runtime owns one admission slot across all plugins
 		// and every separately compiled Next route module.
-		convertDocument: createPluginDocumentConverter().convert,
+		// FORK (phone attachments): share the process-wide busy slot with POST /api/attachments/markdown.
+		convertDocument: (request, signal) => getSharedDocumentConverter().convert(request, signal),
 		createServices({ manifest, dataDirectory, signal }) {
 			const inference = createPluginInference({ signal, dataDirectory });
 			const agents = createPluginAgentService({

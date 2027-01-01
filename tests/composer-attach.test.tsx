@@ -1,7 +1,8 @@
 /**
  * The composer's attach button (issue #285): the picker's twin of a file
  * drop. Picked files become quoted path chips at the caret through the
- * desktop bridge; the browser build explains instead. Same linkedom
+ * desktop bridge. FORK (phone attachments): touch browsers pick images
+ * and add document text to the draft. Same linkedom
  * shims as file-path-drop-zone.test.tsx (no native Selection there).
  */
 import React, { act } from "react";
@@ -20,7 +21,10 @@ import { InteractionLayersProvider, useInteractionLayers, type InteractionLayers
 let cleanup: (() => Promise<void>) | undefined;
 afterEach(async () => { await cleanup?.(); cleanup = undefined; });
 
-async function fixture({ desktop = true } = {}) {
+async function fixture({
+	desktop = true, touch = false, phone = false, fileInsertion = true, busy = false, nextProblem = false,
+	finishingDictation = false, sendAllowed = true,
+} = {}) {
 	const { window: win, document: doc } = parseHTML("<html><body><div id='root'></div></body></html>");
 	let active: Element = doc.body;
 	Object.defineProperty(doc, "activeElement", { get: () => active });
@@ -39,11 +43,19 @@ async function fixture({ desktop = true } = {}) {
 	let folderResult: string | null | Error = null;
 	let byteReads = 0;
 	let sends = 0;
+	let stops = 0;
+	let advances = 0;
+	let sentFiles: readonly File[] = [];
+	const readingAttachments = { current: false };
 	let value = "readthis";
 	const previous = new Map<string, PropertyDescriptor | undefined>();
 	for (const [name, next] of Object.entries({
 		React, window: win, document: doc, Node: win.Node, HTMLElement: win.HTMLElement, Element: win.Element,
 		Event: win.Event, CustomEvent: win.CustomEvent, IS_REACT_ACT_ENVIRONMENT: true, innerWidth: 1000, innerHeight: 800,
+		matchMedia: (query: string) => ({
+			matches: (phone && query.startsWith("(max-width:")) || (touch && query === "(any-pointer: coarse)"),
+			addEventListener() {}, removeEventListener() {},
+		}),
 	})) {
 		previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
 		Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: next });
@@ -60,7 +72,12 @@ async function fixture({ desktop = true } = {}) {
 	let controller!: InteractionLayersController;
 	function Harness() {
 		controller = useInteractionLayers();
-		return <div data-testid="clipping-dock" data-attachment-composer="" style={{ overflow: "hidden" }}><Composer busy={false} value={value} onChange={(next) => { value = next; draw(); }} onSend={() => { sends++; }} onStop={() => {}} canSend /></div>;
+		return <div data-testid="clipping-dock" data-attachment-composer="" style={{ overflow: "hidden" }}>
+			<Composer busy={busy} value={value} onChange={(next) => { value = next; draw(); }}
+				onSend={capture => { sends++; sentFiles = capture?.().files ?? []; }} onStop={() => { stops++; }}
+				sendAllowed={sendAllowed} finishingDictation={finishingDictation} readingAttachments={readingAttachments}
+				canSend={!!value} fileInsertion={fileInsertion} nextProblem={nextProblem} onNext={() => { advances++; }} />
+		</div>;
 	}
 	function draw() { root.render(<InteractionLayersProvider><Harness /></InteractionLayersProvider>); }
 	await act(async () => { draw(); });
@@ -82,6 +99,17 @@ async function fixture({ desktop = true } = {}) {
 		get pickerClicks() { return pickerClicks; },
 		get folderCalls() { return folderCalls; },
 		get sends() { return sends; },
+		get stops() { return stops; },
+		get advances() { return advances; },
+		get sentFiles() { return sentFiles; },
+		readingAttachments,
+		picker,
+		async edit(text: string) {
+			await act(async () => { value = text; draw(); });
+		},
+		async send() {
+			await act(async () => { doc.querySelector("form")!.dispatchEvent(new win.Event("submit", { bubbles: true, cancelable: true })); });
+		},
 		setFolderResult(result: typeof folderResult) { folderResult = result; },
 		async choice(label: string) {
 			await act(async () => { Array.from(doc.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find((button) => button.textContent === label)!.click(); });
@@ -185,7 +213,8 @@ describe("composer attach button", () => {
 	});
 
 	it("desktop: the button offers Files/Folder, and Files keeps multi-file any-type chips at the caret", async () => {
-		const f = await fixture();
+		const f = await fixture({ touch: true });
+		assert.equal(f.picker.hasAttribute("accept"), false);
 		assert.equal(f.button.getAttribute("aria-disabled"), "false");
 		f.caret(4);
 		await act(async () => { f.button.click(); });
@@ -287,7 +316,158 @@ describe("composer attach button", () => {
 		assert.equal(f.sends, 0);
 	});
 
-	it("browser: the button stays inert and the picker never opens", async () => {
+	it("phone: pick, cancel, remove and reselect images without changing or sending the text", async () => {
+		const f = await fixture({ desktop: false, phone: true });
+		assert.equal(f.button.getAttribute("aria-disabled"), "false");
+		assert.equal(f.button.hasAttribute("aria-haspopup"), false);
+		const accepted = f.picker.getAttribute("accept")!.split(",");
+		for (const type of ["image/png", "image/jpeg", "image/webp", "image/gif", "application/pdf", "text/plain", ".md"]) assert.ok(accepted.includes(type));
+		await act(async () => { f.button.click(); });
+		assert.equal(f.pickerClicks, 1);
+		assert.equal(f.doc.querySelector('[role="menu"]'), null);
+		const photo = new File(["photo"], "board.jpg", { type: "image/jpeg" });
+		const screenshot = new File(["screenshot"], "figure.png", { type: "image/png" });
+		f.picker.value = "board.jpg";
+		await f.pick([photo, screenshot]);
+		assert.equal(f.picker.value, "");
+		await f.pick([]);
+		assert.equal(f.doc.querySelectorAll('[data-testid="pending-images"] img').length, 2);
+		await act(async () => { f.doc.querySelector<HTMLButtonElement>('[aria-label="Remove board.jpg"]')!.click(); });
+		assert.equal(f.doc.querySelectorAll('[data-testid="pending-images"] img').length, 1);
+		await f.pick([photo]);
+		assert.equal(f.value, "readthis");
+		assert.equal(f.sends, 0);
+		await f.send();
+		assert.equal(f.sends, 1);
+		assert.deepEqual(f.sentFiles, [screenshot, photo]);
+	});
+
+	it("wide touch browser: unsupported files produce a notice and leave valid images intact", async () => {
+		const f = await fixture({ desktop: false, touch: true });
+		await act(async () => { f.button.click(); });
+		assert.equal(f.pickerClicks, 1);
+		const image = new File(["photo"], "board.webp", { type: "image/webp" });
+		await f.pick([image, f.file("unsupported.zip"), new File([], "empty.png", { type: "image/png" })]);
+		assert.match(f.doc.querySelector('[role="status"]')!.textContent!, /PNG, JPEG, WebP, or GIF/);
+		assert.match(f.doc.body.textContent!, /unsupported.zip/);
+		assert.equal(f.byteReads, 0);
+		assert.equal(f.value, "readthis");
+		await f.send();
+		assert.deepEqual(f.sentFiles, [image]);
+	});
+
+	it("phone: only documents go to the extractor, in order, and their text stays editable until Send", async t => {
+		const f = await fixture({ desktop: false, touch: true });
+		const image = new File(["img"], "board.jpg", { type: "image/jpeg" });
+		const requests: string[] = [];
+		const pdf = Promise.withResolvers<Response>();
+		t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+			const form = init.body as FormData;
+			const file = form.get("file") as File;
+			requests.push(`${init.method} ${url} ${file.name} ${[...form.keys()]}`);
+			if (file.name === "page.PDF") return pdf.promise;
+			return Response.json({ name: file.name, markdown: "Second", notices: [] });
+		});
+		await f.pick([f.file("page.PDF"), image, new File(["Second"], "note.md")]);
+		assert.equal(requests.length, 1);
+		assert.equal(f.button.disabled, true);
+		await f.send();
+		assert.equal(f.sends, 0);
+		await f.edit("Typed during extraction");
+		await act(async () => { pdf.resolve(Response.json({ name: "page.PDF", markdown: "First", notices: ["Check the text."] })); });
+		assert.deepEqual(requests, ["POST /api/attachments/markdown page.PDF file", "POST /api/attachments/markdown note.md file"]);
+		assert.equal(f.value, "Typed during extraction\n\npage.PDF\nFirst\n\nnote.md\nSecond");
+		assert.match(f.doc.body.textContent!, /Check the text/);
+		assert.equal(f.sends, 0);
+		await f.edit("Edited draft");
+		await f.send();
+		assert.equal(f.sends, 1);
+		assert.deepEqual(f.sentFiles, [image]);
+	});
+
+	it("phone: conversion failures and rejected files leave the draft intact", async t => {
+		const f = await fixture({ desktop: false, touch: true });
+		const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({ error: "No text found." }, { status: 400 }));
+		const large = f.file("large.pdf");
+		Object.defineProperty(large, "size", { value: 26 * 1024 * 1024 });
+		await f.pick([large, f.file("archive.zip"), new File([], "blank.txt"), f.file("scan.pdf")]);
+		assert.equal(fetch.mock.callCount(), 1);
+		const notice = f.doc.querySelector('[role="status"]')!.textContent!;
+		for (const error of ["large.pdf", "archive.zip", "blank.txt", "No text found."]) assert.ok(notice.includes(error));
+		assert.equal(f.value, "readthis");
+		assert.equal(f.button.disabled, false);
+		assert.equal(f.sends, 0);
+	});
+
+	it("phone: cancel stops an in-flight upload, blocks Next and ignores a late result", async t => {
+		const f = await fixture({ desktop: false, touch: true, nextProblem: true });
+		await f.edit("");
+		const result = Promise.withResolvers<Response>();
+		const fetch = t.mock.method(globalThis, "fetch", () => result.promise);
+		await f.pick([f.file("page.pdf"), f.file("next.pdf")]);
+		assert.equal(f.readingAttachments.current, true, "window Enter must wait as well");
+		await f.send();
+		assert.equal(f.advances, 0);
+		const cancel = [...f.doc.querySelectorAll("button")].find(b => b.textContent === "Cancel")!;
+		await act(async () => { cancel.click(); });
+		assert.equal(f.readingAttachments.current, false);
+		assert.equal(fetch.mock.calls[0]!.arguments[1]?.signal?.aborted, true);
+		await act(async () => { result.resolve(Response.json({ markdown: "Late", notices: [] })); });
+		assert.equal(fetch.mock.callCount(), 1);
+		assert.equal(f.value, "");
+		await f.send();
+		assert.equal(f.advances, 1);
+	});
+
+	it("phone: Stop remains available and leaving the composer cancels conversion", async t => {
+		const f = await fixture({ desktop: false, touch: true, busy: true });
+		const result = Promise.withResolvers<Response>();
+		const fetch = t.mock.method(globalThis, "fetch", () => result.promise);
+		await f.pick([f.file("page.pdf")]);
+		await f.send();
+		assert.equal(f.stops, 1);
+		assert.equal(f.sends, 0);
+		await cleanup!();
+		cleanup = undefined;
+		assert.equal(f.readingAttachments.current, false);
+		assert.equal(fetch.mock.calls[0]!.arguments[1]?.signal?.aborted, true);
+		result.resolve(Response.json({ markdown: "Late" }));
+		await result.promise;
+		assert.equal(f.value, "readthis");
+	});
+
+	for (const pending of [{ finishingDictation: true }, { sendAllowed: false }]) {
+		it(`phone: selections cannot join a pending submission (${Object.keys(pending)[0]})`, async t => {
+			const f = await fixture({ desktop: false, phone: true, ...pending });
+			const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({ markdown: "Late" }));
+			assert.equal(f.button.disabled, true);
+			// A native picker that was already open could still deliver change.
+			await f.pick([new File(["image"], "late.png", { type: "image/png" }), f.file("late.pdf")]);
+			assert.equal(fetch.mock.callCount(), 0);
+			assert.equal(f.doc.querySelector('[data-testid="pending-images"]'), null);
+			assert.equal(f.value, "readthis");
+		});
+	}
+
+	it("phone: the 2 MiB draft limit counts combined UTF-8 text and preserves the previous draft", async t => {
+		const f = await fixture({ desktop: false, phone: true });
+		const markdown = "é".repeat(512 * 1024);
+		const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({ markdown, notices: [] }));
+		await f.pick([f.file("a.txt"), f.file("b.txt"), f.file("c.txt")]);
+		assert.equal(fetch.mock.callCount(), 2, "stop before uploading further documents");
+		assert.equal(f.value, "readthis");
+		assert.match(f.doc.body.textContent!, /2 MiB/);
+		assert.equal(f.readingAttachments.current, false);
+	});
+
+	it("touch browser: a composer that opts out of file insertion cannot pick images", async () => {
+		const f = await fixture({ desktop: false, touch: true, fileInsertion: false });
+		await act(async () => { f.button.click(); });
+		assert.equal(f.pickerClicks, 0);
+		assert.equal(f.button.getAttribute("aria-disabled"), "true");
+	});
+
+	it("non-touch desktop browser: the button stays inert and the picker never opens", async () => {
 		const f = await fixture({ desktop: false });
 		assert.equal(f.button.getAttribute("aria-disabled"), "true");
 		await act(async () => { f.button.click(); });

@@ -268,6 +268,7 @@ export function Home({
 					<div data-attachment-composer="" className="rounded-2xl border bg-card shadow-lg">
 						<Composer
 							inputRef={topicInputRef}
+							finishingDictation={dictation.phase === "stopping"} // FORK (phone attachments): Send awaits the transcript.
 							value={topic}
 							onChange={(value) => {
 								topicRef.current = value;

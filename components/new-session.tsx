@@ -19,6 +19,7 @@ import { ComposerActions, MultiSessionControl, NodePickerControl } from "@/compo
 import { OPENING_PROMPT_FAILURE } from "@/components/opening-prompt";
 import { SessionStarter } from "@/components/start-session";
 import { DictationErrorLine } from "@/components/phone/dictation-error-line"; // FORK (phone dictation error)
+import { useIsTouchScreen } from "@/components/phone/use-phone"; // FORK (phone attachments)
 import type { CaptureClipboardSubmission } from "./plugin-submission-adapters";
 import type { ChatSettings, GraphSnapshot } from "@/src/core";
 
@@ -130,6 +131,7 @@ export function DraftShell({
 }) {
 	const controller = useOptionalInteractionLayers();
 	const pathname = usePathname();
+	const touch = useIsTouchScreen();
 	const bodyRef = useRef<HTMLDivElement>(null);
 	const frameRef = useRef<HTMLDivElement>(null);
 	const panelRef = useRef<HTMLElement>(null);
@@ -144,8 +146,16 @@ export function DraftShell({
 		Array.from(document.querySelectorAll<HTMLElement>('[data-testid="composer"] [data-file-path-input]')),
 		[]);
 	useFieldCycle(cycleComposer);
+	// FORK (phone attachments): dictation keeps the callback from recording
+	// start. Read edits and imported text at delivery, even before a rerender.
+	const draftRef = useRef(text);
+	useLayoutEffect(() => { draftRef.current = text; }, [text]);
+	const changeDraft = (next: string) => {
+		draftRef.current = next;
+		onChange(next);
+	};
 	const dictation = useDictation({
-		append: (t) => onChange(joinDictation(text, t)),
+		append: (t) => changeDraft(joinDictation(draftRef.current, t)),
 	});
 	// A LIVE dictation keeps the composer sendable ("nothing gets lost"
 	// round, owner 2026-10-01): the spoken text is deferred in the run's
@@ -195,7 +205,9 @@ export function DraftShell({
 					{/* The pointer-events pattern (953b22b): the sticky wrapper is
 					    pointer-events-none so nothing here blocks the empty-state
 					    area; the blob and the stats row re-enable it themselves. */}
-					<div className="pointer-events-none sticky bottom-0 mt-auto min-w-0 flex-1">
+					{/* FORK (phone attachments): when the draft outgrows the viewport,
+					    let the introduction slide up and keep Send on screen. */}
+					<div className={`pointer-events-none sticky bottom-0 min-w-0 flex-1 ${touch ? "self-end" : "mt-auto"}`}>
 						<Conversation className="h-full min-w-0 flex-1" initial="instant">
 							<ConversationContent className="min-h-full gap-0 p-0">
 								<ConversationEmptyState
@@ -228,9 +240,10 @@ export function DraftShell({
 								<div data-attachment-composer="" className="pointer-events-auto overflow-hidden rounded-2xl border bg-card shadow-lg">
 									<Composer
 										busy={false}
+										finishingDictation={dictation.phase === "stopping"}
 										starting={busy}
 										value={text}
-										onChange={onChange}
+										onChange={changeDraft}
 										onSend={handleSend}
 										onStop={() => {}}
 										canSend={canSend}

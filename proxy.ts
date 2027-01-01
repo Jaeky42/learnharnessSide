@@ -4,9 +4,9 @@ import { SERVER_MARKER_COOKIE, serverGate, serverModeEnabled } from "./src/serve
 import { SYNC_MARKER_COOKIE } from "./src/core/sync/sessions.ts";
 import { heldElsewhereResponse, sessionWritePath, syncInUse } from "./src/server/sync/engine.ts";
 
-/** Protects API methods, including SSE and spending/settings routes. The one
- * streamed document route enforces the identical all-method request policy
- * inside its handler, avoiding Next's silently truncated Proxy body clone.
+/** Protects API methods, including SSE and spending/settings routes. The
+ * streamed document routes enforce the identical all-method request policy
+ * inside their handlers, avoiding Next's silently truncated Proxy body clone.
  * No public callback or worker bypass: legitimate self-HTTP still needs the capability.
  *
  * FORK (cloud sync Phase 1): with LH_SERVER_MODE=1 the login
@@ -19,7 +19,7 @@ import { heldElsewhereResponse, sessionWritePath, syncInUse } from "./src/server
  * (apiRequestRefusal) everywhere else. Upstream's browser-mode Host
  * allow-list would refuse the server's own domain, and the login gate
  * already refuses cross-site writes. `apiGate` in src/server/api-gate.ts is
- * the same rule for the one route that skips this proxy. */
+ * the same rule for the document routes that skip this proxy. */
 export function proxy(request: NextRequest) {
 	const gated = serverGate({ method: request.method, pathname: request.nextUrl.pathname, headers: request.headers, url: request.url });
 	if (gated) return gated;
@@ -54,9 +54,7 @@ export function proxy(request: NextRequest) {
 }
 
 export const config = {
-	// Pages and every API route, except static build files and the one
-	// streamed plugin document endpoint (exactly that path, not the documents
-	// subtree or other plugin routes), which runs the same gates inside its
-	// handler. Must remain static literals.
-	matcher: ["/((?!_next/static|_next/image|favicon.ico|api/plugins/[^/]+/documents/markdown/?$).*)"],
+	// FORK (phone attachments): only these exact upload paths run apiGate in
+	// their handlers. Keep sibling routes behind Proxy and the matcher static.
+	matcher: ["/((?!_next/static|_next/image|favicon.ico|api/plugins/[^/]+/documents/markdown/?$|api/attachments/markdown/?$).*)"],
 };

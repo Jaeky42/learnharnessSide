@@ -194,6 +194,8 @@ export function StatsBar({
 					<div
 						ref={panelRef}
 						data-testid="stats-detail"
+						// FORK (phone bottom layout): hook for app/phone.css popover alignment & visible-height cap.
+						data-phone="stats-popover"
 						style={{ positionAnchor: anchorName, zIndex: INTERACTION_LAYER_Z_BASE + popupLayer.order }}
 						className="lh-stats-detail mb-1.5 rounded-xl border bg-card p-3 text-xs text-muted-foreground shadow-xl"
 					>

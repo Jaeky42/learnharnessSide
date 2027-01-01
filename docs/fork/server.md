@@ -27,7 +27,7 @@ This is the login of a single-copy server (no `LH_GATE_SECRET`). Behind the gate
 - `src/core/server-auth.ts` (rules)
 - `src/store/server-auth.ts` (file)
 - `src/server/server-auth.ts` and `server-auth-pages.ts` (gate, routes, pages)
-- `proxy.ts` (calls the gate; the matcher now covers pages, which pass straight through outside server mode)
+- `proxy.ts` calls the gate for pages and APIs. The two document endpoints, `/api/plugins/<id>/documents/markdown` and `/api/attachments/markdown`, call the same gate through `src/server/api-gate.ts` inside each handler before reading the body. This keeps Next from truncating large uploads. Both use one shared conversion slot per server process.
 - `instrumentation.ts` (prints the setup code)
 - `app/{login,setup}/route.ts`, `app/api/server-auth/*`
 - `components/settings/account-section.tsx`

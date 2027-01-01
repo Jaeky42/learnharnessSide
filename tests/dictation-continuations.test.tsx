@@ -127,6 +127,28 @@ test("DraftShell aborts pending send on provider failure and allows an explicit 
 	} finally { await f.close(); }
 });
 
+// FORK (phone attachments): dictation may span a document import or edits to its text.
+test("DraftShell sends speech with the latest draft and never restores deleted passages", async () => {
+	const sent: string[] = [];
+	function Draft() {
+		const [text, setText] = useState("delete this passage");
+		const current = React.useRef(text);
+		return <DraftShell busy={false} text={text}
+			onChange={next => { current.current = next; setText(next); }}
+			onSend={() => { sent.push(current.current); }} />;
+	}
+	const f = await fixture("/chat/new", <Draft />);
+	try {
+		await f.dictate();
+		await type("edited document");
+		await submitForm(document.querySelector<HTMLButtonElement>('[aria-label="Send"]')!);
+		assert.deepEqual(sent, []);
+		await f.settle(Response.json({ text: "spoken words" }));
+		assert.deepEqual(sent, ["edited document spoken words"]);
+		assert.equal(field().textContent, "edited document spoken words");
+	} finally { await f.close(); }
+});
+
 test("DraftShell retains salvaged speech without implicitly sending an incomplete recording", async () => {
 	const sent: string[] = [];
 	function Draft() { const [text, setText] = useState("typed topic"); return <DraftShell busy={false} text={text} onChange={setText} onSend={() => { sent.push(text); }} />; }

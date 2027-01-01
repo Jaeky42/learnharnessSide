@@ -667,3 +667,73 @@ describe("phone menus above their anchor are pinned by their top", async () => {
 		assert.deepEqual(phoneTopPlacement(down, 100, 200), down);
 	});
 });
+
+describe("phone bottom footer layout survives upstream narrow-composer reflows", () => {
+	const ruleFor = (selector: string) => {
+		for (const media of blocks(css)) for (const rule of blocks(media.body)) if (rule.prelude === `html:not(.lh-electron) ${selector}`) return rule.body;
+		return "";
+	};
+
+	it("disables desktop narrow-pane container queries on phone and keeps the single-row footer", () => {
+		assert.match(ruleFor(".lh-composer-fit"), /container-type: normal;/);
+		const layout = ruleFor(".lh-composer-fit .lh-composer-layout");
+		assert.match(layout, /--lh-composer-layout: row;/);
+		assert.match(layout, /--lh-composer-stats: full;/);
+		assert.match(layout, /--lh-composer-mic: labeled;/);
+		assert.match(layout, /--lh-composer-leading: inline;/);
+		assert.match(ruleFor('[data-phone="stats"]'), /flex-wrap: nowrap;/);
+		assert.match(ruleFor('[data-phone="stats"] > :is(.lh-composer-leading, .lh-composer-actions)'), /display: contents;/);
+		assert.match(ruleFor('[data-phone="stats"] .lh-composer-stats-full'), /display: block;/);
+		assert.match(ruleFor('[data-phone="stats"] .lh-composer-stats-compact'), /display: none;/);
+	});
+
+	it("prevents inline-size containment and clip-path from collapsing the dictation lane to 0px", () => {
+		const lane = ruleFor('[data-phone="stats"] .lh-composer-dictation');
+		assert.match(lane, /container-type: normal;/);
+		assert.match(lane, /clip-path: none;/);
+		assert.match(lane, /width: auto;/);
+		assert.match(lane, /flex: none;/);
+		const idle = ruleFor('[data-phone="stats"] [data-testid="dictation-toggle"]:not([class*="destructive"])');
+		assert.match(idle, /width: 1\.75rem;/);
+		assert.match(idle, /height: 1\.75rem;/);
+		assert.match(idle, /padding: 0;/);
+		assert.match(ruleFor('[data-phone="stats"] [data-testid="dictation-toggle"][data-dictation-error] > svg'), /color: var\(--lh-error\);/);
+		assert.match(ruleFor('[data-phone="stats"] [data-testid="dictation-bar"]'), /flex-direction: row;/);
+		assert.match(ruleFor('[data-phone="stats"] [data-testid="dictation-bar"] .lh-dictation-stop-label'), /display: none;/);
+		assert.match(ruleFor('[data-phone="stats"] [data-testid="dictation-meter"]'), /width: 3\.5rem;/);
+	});
+
+	it("keeps Model and Thinking on one row and restores the stats popover hook", () => {
+		const model = ruleFor('[data-phone="stats"] [data-testid="model-control"]');
+		assert.match(model, /flex-direction: row;/);
+		assert.match(model, /align-items: center;/);
+		assert.match(ruleFor('[data-phone="stats"] [data-testid="model-control"] > button:last-of-type'), /flex: none;/);
+		const popover = ruleFor('[data-phone="stats-popover"]');
+		assert.match(popover, /left: max\(0\.75rem, env\(safe-area-inset-left, 0px\)\);/);
+		assert.match(popover, /bottom: anchor\(top, calc\(3\.25rem \+ env\(safe-area-inset-bottom, 0px\)\)\);/);
+		assert.match(ruleFor('body[data-lh-keyboard-up] [data-phone="stats-popover"]'), /bottom: anchor\(top, 3rem\);/);
+		const statsBar = readFileSync(path.join(root, "components/stats-bar.tsx"), "utf8");
+		assert.match(statsBar, /data-phone="stats"/);
+		assert.match(statsBar, /data-phone="stats-popover"/);
+		assert.match(readFileSync(path.join(root, "components/chat.tsx"), "utf8"), /<div ref=\{blockRef\} data-phone="dock"/);
+	});
+
+	it("handles compressed 320-360px Home and recording states while leaving 390px idle untouched", () => {
+		const media = (prelude: string) => blocks(css).find((b) => b.prelude === prelude)?.body ?? "";
+		const ruleIn = (prelude: string, selector: string) => {
+			for (const rule of blocks(media(prelude))) if (rule.prelude === `html:not(.lh-electron) ${selector}`) return rule.body;
+			return "";
+		};
+		// Stats legibility priority while recording: model-control shrinks before stats.
+		assert.match(ruleFor('[data-phone="stats"] .lh-composer-stats'), /flex: none;/);
+		assert.match(ruleFor('[data-phone="stats"] [data-testid="model-control"]'), /flex: 0 1 auto;/);
+		// Responsive meter shrinks below 390px while keeping 3.5rem at 390px+.
+		assert.match(ruleFor('[data-phone="stats"]:has(.lh-composer-stats) [data-testid="dictation-meter"]'), /width: clamp\(1\.5rem, calc\(100vw - 20\.5rem\), 3\.5rem\);/);
+		assert.match(ruleFor('[data-phone="stats"]:has([data-testid="home-mode-switch"]) [data-testid="dictation-meter"]'), /width: clamp\(1\.25rem, calc\(100vw - 20\.5rem\), 3\.5rem\);/);
+		// Home recording reclaims mode-switch and pill chrome without touching 390px idle.
+		assert.match(ruleFor('[data-phone="stats"]:has([data-testid="dictation-bar"]) [data-testid="home-mode-switch"] svg'), /display: none;/);
+		// Compact idle rules are strictly scoped to <=380px / <=340px so 390px idle stays unchanged.
+		assert.match(ruleIn("@media (max-width: 639.98px) and (max-width: 380px)", '[data-phone="stats"]'), /gap: 0\.25rem;/);
+		assert.match(ruleIn("@media (max-width: 639.98px) and (max-width: 340px)", '[data-phone="stats"] [data-testid="home-mode-switch"] svg'), /display: none;/);
+	});
+});

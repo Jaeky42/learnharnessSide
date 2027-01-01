@@ -766,6 +766,7 @@ export function Chat({
 	 * resets still bump a revision so the local field can sync. */
 	const textRef = useRef("");
 	const composerInputRef = useRef<HTMLDivElement>(null);
+	const readingAttachments = useRef(false); // FORK (phone attachments): also gates the global practice shortcut.
 	const composerEditRevision = useRef(0);
 	const applyText = useCallback((v: string) => {
 		textRef.current = v; composerEditRevision.current++;
@@ -1272,7 +1273,7 @@ export function Chat({
 				),
 		);
 	const sendNext = useCallback(() => {
-		if (!nextReady || submissionRunner.occupied) return;
+		if (!nextReady || submissionRunner.occupied || readingAttachments.current) return;
 		if (openingDraftRef.current === null && composerClipboard.images.length) { void prepareText(undefined, undefined, undefined, composerClipboard.capture); return; }
 		if (pendingTextInput) { void prepareText(); return; }
 		void send({ type: "next" });
@@ -2914,6 +2915,7 @@ export function Chat({
 							value={textRef.current}
 							pendingInput={pendingTextInput}
 							clipboard={composerClipboard}
+							readingAttachments={readingAttachments}
 							revision={composerDraftRevision}
 							onChange={recordComposerText}
 							inputRef={composerInputRef}

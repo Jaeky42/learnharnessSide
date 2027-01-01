@@ -7,11 +7,13 @@ import { NextRequest } from "next/server";
 // Installed Next retains this name for its Proxy matcher test helper.
 import { unstable_doesMiddlewareMatch as unstable_doesProxyMatch } from "next/experimental/testing/server";
 import { config, proxy } from "../proxy.ts";
+import { createAttachmentDocumentRoute } from "../src/server/attachment-documents.ts";
 import { createPluginDocumentConverter, MAX_DOCUMENT_BODY_BYTES } from "../src/server/plugin-documents.ts";
 import { createPluginDocumentRoute, createPluginTransport } from "../src/server/plugin-transport.ts";
 
 const origin = "http://localhost";
 const documentPath = "/api/plugins/document-one/documents/markdown";
+const attachmentPath = "/api/attachments/markdown";
 const result = { name: "small.txt", markdown: "small valid text 字", notices: [] as string[] };
 
 /** Next's router tests the raw AND decoded pathname with OR semantics. */
@@ -23,8 +25,9 @@ function proxyMatches(path: string): boolean {
 	return matches(url);
 }
 
-it("Proxy excludes only the exact document endpoint, optional trailing slash and query, including encoded valid IDs", () => {
+it("Proxy excludes only the exact document endpoints, optional trailing slash and query, including encoded valid IDs", () => {
 	for (const path of [
+		attachmentPath, `${attachmentPath}/`, `${attachmentPath}?file=1`,
 		documentPath, `${documentPath}/`, `${documentPath}?request=1`, `${documentPath}/?request=1`,
 		"/api/plugins/document%2Done/documents/markdown", "/api/plugins/%64ocument-one/documents/markdown/",
 	]) assert.equal(proxyMatches(path), false, path);
@@ -37,11 +40,12 @@ it("Proxy retains API roots, siblings, endpoint lookalikes and all other API rou
 		"/api/plugins/document-one/documents", "/api/plugins/document-one/documents/other",
 		`${documentPath}/extra`, `${documentPath}ish`, `${documentPath}.json`, `${documentPath}.rsc`,
 		"/api/plugins/document-one/other/documents/markdown", "/api/plugins/documents/markdown",
+		"/api/attachments", "/api/attachments/other", `${attachmentPath}/extra`, `${attachmentPath}ish`, `${attachmentPath}.json`,
 		"/api/graph/import", "/api/events", "/api/chat", "/api/settings/models", "/api/chats/scratch/markdown",
 	]) assert.equal(proxyMatches(path), true, path);
 	// FORK (server mode): pages run through the Proxy too, for the cloud server's
 	// login gate (they pass straight through outside server mode). Only static
-	// build files and the exact document endpoint stay outside it.
+	// build files and the exact document endpoints stay outside it.
 	for (const path of ["/", "/chat/new", "/apix", "/api-other/plugins/document-one/documents/markdown"]) {
 		assert.equal(proxyMatches(path), true, path);
 	}
@@ -100,6 +104,18 @@ it("current Proxy config leaves a valid no-Content-Length multipart document con
 	assert.equal(request.headers.has("content-length"), false);
 	assert.deepEqual(await createPluginDocumentConverter().convert(request, new AbortController().signal), result);
 	assert.equal(cloned, false);
+});
+
+// FORK (phone attachments): a valid form followed by an oversized epilogue
+// must fail at the real converter, even without a declared request size.
+it("the mobile picker upload reaches its gated handler with the original byte stream", async () => {
+	const route = createAttachmentDocumentRoute();
+	const valid = await uploadThroughNext(attachmentPath, false);
+	assert.equal(valid.cloned, false);
+	assert.deepEqual(await (await route.POST(valid.request)).json(), result);
+	const oversized = await uploadThroughNext(attachmentPath, true);
+	assert.equal(oversized.cloned, false);
+	assert.equal((await route.POST(oversized.request)).status, 413);
 });
 
 const methods = ["POST", "GET", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"] as const;

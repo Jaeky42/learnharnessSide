@@ -15,6 +15,12 @@ export function useLearnerImageClipboard(enabled: boolean, owner?: ClipboardImag
 	const [local] = useState(() => new ClipboardImageDraft());
 	const draft = owner ?? local;
 	const [, refresh] = useReducer(n => n + 1, 0);
+	// FORK (phone attachments): picked and pasted images share one budget and send lifecycle.
+	const addImages = (files: readonly File[]) => {
+		if (!enabled || !files.length) return;
+		draft.add(files);
+		refresh();
+	};
 	const [hidden, setHidden] = useState<{ draft: ClipboardImageDraft; ids: ReadonlySet<number> }>();
 	const captureFrom = (source: ClipboardImageDraft): ReturnType<CaptureClipboardSubmission> => {
 		const captured = source.capture(refresh);
@@ -30,6 +36,7 @@ export function useLearnerImageClipboard(enabled: boolean, owner?: ClipboardImag
 		};
 	};
 	return {
+		addImages,
 		images: hidden?.draft === draft ? draft.images.filter(image => !hidden.ids.has(image.id)) : draft.images,
 		notice: draft.notice,
 		capture: () => captureFrom(draft),
@@ -37,7 +44,7 @@ export function useLearnerImageClipboard(enabled: boolean, owner?: ClipboardImag
 		remove: (id: number) => { draft.remove(new Set([id])); onRemove?.(); refresh(); },
 		onPasteImages(event: ClipboardEvent) {
 			if (enabled && isInteractionScopeEligible(event.currentTarget as HTMLElement, controller)) {
-				claimClipboardImages(event, files => { draft.add(files); refresh(); });
+				claimClipboardImages(event, addImages);
 			}
 		},
 	};
