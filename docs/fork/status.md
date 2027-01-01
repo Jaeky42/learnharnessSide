@@ -5,7 +5,7 @@ Kept current: a ship adds one row here and one entry in `history/ship-log.md`. T
 ## Where the branches stand
 
 - On `side-tutor` at `c5e49c8a`, [Windows run 74](https://github.com/Jaeky42/learnharnessSide/actions/runs/53083047366) published [Windows 0.9.74](https://github.com/Jaeky42/learnharnessSide/releases/tag/v0.9.74). [Server run 171](https://github.com/Jaeky42/learnharnessSide/actions/runs/53083047374) published `:latest` and `latest-c5e49c8`.
-- On `claude/pensive-goldberg-7dty2m` at `c5e49c8a`, [live run 172](https://github.com/Jaeky42/learnharnessSide/actions/runs/53083047542) published `:dev` and `dev-c5e49c8`. Both accounts now run the published image after the on-host update and the account manager's Docker group correction. The HTTPS login page returned 200. GitHub's SSH connection to the host timed out twice and remains unresolved.
+- On `claude/pensive-goldberg-7dty2m` at `c5e49c8a`, [live run 172](https://github.com/Jaeky42/learnharnessSide/actions/runs/53083047542) published `:dev` and `dev-c5e49c8`. Both accounts run the published image. After the VPS migration, correcting GitHub's SSH address and pinned host key restored [deployment from GitHub](https://github.com/Jaeky42/learnharnessSide/actions/runs/53083047542/attempts/3). The HTTPS login page returned 200.
 - Cloud Sync stays on protocol **3**. Chat records remain format 2, source organization format 1 and Flashcards format 1. Keep the server and PC on the same protocol.
 
 ## What shipped
