@@ -83,6 +83,19 @@
 
 ## Money is not math
 
+### Accounting amounts in lessons and questions
+
+On desktop and phone, a price written as `$\$90$` or `\(\$1{,}234.50\)` uses the surrounding text's font, size and baseline. This applies to saved lessons, questions and answer choices. Only the display changes. Grading and sync keep the original text and option identifiers.
+
+- A single amount can include a sign, cents, grouped thousands or parentheses for a loss. The renderer preserves precision and recognizes `\text{\$}90` and `\text{\$90}` inside inline math.
+- Calculations such as `$\$90 - \$6$`, variables, plain math numbers like `$3$` and display math still use KaTeX. Code stays literal.
+- Markdown resolves code, links and emphasis first. The renderer then replaces only whole inline prices. New text selections read the amount as shown. Older highlights and whole-table copies can still use the original TeX.
+- During streaming, an unfinished price such as `$\$90` can otherwise turn into an error at the escaped dollar. The renderer handles that suffix only at the end of prose while the answer is arriving. Completed text uses the usual delimiter rules and cache.
+
+See [the renderer tests](../../tests/money-not-math.test.tsx) for mixed questions, punctuation, streaming and Markdown copy checks.
+
+### Bare dollar signs in prose
+
 - **Money is not math: the renderer's own rule** (owner's report after the money bullet shipped, with two screenshots from the iPhone: "comparing $73,000 with $70,000 measures the lifetime gain" drawn as "73,000*with*70,000", and "the $3,000 fair-value loss and removing the remaining $3,000" as one italic run; an older chat, where the model had written its amounts inside formulas, was fine).
   - **Why the bullet didn't hold:** it is a request to the model. The model in the screenshot wrote bare amounts anyway, and no instruction repairs a reply that is already saved.
   - **The rule** (`isMoneyPair` in `src/core/content-reader.ts`): a pair of single dollars is money, not a formula, when it **opens on a digit** and its **closing dollar looks like the start of an amount or a formula, never the end of one**:

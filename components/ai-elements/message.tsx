@@ -1,6 +1,6 @@
 "use client";
 
-import { transcriptMath } from "@/components/transcript-math";
+import { rehypeInlinePrices, transcriptMath } from "@/components/transcript-math";
 import { Button } from "@/components/ui/button";
 import {
   ButtonGroup,
@@ -393,6 +393,7 @@ export const streamdownRehypePlugins = [
     ...defaultRehypePlugins,
     harden: [hardenPlugin, { ...hardenOptions, allowedImagePrefixes: [] }],
   }),
+  rehypeInlinePrices, // FORK (money is not math): prose before math punctuation glue.
   rehypeGluePunctuation,
 ] as NonNullable<StreamdownProps["rehypePlugins"]>;
 
@@ -403,12 +404,11 @@ export const MessageResponse = memo(
     // Streamdown's memo compares mode, but not parseIncompleteMarkdown.
     // Explicit repair overrides can change even with identical text/mode.
     const repairKey = parseIncompleteMarkdown === undefined ? "default" : String(parseIncompleteMarkdown);
-    // Legacy backslash delimiters are converted in a single linear scan;
-    // native dollar math passes through to Streamdown unchanged. Incomplete
-    // legacy spans are left for a later render when their closer arrives.
+    // FORK (money is not math): repair a partial price only while streaming.
+    // Completed messages and tool text share the normal display transform.
     const content =
       typeof children === "string"
-        ? transformMathDelimiters(children)
+        ? transformMathDelimiters(children, renderMode === "streaming")
         : children;
 
     return (

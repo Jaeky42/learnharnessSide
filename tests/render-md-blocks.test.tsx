@@ -249,15 +249,19 @@ describe("md-blocks — tables", () => {
 		const source = [
 			"| $x^2$ | Meaning |",
 			"| --- | --- |",
-			String.raw`| **$\frac{1}{2}$** and $x\|y$ | $$\text{\$5}$$, a\|b |`,
+			String.raw`| **$\frac{1}{2}$** and $x\|y$ | $$\text{\$5}$$, $$\text{\$5}x$$, a\|b |`,
 		].join("\n");
 		const copied = tableNodeToMarkdown(parseTable(source));
 		assert.equal(copied, source);
 		const { document } = parseHTML(render(copied));
 		assert.equal(document.querySelectorAll("tbody td").length, 2);
 		assert.deepEqual([...document.querySelectorAll("table .katex[data-tex]")].map(formula => formula.getAttribute("data-tex")), [
-			"x^2", String.raw`\frac{1}{2}`, String.raw`x\|y`, String.raw`\text{\$5}`,
+			"x^2", String.raw`\frac{1}{2}`, String.raw`x\|y`, String.raw`\text{\$5}x`,
 		]);
+		// FORK (money is not math): only the stand-alone price uses prose.
+		const price = document.querySelector("table [data-price-tex]");
+		assert.equal(price?.textContent, "$5");
+		assert.equal(price?.getAttribute("data-price-tex"), String.raw`\text{\$5}`);
 		assert.equal(document.querySelector("td strong .katex")?.getAttribute("data-tex"), String.raw`\frac{1}{2}`);
 	});
 

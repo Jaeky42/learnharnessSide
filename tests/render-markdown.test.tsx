@@ -349,8 +349,10 @@ describe("escaped dollars inside math — rendering", () => {
 		assert.ok(html.includes("Line B:"), "prose between spans survives");
 	});
 
-	it("renders the \\text{\\$} form (Test 5's text-mode dollar)", () => {
-		const html = render("Price: $\\text{\\$}12$ today.");
+	// FORK (money is not math): a text-mode dollar can appear in either.
+	it("renders a text-mode price as prose and keeps the same symbol in formulas", () => {
+		const html = render("Price: $\\text{\\$}12$ today. Total: $\\text{\\$}12x$.");
+		assert.match(parseHTML(html).document.querySelector("p")!.textContent!, /^Price: \$12 today/);
 		assert.equal((html.match(/class="katex"/g) ?? []).length, 1);
 		assert.ok(!html.includes("katex-error"));
 	});

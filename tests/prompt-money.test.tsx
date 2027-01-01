@@ -66,10 +66,10 @@ describe("money renders as the bullet says", () => {
 			assert.match(html, /<(strong|span)[^>]*>available for sale</);
 		});
 
-		it(`${surface}: an amount inside math is one formula each`, () => {
+		it(`${surface}: stand-alone amounts inside inline math render as normal prose`, () => {
 			const html = render("A face value of $\\$600{,}000$ and a carrying amount of $\\$588{,}000$.");
-			assert.ok(!html.includes("katex-error"), "no KaTeX error");
-			assert.equal(shown(html), "A face value of [math] and a carrying amount of [math].");
+			assert.ok(!html.includes("katex"), "stand-alone inline currency should render as prose");
+			assert.equal(shown(html), "A face value of $600,000 and a carrying amount of $588,000.");
 		});
 
 		it(`${surface}: escaped money and real math share a paragraph`, () => {

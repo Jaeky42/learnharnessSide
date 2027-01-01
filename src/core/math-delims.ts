@@ -71,8 +71,14 @@ function replaceEscapedDollars(content: string): string {
  * Markdown reader shows it as text and pairs the later dollars as the reader
  * did. Display only: the stored text is never rewritten. */
 const transformMemo = boundedMemo(transformMathDelimitersUncached);
-export const transformMathDelimiters: (markdown: string) => string = transformMemo.fn;
-function transformMathDelimitersUncached(markdown: string): string {
+export function transformMathDelimiters(markdown: string, streaming = false): string {
+	// FORK (money is not math): while a price streams, micromark treats
+	// the escaped dollar in an unfinished $\$90 as a closing delimiter.
+	// Only repair that temporary suffix. Keep it out of the completed cache.
+	const partial = streaming && /(?<![\\$])\$[ \t]*(?:\([ \t]*)?(?:[+−-][ \t]*)?(?:\\text\{[ \t]*(?:[+−-][ \t]*)?)?\\\$[\d,{}.;: \t]*\)?$/.exec(markdown);
+	return partial ? transformMathDelimitersUncached(markdown, partial[0]) : transformMemo.fn(markdown);
+}
+function transformMathDelimitersUncached(markdown: string, partial?: string): string {
 	const money: number[] = [];
 	const spans = readContentSpans(markdown, money);
 	let nextMoney = 0;
@@ -91,7 +97,14 @@ function transformMathDelimitersUncached(markdown: string): string {
 	let offset = 0;
 	return spans.map(span => {
 		const start = offset; offset += span.raw.length;
-		if (span.kind === "prose") return withMoneyEscaped(span.raw, start);
+		if (span.kind === "prose") {
+			if (partial && offset === markdown.length && span.raw.endsWith(partial)) {
+				// Keep a loss after a bracketed label from becoming a link.
+				const price = partial.slice(1).replace(/\\text\{|[{} \t]/g, "").replace("(", "&#40;");
+				return withMoneyEscaped(span.raw.slice(0, -partial.length), start) + price;
+			}
+			return withMoneyEscaped(span.raw, start);
+		}
 		if (span.kind !== "math") return span.raw;
 		if (span.open === "$") return "$" + replaceEscapedDollars(span.body) + span.close;
 		if (span.open !== "\\(" && span.open !== "\\[") return span.raw;

@@ -53,7 +53,7 @@ export function readSourceText(sources: readonly Element[]) {
 
 /** Without Markdown blocks this must reproduce the pre-block citation text
  * byte for byte, including its single line breaks. */
-function projectSourceText(sources: readonly Element[], markdownBlocks: boolean): { text: string; chunks: TextChunk[] } {
+function projectSourceText(sources: readonly Element[], markdownBlocks: boolean, legacyPrices = false): { text: string; chunks: TextChunk[] } {
 	let text = "";
 	const chunks: TextChunk[] = [];
 	let pendingBreak = 0;
@@ -81,6 +81,10 @@ function projectSourceText(sources: readonly Element[], markdownBlocks: boolean)
 			return;
 		}
 		if (element.matches(SOURCE_NON_CONTENT)) return;
+		// FORK (money is not math): old quotes stored the price as one
+		// atomic inline formula. New selections use the visible text.
+		const price = legacyPrices && element.getAttribute("data-price-tex");
+		if (price) { add(element, "$" + price + "$", true); return; }
 		const md = markdownBlocks ? element.getAttribute("data-selection-markdown") : null;
 		if (md) {
 			lineBreak(2);
@@ -156,7 +160,10 @@ export function chunkPoint(chunks: readonly TextChunk[], offset: number, side: "
 	if (!chunk) return null;
 	// No new quote can end inside its atomic Markdown. A legacy cell quote
 	// matching only a substring of the GFM must map via the legacy projection.
-	if (chunk.atomic === "markdown-block" && chunk.start < offset && offset < chunk.end) return null;
+	// FORK (money is not math): a partial price matches only its visible
+	// digits, never a substring of the old TeX source.
+	if (chunk.atomic && chunk.start < offset && offset < chunk.end &&
+		(chunk.atomic === "markdown-block" || (chunk.node as Element).hasAttribute("data-price-tex"))) return null;
 	if (chunk.atomic) return { node: chunk.node, offset: 0, atomic: chunk.node };
 	return { node: chunk.node, offset: Math.max(0, Math.min(chunk.end, offset) - chunk.start) };
 }
@@ -361,6 +368,19 @@ function sameRange(a: RangePoints, b: RangePoints): boolean {
 		a.end.node === b.end.node && a.end.offset === b.end.offset;
 }
 
+// FORK (money is not math): include old price selectors in the same
+// ambiguity check as the pre-Markdown-block citation format.
+function* citationProjections(sources: Element[]) {
+	const hasPrices = sources.some(source => source.querySelector("[data-price-tex]"));
+	for (const legacyPrices of hasPrices ? [false, true] : [false]) {
+		const current = projectSourceText(sources, true, legacyPrices);
+		yield current;
+		if (current.chunks.some(chunk => chunk.atomic === "markdown-block")) {
+			yield projectSourceText(sources, false, legacyPrices);
+		}
+	}
+}
+
 /** Re-find a quote in the live transcript; null when gone or ambiguous. */
 export function resolveCitationRange(viewport: Element, messageId: string, selector: TextSelector): Range | null {
 	const sources = sourceElements(viewport, messageId);
@@ -368,8 +388,7 @@ export function resolveCitationRange(viewport: Element, messageId: string, selec
 	// undefined = unseen; null = multiple distinct locations. A weak hit in
 	// one projection must not hide a stronger hit (or a tie) in the other.
 	const candidates: { exact?: RangePoints | null; weak?: RangePoints | null } = {};
-	for (const markdownBlocks of [true, false]) {
-		const { text, chunks } = projectSourceText(sources, markdownBlocks);
+	for (const { text, chunks } of citationProjections(sources)) {
 		let toRaw: ReturnType<typeof rawOffsets> | undefined;
 		for (const match of citationTextMatches(text, selector)) {
 			const tier = match.exact ? "exact" : "weak";
@@ -384,7 +403,6 @@ export function resolveCitationRange(viewport: Element, messageId: string, selec
 			candidates[tier] = previous && !sameRange(previous, points) ? null : points;
 			if (candidates.exact === null) return null;
 		}
-		if (!chunks.some(chunk => chunk.atomic === "markdown-block")) break; // identical projections
 	}
 	const points = candidates.exact ?? candidates.weak;
 	if (!points) return null;

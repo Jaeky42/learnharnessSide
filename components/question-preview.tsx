@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentPr
 import { Streamdown, type ExtraProps, type PluginConfig } from "streamdown";
 import { streamdownPlugins } from "@/components/ai-elements/message";
 import { MarkdownStrong } from "@/components/md-blocks";
+import { inlinePrice } from "@/components/transcript-math";
 import { repairMathForDisplay, transformMathDelimiters } from "@/src/core";
 
 // Transform the renderer's parsed Markdown, not a whitespace-flattened source:
@@ -41,10 +42,14 @@ function remarkQuestionPreviewPrefix({ cutBeforeMath }: { cutBeforeMath: number 
 					case "inlineCode":
 						out.push(node);
 						break;
-					case "inlineMath":
-						if (cutBeforeMath !== null && mathIndex++ >= cutBeforeMath) stopped = true;
+					case "inlineMath": {
+						// FORK (money is not math): only typeset formulas count toward the cutoff.
+						const price = inlinePrice(node.value ?? "");
+						if (price !== null) out.push({ type: "text", value: price });
+						else if (cutBeforeMath !== null && mathIndex++ >= cutBeforeMath) stopped = true;
 						else out.push(node);
 						break;
+					}
 					case "emphasis":
 					case "strong":
 					case "delete":

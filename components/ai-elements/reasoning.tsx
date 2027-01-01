@@ -146,7 +146,8 @@ function ReasoningMarkdown({ children, streaming }: { children: string; streamin
   const isStreaming = streaming ?? context.isStreaming;
   return (
     <Streamdown components={mdComponents} plugins={streamdownPlugins} rehypePlugins={streamdownRehypePlugins} remend={streamdownRemend} mode={isStreaming ? "streaming" : "static"} parseIncompleteMarkdown={isStreaming}>
-      {transformMathDelimiters(children)}
+      {/* FORK (money is not math): use the same partial-price handling as messages. */}
+      {transformMathDelimiters(children, isStreaming)}
     </Streamdown>
   );
 }

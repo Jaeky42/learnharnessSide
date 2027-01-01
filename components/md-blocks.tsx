@@ -444,6 +444,9 @@ export function tableNodeToMarkdown(node: HastElement): string {
 	};
 	const hasClass = (element: HastElement, name: string) => String(element.properties?.className ?? "").split(/[,\s]+/).includes(name);
 	const inline = (element: HastElement): string => {
+		// FORK (money is not math): keep copied tables and existing whole-table quotes stable.
+		const price = element.properties?.dataPriceTex;
+		if (typeof price === "string") return markdownTableMath(price);
 		if (hasClass(element, "katex")) {
 			const source = element.properties?.dataTex;
 			const tex = typeof source === "string" ? source : annotationTex(element);

@@ -76,8 +76,8 @@ function escapedFenceRanges(text: string, native: LiteralRange[]): { fences: Lit
 /** Use the rendering stack's actual CommonMark+math grammar for literal
  * ranges, including nested quotes/lists and implicit container endings.
  * Keep source offsets: never serialize the AST back into Markdown. */
-function nativeLiteralRanges(text: string, offset = 0): LiteralRange[] {
-	const pending: MarkdownNode[] = [fromMarkdown(text, { extensions: [math({ singleDollarTextMath: true })], mdastExtensions: [mathFromMarkdown()] })];
+function nativeLiteralRanges(text: string, offset = 0, singleDollarTextMath = true): LiteralRange[] {
+	const pending: MarkdownNode[] = [fromMarkdown(text, { extensions: [math({ singleDollarTextMath })], mdastExtensions: [mathFromMarkdown()] })];
 	const ranges: LiteralRange[] = [];
 	while (pending.length) {
 		const node = pending.pop()!;
@@ -130,8 +130,33 @@ export function isMoneyPair(body: string, after: string): boolean {
  * dollar that would have closed it is read afresh, so it can still open real
  * math ("costs $5, so $3$ units"). */
 export function readContentSpans(text: string, money?: number[]): ContentSpan[] {
+	// FORK (money is not math): a bare price or an escaped dollar inside
+	// math can make micromark swallow the next inline code opener. Use
+	// CommonMark code boundaries to locate those dollar escapes first,
+	// then let the full math grammar decide which backticks are literal.
+	let scan = text;
+	if (text.includes("`") && /\\\$|\$\d/.test(text)) {
+		const prices: number[] = [];
+		const code = nativeLiteralRanges(text, 0, false).sort((a, b) => a.start - b.start);
+		const spans = scanContentSpans(text, code, prices);
+		// One character per masked dollar keeps every original offset valid.
+		scan = spans.map(span => span.kind === "math" && span.open === "$"
+			? span.raw.replace(/\\\$/g, (pair, i: number) => escaped(span.raw, i) ? pair : "\\!")
+			: span.raw).join("");
+		if (prices.length) {
+			const bare = new Set(prices);
+			scan = scan.replace(/\$/g, (dollar, at: number) => bare.has(at) ? "!" : dollar);
+		}
+	}
+	return scanContentSpans(text, literalRanges(scan), money);
+}
+
+// FORK (money is not math): a bare price and prose can precede code.
+// Operators and TeX commands are evidence of a formula instead.
+const priceBeforeCode = /^\d[\d,.]*(?:\s|$)[\p{L}\p{N}\s.,;:|'-]*$/u;
+
+function scanContentSpans(text: string, literals: LiteralRange[], money?: number[]): ContentSpan[] {
 	const spans: ContentSpan[] = [];
-	const literals = literalRanges(text);
 	let literal = 0, i = 0, plain = 0;
 	const opaque = ({ end, escapedFence }: LiteralRange) => {
 		if (plain < i) spans.push({ kind: "prose", raw: text.slice(plain, i) });
@@ -164,7 +189,11 @@ export function readContentSpans(text: string, money?: number[]): ContentSpan[] 
 				}
 			} else {
 				for (let j = i + size; j < text.length;) {
-					if (j >= barrier || blankLine.test(text.slice(j))) break;
+					if (j >= barrier) {
+						if (money && size === 1 && text[j] === "`" && priceBeforeCode.test(text.slice(i + 1, j))) money.push(i);
+						break;
+					}
+					if (blankLine.test(text.slice(j))) break;
 					if (text[j] === "$" && !escaped(text, j)) {
 						const n = runLength(text, j, "$");
 						if (n === size) {
