@@ -22,11 +22,13 @@ This is the shared workflow for Codex, Claude Code and Gemini. The lead owns dec
 | Request | Lead's next step |
 | --- | --- |
 | Question, review or investigation | Return findings with evidence. Leave the tree unchanged. |
-| Clear, local, low-risk fix with an established outcome | Proceed directly. The lead can handle a tiny fix. Use focused checks. |
+| Clear, low-risk work with an established outcome | Proceed directly through verification and local commit. The lead can handle small fixes. |
 | An unresolved material choice | Ask one question at a time using the host's question tool or chat. Give a recommendation and tradeoffs. Pause affected work until answered. |
-| Larger or risky change | Present scope, intended behavior, affected interfaces, risks and acceptance checks. Get explicit plan approval **before edits**. |
+| Larger or risky change | Present scope, intended behavior, affected interfaces, risks and acceptance checks together. Get plan approval once **before edits**. |
 
-The owner decides product behavior, UX, wording, scope, public contracts, storage formats, privacy and consequential operational tradeoffs. Respect approved decisions. Resolve routine implementation details from project conventions. A design answer alone doesn't approve a plan. Reopen a decision only when new evidence changes it.
+**Ask once per decision.** A direct request counts as approval for the action it names. Check the conversation for decisions already made. Once the owner approves a plan, carry it through implementation, tests, fixes, review and local commit without asking at each step. Give progress updates while working. A design preference alone doesn't approve a larger plan.
+
+Resolve routine details from project conventions. Ask only when new information changes the scope or risk, or a material decision remains open about behavior, UX, wording, public contracts, data, privacy or operations. Explain what changed and what needs deciding. Keep working on unaffected parts.
 
 ## Coordinate and verify
 
@@ -48,6 +50,8 @@ The owner decides product behavior, UX, wording, scope, public contracts, storag
 
 The lead reviews the final diff, runs `git diff --check`, stages only verified task changes, inspects the staged diff and commits them locally unless the user directs otherwise. Preserve unrelated staged changes. Report the branch, commit, checks, limitations and any useful device checks. Keep incomplete work clearly identified.
 
-**Get explicit owner approval for each push, PR, new remote workflow run or deployment.** Plan approval covers local work only. A push to `claude/pensive-goldberg-7dty2m` can deploy the live server (`:dev`). A push to `side-tutor` can publish Windows auto-updates and `:latest`. Follow [the release guide](docs/fork/releases.md) before shipping.
+**Stay local unless the owner asks to ship.** A plan alone covers local work. One request to “push it to both branches” authorizes the verified commit on `claude/pensive-goldberg-7dty2m` (live server, `:dev`) and `side-tutor` (Windows auto-update and `:latest`). The lead reports the commit and targets, then follows [the release guide](docs/fork/releases.md) through publication, deployment and verification. Honor any narrower scope.
 
-For a routine transient failure in an authorized run, **retry just the failed jobs once without asking again**. Confirm the branch still points to the same commit and the retry stays within the approved scope. Verify the result and investigate any repeat failure.
+For a transient failure, **retry just the failed jobs once without asking again** after confirming the same branch tip, no conflicting run and no duplicate publication. If only the GitHub connection to the live host failed, the same release approval covers completing that exact deployment with the existing server script under the release guide's safeguards. Verify the running version and report any failed checks.
+
+Ask before going beyond the request, including a different commit or target, a new PR or workflow dispatch, a separate deployment, or changes to production access, configuration or data. Workers never ship.

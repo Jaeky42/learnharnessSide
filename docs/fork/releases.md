@@ -101,13 +101,30 @@ The four live checks used a combined 21m02s of runner time. The single check in 
 ## Which branch feeds what
 
 - **Which branch changes what, from now on:**
-  - a qualifying push to `side-tutor` publishes a desktop release and builds the server image `:latest`. Every push requires the owner's approval.
+  - a qualifying push to `side-tutor` publishes a desktop release and builds the server image `:latest`. The owner's request to push authorizes that release.
   - the owner's server follows `LH_CHANNEL=dev`, which is built from `claude/pensive-goldberg-7dty2m`. A change the server should get must be pushed there; a change both should get goes to both branches, kept at the same commit.
   - Moving the server to `latest`, so one branch feeds both, is the owner's call and hasn't been asked.
   - **Shipping to the server's branch puts a change on the owner's server at once.** The 0.8.0 round went that way: the push to `claude/pensive-goldberg-7dty2m` was deployed about 30 seconds after the image was published, and 0.8.0 and Coding questions (Python and SQLite in the image, the catalog) were live on the server then.
   - Check [status.md](status.md) for the latest shipped revision and compare the actual branch tips before a fast-forward. In the 0.8.0 round, both branches received `bd47a3f` from `claude/great-babbage-8p0koc`. Both images were built from that commit after a retry for `:latest`. The Windows bundle gained the voice code with no talk control.
   - **A qualifying push to `claude/pensive-goldberg-7dty2m` updates the owner's server automatically** a few minutes after its image is published ("Updating from GitHub after a push" in `docs/fork/server.md`; the owner set the deploy key up, and its first run worked). The 4 am timer and the owner's own update still work as before.
 - **The two sides must speak the same sync protocol version** (1 in release 0.5.6; **2 from the upstream 0.6.0 merge on**, see `docs/fork/upstream.md`; **3 with Flashcards sync**, see "Flashcards sync" in `docs/fork/cloud-sync.md`; **still 3 at the upstream 0.7.0 and 0.8.0 merges**, which change no wire format, chat format or Flashcards file, so the server and a PC can be updated in either order). A change that raises it has to reach the server and the desktop together, or sync pauses until both are updated.
+
+## Release approvals and routine recovery
+
+Under [the shared rules](../../AGENTS.md#finish-locally), “push it to both branches” covers the verified commit on both targets, including publication, deployment and verification. Follow any narrower instructions. A request to push only `side-tutor` never authorizes a live deployment. Workers never ship.
+
+The lead can retry only the failed jobs once for a transient failure. Check the remote tip, active runs and published outputs first. Stop if a retry could publish twice, undo a newer release or bypass a failed check.
+
+**Before any deployment retry**, check for work already running or finished on the intended host. The update script keeps working after an SSH disconnect. Its lock can queue a second update. Check the lock, latest update status, checkout and running image without exposing private logs. If an update is running, follow it to completion. If the release is already live, verify it and stop. Resolve uncertainty before retrying.
+
+If GitHub still cannot connect over SSH, the lead can finish the **same approved live deployment** without another prompt. Use these checks in order.
+
+1. Confirm that the required checks passed, the image published and only the connection failed. Match the live branch tip to the full approved commit. Match both `:dev` and the commit-specific tag to the digest published by that run.
+2. Use existing access on the intended host. Confirm `LH_CHANNEL=dev` explicitly and require a clean deployment checkout on `claude/pensive-goldberg-7dty2m` that can fast-forward to the approved commit. Stop if the channel is unset or different. Recheck for a running or completed update.
+3. As the deployment user, run `cd ~/learnharnessSide/deploy && sh ./ci-update.sh` once. Keep its lock, fast-forward checks and normal update process. Respect the sync protocol sequence below.
+4. Check the resulting checkout, running image for the owner and all managed copies, and HTTPS login response. Report the GitHub result separately from the live result. A working login page alone cannot confirm that every account updated.
+
+If the evidence is inconclusive, investigate before proceeding. Ask before expanding scope to another commit or target, a new workflow dispatch, or changes to permissions, configuration or data. Do not change access settings to get around a failed connection.
 
 ## Updating the server and the PC together
 
@@ -121,8 +138,8 @@ A protocol increase pauses sync until both sides are updated. No data is discard
 1. The official LearnHarness app stays closed until the end: it shares the data folder, and once updated it writes format 2 without knowing about sync or held sessions.
 2. In Side Tutor: Settings → Cloud → Sync now, until "Up to date". No reply or helper left running.
 3. A copy of the PC's data folder and of the server's data, by hand. Format 2 is one-way, and the automatic backup was made only once, at the first sync.
-4. With explicit owner approval, fast-forward `claude/pensive-goldberg-7dty2m` to the release commit. Confirm that the image published, the automatic deployment succeeded and the site responds. Stop here if any check fails. During the gap, the PC shows SYNC PAUSED. Avoid continuing a session held by the PC on another device.
-5. With explicit owner approval for the Windows push, fast-forward `side-tutor` to that same commit. Confirm that the release published. After the app updates at its next start, check that Settings → Cloud reads "Up to date".
+4. Once the owner approves the release and protocol change, fast-forward `claude/pensive-goldberg-7dty2m` to the release commit. Confirm publication, deployment and site health before continuing. Use the [recovery steps](#release-approvals-and-routine-recovery) if needed. During the gap, the PC shows SYNC PAUSED. Avoid continuing a session held by the PC on another device.
+5. If Windows was included in that approval, fast-forward `side-tutor` to the same commit without asking again. Otherwise get approval for Windows first. Confirm that the release published. After the app updates at its next start, check that Settings → Cloud reads "Up to date".
 6. Plugins are off by default and per device: switch the same ones on in both places, from a computer.
 
 **Protocol 3 (Flashcards sync)** means the same: both sides must be updated, the server first, or all sync pauses, with nothing discarded. The steps above apply again as they stand. The round changes no file format (the chat record stays at 2, Flashcards' file at 1); only the protocol rises. Step 3's copy by hand covers Flashcards too; its own automatic backup is made once, right before each side's first Flashcards exchange. Steps 4 and 5 were done (both were fast-forwards), and the server has been updated since (the switch-over to several accounts: "everything works great"; `docs/fork/history/ship-log.md`). The PC updates itself at its next start; the docs record no word from the owner on that update by itself.

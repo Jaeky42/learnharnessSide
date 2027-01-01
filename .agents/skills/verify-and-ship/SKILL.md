@@ -27,6 +27,8 @@ python3 -B -m unittest discover -s tests/skills -v
 
 Run `npm run build && node scripts/build-server.mjs` before using the standalone server. The second step packages core plugins and checks for data and credentials. On refusal, investigate the trace and rebuild in a clean environment. Preserve existing data and secrets. Use `npm run gateway:build` for gateway or maker changes and `node scripts/smoke-server.mjs --electron` for Electron packaging checks.
 
+Keep build copies and large temporary files on disk. On Linux check the mount with `findmnt -T /var/tmp` before setting `TMPDIR`. On this host `/tmp` is RAM-backed. Multiple copies on disk are fine. Check memory headroom before running heavy jobs together.
+
 For a local server-mode browser run, use a free port and a unique scratch directory outside the checkout.
 
 ```bash
@@ -44,11 +46,12 @@ Open `http://localhost:3100` and use the local setup code privately. Exercise th
 
 Check `git status --short` and the actual diff, including generated changes to `AGENTS.md` or `next-env.d.ts`. Preserve the managed Next.js block and unrelated edits. Report commands, outcomes and gaps. By default only the lead commits verified task changes locally. End there unless the owner explicitly authorizes further action.
 
-## Release only with approval
+## Ship the approved release
 
-Require explicit authorization for each push, PR, workflow dispatch, publication or deployment. State the branch, commit and automatic effects before a release push. Check [releases](../../../docs/fork/releases.md), [status](../../../docs/fork/status.md) and both workflow files for live targets and path filters. Workflow edits can trigger release builds. A manual `workflow_dispatch` runs checks without publishing or deploying, but can cancel an in-progress release on the same ref. Use a working branch for dry runs.
+Follow [the shared approval rules](../../../AGENTS.md#finish-locally). Only the lead ships. A request to push the release covers the intended publication, deployment and verification for the named targets. State the commit, branches and effects, then proceed without another prompt.
 
-- For a routine transient failure, follow the [standing retry approval](../../../AGENTS.md#finish-locally). Inspect the failed step, check for conflicting runs and confirm that retrying cannot duplicate a publication or undo a newer release. Rerun only the failed jobs once and check the outcome.
+- Check [status](../../../docs/fork/status.md) and both workflows for triggers, filters and active runs. A separate `workflow_dispatch` needs authorization. It can cancel a release on the same ref, so use a working branch for dry runs.
+- For a transient failure, check the tip and competing runs. Retry only the failed jobs once if doing so cannot duplicate publication. Before retrying a deployment, check for detached or completed work on the host. Follow [the same-release recovery steps](../../../docs/fork/releases.md#release-approvals-and-routine-recovery) if GitHub cannot connect. Verify the running app, managed accounts and site.
 - Use fast-forwards only. For a shared release, both branches must receive the same commit. Check the full commit range for skip instructions such as `[skip ci]` before each push. See [the release filters](../../../docs/fork/releases.md#auto-updates-and-the-release-workflow) for handling a skipped update separately.
 - `claude/pensive-goldberg-7dty2m` builds the `:dev` image and automatically updates the live server. `side-tutor` publishes the Windows auto-update and the `:latest` image.
 - For a sync protocol increase, complete the [backup and update sequence](../../../docs/fork/releases.md#updating-the-server-and-the-pc-together). Ship the server first and confirm deployment succeeded before advancing Windows.
