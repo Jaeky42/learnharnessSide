@@ -4,8 +4,8 @@ Kept current: a ship adds one row here and one entry in `history/ship-log.md`. T
 
 ## Where the branches stand
 
-- On `side-tutor` at `cdf58b7a`, [Windows run 73](https://github.com/Jaeky42/learnharnessSide/actions/runs/52489718425) published [Windows 0.9.73](https://github.com/Jaeky42/learnharnessSide/releases/tag/v0.9.73). [Server run 170](https://github.com/Jaeky42/learnharnessSide/actions/runs/52489718244) published `:latest` and `latest-cdf58b7`.
-- On `claude/pensive-goldberg-7dty2m` at `cdf58b7a`, [live run 169](https://github.com/Jaeky42/learnharnessSide/actions/runs/52489715406) published `:dev` and `dev-cdf58b7` after one retry. The live server updated successfully and the site answered.
+- On `side-tutor` at `c5e49c8a`, [Windows run 74](https://github.com/Jaeky42/learnharnessSide/actions/runs/53083047366) published [Windows 0.9.74](https://github.com/Jaeky42/learnharnessSide/releases/tag/v0.9.74). [Server run 171](https://github.com/Jaeky42/learnharnessSide/actions/runs/53083047374) published `:latest` and `latest-c5e49c8`.
+- On `claude/pensive-goldberg-7dty2m` at `c5e49c8a`, [live run 172](https://github.com/Jaeky42/learnharnessSide/actions/runs/53083047542) published `:dev` and `dev-c5e49c8`. The GitHub deployment connection timed out twice. The approved on-host update brought the owner's app to the published image and the site answered. The account manager still needs its Docker group corrected to update the other copy.
 - Cloud Sync stays on protocol **3**. Chat records remain format 2, source organization format 1 and Flashcards format 1. Keep the server and PC on the same protocol.
 
 ## What shipped
@@ -14,6 +14,7 @@ Newest first. "Not recorded": the docs give none. The voice rows marked "the ser
 
 | Round | What it is | Code commit(s) | Release | Way back | The owner's word |
 |---|---|---|---|---|---|
+| Mobile attachments and phone footer | Pick photos, PDFs and text files, edit extracted text and use the restored single row of controls. | `c5e49c8a` on both branches | Windows 0.9.74, `dev-c5e49c8` and `latest-c5e49c8` | Windows 0.9.73, `dev-cdf58b7` and `latest-cdf58b7` | Owner approved both pushes and the on-host update. |
 | Release build optimizations | Six Linux app test groups, parallel plugin setup, compiler caches and faster installer compression. | `cdf58b7a` on both branches | Windows 0.9.73, `dev-cdf58b7` and `latest-cdf58b7` | Windows 0.9.70, `dev-42d0d28` and `latest-ac08341` | Owner approved pushing the benchmarked changes to both branches. |
 | Parallel Windows checks | Four test groups run alongside the build. The installer stays on that runner until all checks pass. | `94bf5728` and `ac083418` on `side-tutor` | Windows 0.9.70 and `latest-ac08341`. Live remains on `dev-42d0d28`. | Windows 0.9.68 and `latest-42d0d28` | Owner approved pushing the Windows speedup. |
 | CI test ports | The readiness probe and multi-account tests use Docker's assigned HTTPS port. | `42d0d28d` on both branches | Windows 0.9.68, `dev-42d0d28` and `latest-42d0d28` | Windows 0.9.67, `dev-052b77c` and `latest-f91a1bd` | Owner approved both pushes and another Windows update. |
