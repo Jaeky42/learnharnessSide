@@ -12,7 +12,7 @@ import * as path from "node:path";
 import { createHash } from "node:crypto";
 import { PATHS } from "../../config.ts";
 import { emit } from "../core/events.ts";
-import type { ChatStore, ChatWriteOptions } from "../core/ports.ts";
+import type { ChatStore, ChatWriteOptions, TopicChatSeed } from "../core/ports.ts";
 import type { ChatRecord, ChatSettings, ChatSummary, ChatTopicLink, ExtractionRunUsage, ImageSnapshot, PlanTree, SideChatThread, TurnUsage } from "../core/contracts.ts";
 import { CURRENT_CHAT_VERSION } from "../core/contracts.ts";
 import { sameAntigravityResume, validAntigravityResume, type AntigravityResumeReference, type StoredChatRecord, type StoredSideChatThread } from "../core/antigravity-resume.ts";
@@ -21,6 +21,7 @@ import { activeProblemOf, danglingQuestionOf } from "../core/native-messages.ts"
 import { phaseAt3Lh } from "../core/phases.ts";
 // FORK (multi-session topics)
 import { compactionCountOf } from "../core/topic.ts";
+import { buildTopicLearningCacheEntry, type TopicLearningCacheEntry } from "../core/topic-view.ts";
 import { removeLeftoverTemps, writeFileAtomicSync } from "./atomic-write.ts";
 
 function chatFile(id: string): string {
@@ -37,14 +38,18 @@ function chatFile(id: string): string {
  *  phase, busy, pendingQuestion) is already announced by turn-started /
  *  turn-settled, which the sidebar refetches on. Silence here is law,
  *  not oversight. */
-function createChat(title: string, kind?: "practice"): ChatRecord {
+// FORK (multi-session topics): a new lesson is complete before observers see it.
+function createChat(title: string, kind?: "practice", seed?: TopicChatSeed): ChatRecord {
 	const now = new Date().toISOString();
 	const record: ChatRecord = {
 		id: `chat_${Date.now().toString(36)}_${crypto.randomUUID().slice(0, 8)}`,
 		title: title.trim() || "Untitled session",
 		createdAt: now,
 		updatedAt: now,
-		messages: [],
+		messages: seed?.messages ?? [],
+		...(seed?.settings ? { settings: seed.settings } : {}),
+		...(seed?.tree ? { tree: seed.tree } : {}),
+		...(seed ? { topicLink: seed.topicLink } : {}),
 		// Practice sessions carry the marker; teach stays ABSENT (absence
 		// reads as teach — pre-practice records never migrate).
 		...(kind === "practice" ? { kind: "practice" as const } : {}),
@@ -67,7 +72,9 @@ function publicChat(record: StoredChatWithSideResume): StoredChatRecord {
 // Ordinary saves keep the Windows in-place fallback even if they carry a
 // resume reference forward. Native input, settlement and reference barriers do not.
 function writeChat(record: StoredChatWithSideResume, requireAtomic = false): void {
-	writeFileAtomicSync(chatFile(record.id), JSON.stringify({ ...record, version: CURRENT_CHAT_VERSION }, null, "\t"), { allowInPlaceFallback: !requireAtomic });
+	const file = chatFile(record.id);
+	writeFileAtomicSync(file, JSON.stringify({ ...record, version: CURRENT_CHAT_VERSION }, null, "\t"), { allowInPlaceFallback: !requireAtomic });
+	invalidateTopicLearning(file);
 }
 
 function isJsonObject(value: unknown): value is object {
@@ -273,7 +280,100 @@ function summarize(id: string, record: StoredChatRecord, projectMessages?: (reco
  *  in-memory message projections are always evaluated fresh. */
 const summaryCache = new Map<string, { stamp: string; summary: ChatSummary }>();
 
-function listChats(projectMessages?: (record: StoredChatRecord) => readonly LhMessage[]): ChatSummary[] {
+// FORK (multi-session topics): bounded LRU cache of compact TopicLearningCacheEntry
+// values keyed by full file path and validated by fileStamp. Populated when listChats
+// already parses a changed topic chat, never retaining full transcripts or failures.
+const MAX_TOPIC_LEARNING_CACHE_ENTRIES = 256;
+const MAX_TOPIC_LEARNING_CACHE_BYTES = 2 * 1024 * 1024;
+const MAX_TOPIC_LEARNING_ENTRY_BYTES = 32 * 1024;
+const topicLearningCache = new Map<string, { stamp: string; entry: TopicLearningCacheEntry; bytes: number }>();
+let topicLearningCacheBytes = 0;
+
+function isTopicLinkedRecord(record: StoredChatRecord): boolean {
+	return record.kind !== "practice" && Boolean(record.topicLink?.folderId) && Boolean(record.topicLink?.unitId);
+}
+
+function deleteTopicLearningCache(file: string): void {
+	const existing = topicLearningCache.get(file);
+	if (!existing) return;
+	topicLearningCache.delete(file);
+	topicLearningCacheBytes -= existing.bytes;
+}
+
+function invalidateTopicLearning(file: string): void {
+	deleteTopicLearningCache(file);
+	deleteTopicLearningCache(file + "\0carried");
+}
+
+function setTopicLearningCache(file: string, stamp: string, entry: TopicLearningCacheEntry): void {
+	deleteTopicLearningCache(file);
+	let bytes: number;
+	try {
+		bytes = Buffer.byteLength(JSON.stringify(entry), "utf8");
+	} catch {
+		return;
+	}
+	if (bytes > MAX_TOPIC_LEARNING_ENTRY_BYTES) return;
+	while (
+		topicLearningCache.size > 0 &&
+		(topicLearningCache.size >= MAX_TOPIC_LEARNING_CACHE_ENTRIES ||
+			topicLearningCacheBytes + bytes > MAX_TOPIC_LEARNING_CACHE_BYTES)
+	) {
+		const oldestKey = topicLearningCache.keys().next().value;
+		if (oldestKey === undefined) break;
+		deleteTopicLearningCache(oldestKey);
+	}
+	topicLearningCache.set(file, { stamp, entry, bytes });
+	topicLearningCacheBytes += bytes;
+}
+
+function touchTopicLearningCache(file: string, cached: { stamp: string; entry: TopicLearningCacheEntry; bytes: number }): void {
+	topicLearningCache.delete(file);
+	topicLearningCache.set(file, cached);
+}
+
+function getTopicLearningEntry(id: string, carriedPlan?: PlanTree): TopicLearningCacheEntry | null {
+	let file: string;
+	try {
+		file = chatFile(id);
+	} catch {
+		return null;
+	}
+	let stamp = fileStamp(file); // before the read: a write in between re-parses next time
+	if (stamp === null) {
+		invalidateTopicLearning(file);
+		return null;
+	}
+	// A shortened predecessor can still hold predictions on the remaining
+	// steps. Keep at most one such projection per file in the same bounded LRU.
+	if (carriedPlan) {
+		file += "\0carried";
+		stamp += ":" + createHash("sha256").update(JSON.stringify(carriedPlan)).digest("hex");
+	}
+	const cached = topicLearningCache.get(file);
+	if (cached && cached.stamp === stamp) {
+		touchTopicLearningCache(file, cached);
+		return structuredClone(cached.entry);
+	}
+	if (cached) deleteTopicLearningCache(file);
+	const record = getChat(id);
+	if (!record) {
+		deleteTopicLearningCache(file);
+		return null;
+	}
+	let entry: TopicLearningCacheEntry;
+	try {
+		entry = buildTopicLearningCacheEntry(carriedPlan ? { ...record, tree: carriedPlan } : record);
+	} catch (err) {
+		console.error(`[chat ${id}] topic learning derivation failed:`, err);
+		deleteTopicLearningCache(file);
+		return null;
+	}
+	setTopicLearningCache(file, stamp, entry);
+	return structuredClone(entry);
+}
+
+function listChats(projectMessages?: (record: StoredChatRecord) => readonly LhMessage[], excludeId?: string): ChatSummary[] {
 	try {
 		fs.mkdirSync(PATHS.chats, { recursive: true });
 		const seen = new Set<string>();
@@ -283,6 +383,7 @@ function listChats(projectMessages?: (record: StoredChatRecord) => readonly LhMe
 			const id = f.slice(0, -5);
 			const file = path.join(/* turbopackIgnore: true */ PATHS.chats, f);
 			seen.add(file);
+			if (id === excludeId) continue; // FORK (multi-session topics)
 			if (projectMessages) {
 				// Neither reading one record nor projecting its messages may blank the whole sidebar.
 				try {
@@ -295,26 +396,48 @@ function listChats(projectMessages?: (record: StoredChatRecord) => readonly LhMe
 				continue;
 			}
 			const stamp = fileStamp(file); // before the read: a write in between re-parses next time
-			if (stamp === null) { summaryCache.delete(file); continue; }
+			if (stamp === null) {
+				summaryCache.delete(file);
+				invalidateTopicLearning(file);
+				continue;
+			}
 			let entry = summaryCache.get(file);
 			if (!entry || entry.stamp !== stamp) {
 				let summary: ChatSummary | null = null;
+				let parsedRecord: StoredChatRecord | null = null;
 				try {
-					const record = getChat(id);
-					summary = record ? summarize(id, record) : null;
+					parsedRecord = getChat(id);
+					summary = parsedRecord ? summarize(id, parsedRecord) : null;
 				} catch (err) {
 					console.error(`[chat ${id}] summary read or projection failed:`, err);
 				}
 				// Never cache a failure: getChat swallows every error, and a read that
 				// fails once (a file held by antivirus, mid-swap, EMFILE) must be tried
 				// again at the next call without the file changing.
-				if (summary === null) { summaryCache.delete(file); continue; }
+				if (summary === null) {
+					summaryCache.delete(file);
+					deleteTopicLearningCache(file);
+					continue;
+				}
 				entry = { stamp, summary };
 				summaryCache.set(file, entry);
+				// FORK (multi-session topics): warm the compact learning cache only for
+				// already-parsed topic chats; non-topic chats pay zero extra work.
+				if (parsedRecord && isTopicLinkedRecord(parsedRecord)) {
+					try {
+						setTopicLearningCache(file, stamp, buildTopicLearningCacheEntry(parsedRecord));
+					} catch (err) {
+						console.error(`[chat ${id}] topic learning derivation failed:`, err);
+						deleteTopicLearningCache(file);
+					}
+				} else {
+					deleteTopicLearningCache(file);
+				}
 			}
 			summaries.push(structuredClone(entry.summary));
 		}
 		for (const file of summaryCache.keys()) if (!seen.has(file)) summaryCache.delete(file);
+		for (const key of topicLearningCache.keys()) if (!seen.has(key.split("\0", 1)[0]!)) deleteTopicLearningCache(key);
 		return summaries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 	} catch {
 		return [];
@@ -437,8 +560,10 @@ function renameChat(id: string, title: string): ChatRecord {
  *  choreography (core/graph-deletion.ts), not the store's. */
 function deleteChat(id: string): boolean {
 	try {
-		fs.unlinkSync(chatFile(id));
-		removeLeftoverTemps(chatFile(id));
+		const file = chatFile(id);
+		fs.unlinkSync(file);
+		removeLeftoverTemps(file);
+		invalidateTopicLearning(file);
 		emit("chats-changed", {}); // only a real removal — the present-entry law
 		return true;
 	} catch {
@@ -513,6 +638,7 @@ function saveTopicLink(id: string, topicLink: ChatTopicLink | undefined): void {
 
 export const chatStore: ChatStore = {
 	createChat,
+	createTopicChat: (title, seed) => createChat(title, undefined, seed),
 	getChat,
 	listChats,
 	saveAntigravityResume,
@@ -528,4 +654,5 @@ export const chatStore: ChatStore = {
 	getSideAntigravityResume,
 	saveSideAntigravityResume,
 	saveTopicLink,
+	getTopicLearningEntry,
 };

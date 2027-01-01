@@ -54,7 +54,7 @@ export interface TopicUnitCompleteDetails {
 }
 
 export type TopicAdvanceRequest =
-	| { mode: "unit"; unitId: string }
+	| { mode: "unit"; unitId: string; intent?: "open" }
 	| { mode: "split" };
 
 export interface TopicAdvanceResponse {

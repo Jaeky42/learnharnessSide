@@ -806,7 +806,10 @@ export class SessionModel {
 			finally { onPostPending?.(false); }
 		};
 		let response = await post();
-		if (input.type === "plugin-question-answer" || input.type === "plugin-problem-submission") return response;
+		// FORK (multi-session topics): a Start click is tied to one seed. A
+		// conflict needs a fresh selection, never a background replay.
+		if (input.type === "plugin-question-answer" || input.type === "plugin-problem-submission" ||
+			(input.type === "text" && "topicSeed" in input)) return response;
 		let waited = 0;
 		while (response.status === 409) {
 			// FORK (seamless sessions): held by another device, not a running turn:
@@ -1257,6 +1260,10 @@ export class SessionModel {
 				if (input.type === "continue" || !(await this.moveHere(true))) return refused();
 				// onPreview already ran before the first POST, so do not clear/re-capture a second time.
 				return await this.send(input, onAccepted, questionKey, settleDelivery, undefined, { gated: true, retried: true });
+			}
+			if ((res.status === 409 || res.status === 412) && input.type === "text" && "topicSeed" in input) {
+				settleDelivery();
+				throw new Error("This lesson is busy or has changed. Reopen it from the topic.");
 			}
 			if (res.status === 409) {
 				settleDelivery();

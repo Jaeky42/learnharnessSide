@@ -4,6 +4,7 @@ import { folderDeletionScope, type FolderDeletionScope } from "../core/session-f
 import { extractionStatuses } from "../agent/subagents/extraction.ts";
 import { stores } from "./stores.ts";
 import { sourceDirectory } from "./source-organization.ts";
+import { detachTopicSessions } from "./topic-deletion.ts"; // FORK (multi-session topics)
 import { deleteIdleChatRecord, runningWorkBlocker, settleChatsForDeletion } from "./chats.ts";
 import { graphRevision } from "./graph.ts";
 import { recordGraphAction } from "./sync/graph-engine.ts";
@@ -30,7 +31,7 @@ export function parseSourceDeletion(raw: unknown): SourceDeletionRequest {
  * Missing entries are harmless on retry after a partially completed I/O failure. */
 export function deleteSources(raw: unknown): SourceDirectory & { graphRevision: number } {
 	const request = parseSourceDeletion(raw);
-	const directory = sourceDirectory.read(); // validate organization before any destructive write
+	const directory = sourceDirectory.read("stored"); // validate organization before any destructive write
 	const targets = directory.sources.filter((s) => request.sourceIds.includes(s.id));
 	if (targets.length && extractionStatuses().length) throw new SourceDeletionError("An extraction is running — try again when the activity dock drains.", 409, "extraction_running");
 	if (request.deleteSessions) for (const entry of targets) if (entry.kind === "chat") {
@@ -52,8 +53,10 @@ export function deleteSources(raw: unknown): SourceDirectory & { graphRevision: 
 		} else if (entry.kind !== "chat") removed.add(entry.id);
 	}
 	const state = structuredClone(directory.organization);
+	// FORK (multi-session topics): absent entries can be temporarily unreadable.
+	if (request.deleteSessions) detachTopicSessions(state, new Set(targets.filter(s => s.kind === "chat").map(s => s.id)));
 	state.placements = Object.fromEntries(Object.entries(state.placements).filter(([id]) => !removed.has(id)));
-	const remainingSources = new Set(sourceDirectory.read().sources.map((s) => s.id));
+	const remainingSources = new Set(sourceDirectory.read("stored").sources.map((s) => s.id));
 	// Bottom-up fixed point: remove selected empty descendants, then their
 	// emptied ancestors. Kept conversations and unselected entries block removal.
 	let changed = true;
@@ -119,7 +122,7 @@ function blockedIn(title: string | null, code: string, error: string): SourceDel
 export async function deleteFolderWithSessions(folderId: string, mode: ChatDeleteMode, rawScope: unknown): Promise<SourceDirectory & { graphRevision: number; deletedChatIds: string[] }> {
 	if (mode !== "preserve-graph" && mode !== "delete-nodes") throw new SourceDeletionError('mode must be "preserve-graph" or "delete-nodes"', 400, "bad_mode");
 	const expected = parseFolderDeletionScope(rawScope);
-	const initial = sourceDirectory.read();
+	const initial = sourceDirectory.read("stored");
 	const before = requireFolderDeletionScope(initial, folderId, expected);
 	const settled = await settleChatsForDeletion(before.chatIds);
 	if (settled) {
@@ -130,7 +133,7 @@ export async function deleteFolderWithSessions(folderId: string, mode: ChatDelet
 	// THE SYNC BLOCK — no awaits below. Re-read: the folder's contents may
 	// have changed during the wind-down; every target is checked before any
 	// write, so a refusal still touches nothing.
-	const directory = sourceDirectory.read();
+	const directory = sourceDirectory.read("stored");
 	const targets = requireFolderDeletionScope(directory, folderId, expected);
 	const running = new Set(extractionStatuses().map((run) => run.chatId));
 	const labels = new Map(directory.sources.map((source) => [source.id, source.label]));
@@ -148,6 +151,7 @@ export async function deleteFolderWithSessions(folderId: string, mode: ChatDelet
 		if (!outcome.ok) throw new SourceDeletionError(outcome.error, outcome.status, outcome.code);
 	}
 	const state = structuredClone(directory.organization);
+	detachTopicSessions(state, chatIds); // FORK (multi-session topics): moved chats can still belong to a topic.
 	const folderIds = new Set(targets.folderIds);
 	const parentId = targets.parentId;
 	state.folders = state.folders.filter((f) => !folderIds.has(f.id));

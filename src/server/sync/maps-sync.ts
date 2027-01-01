@@ -179,6 +179,9 @@ export function createMapsAuthority(deps: {
 	files: MapFiles;
 	state: StateFile<AuthorityMapsState>;
 	now: () => number;
+	// FORK (multi-session topics): enforce cross-file constraints on the
+	// winners of the ordinary timestamp comparison, before the single apply.
+	reconcile?: (current: MapSnapshot["items"], incoming: ReadonlyMap<string, { value: unknown }>) => ReadonlyMap<string, unknown>;
 	/** A desktop's vault has these top-level folders (names only). */
 	onVaultFolders?: (names: string[]) => void;
 	/** A desktop says its time zone (the Flashcards exchange). The receiver checks it. */
@@ -336,6 +339,15 @@ export function createMapsAuthority(deps: {
 				// A setting the desktop hasn't set is at its default there: that wins too.
 				for (const [key, known] of Object.entries(state.items)) {
 					if (rules.kindOf(key) === "s" && known.h !== ABSENT && !settingsSent.has(key) && usable(rules, snapshot, key)) taken.set(key, { value: null, t: Math.max(now, known.t + 1) });
+				}
+			}
+			// FORK (multi-session topics): retire stale references without
+			// inventing a newer folder edit that could beat a concurrent rename.
+			if (deps.reconcile) {
+				for (const [key, value] of deps.reconcile(snapshot.items, taken)) {
+					if (!usable(rules, snapshot, key)) continue;
+					const t = taken.get(key)?.t ?? state.items[key]?.t;
+					if (t !== undefined) taken.set(key, { value, t });
 				}
 			}
 			if (taken.size > 0) {

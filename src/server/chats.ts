@@ -1,4 +1,5 @@
 import { discardSessionNotes } from "./notes.ts";
+import { detachTopicSessions } from "./topic-deletion.ts"; // FORK (multi-session topics)
 import {
 	abortExtraction,
 	clearExtractionError,
@@ -15,7 +16,7 @@ import { stores } from "./stores.ts";
 import { isTurnRunning } from "./turn-liveness.ts";
 import { clearTurnFailure, nativeTurnFailure } from "./turn-runs.ts";
 import { discardChatDeliveries } from "./jobs.ts";
-import { holdsSession } from "./sync/engine.ts";
+import { holdsSession, releasingSession } from "./sync/engine.ts";
 import { recordGraphAction } from "./sync/graph-engine.ts";
 import { HELD_ELSEWHERE_CODE, HELD_ELSEWHERE_MESSAGE } from "../core/sync/sessions.ts";
 import { sideChats } from "./side-chat.ts";
@@ -66,7 +67,7 @@ const WIND_DOWN_POLL_MS = 50;
 export type ChatDeleteOutcome =
 	| { ok: false; status: 404; code: "not_found"; error: string }
 	| { ok: false; status: 409; code: "turn_in_flight" | "jobs_running" | "session_held_elsewhere"; error: string; jobIds: string[] }
-	| { ok: false; status: 503; code: "extraction_winding_down"; error: string }
+	| { ok: false; status: 503; code: "extraction_winding_down" | "session_unavailable"; error: string }
 	| {
 			ok: true;
 			mode: ChatDeleteMode;
@@ -100,7 +101,7 @@ export type ChatDeleteOutcome =
  */
 export function runningWorkBlocker(chatId: string): Extract<ChatDeleteOutcome, { status: 409 }> | null {
 	// FORK (cloud sync): a session another device holds can't be deleted here.
-	if (!holdsSession(chatId)) {
+	if (!holdsSession(chatId) || releasingSession(chatId)) {
 		return { ok: false, status: 409, code: HELD_ELSEWHERE_CODE, error: HELD_ELSEWHERE_MESSAGE, jobIds: [] };
 	}
 	if (isTurnRunning(chatId)) {
@@ -197,16 +198,22 @@ export function deleteIdleChatRecord(chatId: string): Extract<ChatDeleteOutcome,
 	return { ok: true };
 }
 
-function finishChatDeletion(chatId: string, mode: ChatDeleteMode): Extract<ChatDeleteOutcome, { ok: true }> {
+function finishChatDeletion(chatId: string, mode: ChatDeleteMode): ChatDeleteOutcome {
+	// FORK (multi-session topics): preflight metadata before purging anything.
+	// Ordinary chats and bulk deletions don't need an extra organization read.
+	const current = stores.chatStore.getChat(chatId);
+	if (!current) return { ok: false, status: 503, code: "session_unavailable", error: "Could not verify the session. Try again in a moment." };
+	const org = current.topicLink?.folderId ? stores.sourceOrganizationStore.read() : undefined;
 	// THE SYNC BLOCK — no awaits below (see the doc comment). Order:
 	// ledgers → jobs → the chat record.
 	// FORK (cloud sync): logged as what it is, so other devices repeat it.
 	const stats = recordGraphAction({ kind: "delete-sources", ids: [chatId], mode }, () => deleteChatTraces(stores.graphStore, chatId, mode));
-	const jobsRemoved = finishChatRecordDeletion(chatId);
+	const jobsRemoved = finishChatRecordDeletion(chatId, org);
+	if (jobsRemoved === null) return { ok: false, status: 503, code: "session_unavailable", error: "Could not remove the session. Try again in a moment." };
 	return { ok: true, mode, stats, jobsRemoved, graphRevision: graphRevision() };
 }
 
-function finishChatRecordDeletion(chatId: string): number {
+function finishChatRecordDeletion(chatId: string, org?: import("../core/source-organization.ts").SourceOrganization): number | null {
 	const jobsRemoved = stores.jobStore.deleteJobsForChat(chatId);
 	if (stores.chatStore.deleteChat(chatId)) {
 		// Retire only our local runtime/cache. The native CLI history belongs
@@ -217,7 +224,10 @@ function finishChatRecordDeletion(chatId: string): number {
 		discardSessionNotes(chatId);
 		clearExtractionError(chatId);
 		sideChats.stopAll(chatId); // a running side answer has nowhere left to land
-	}
+		// FORK (multi-session topics): only a successful unlink retires the
+		// attempt. Bulk source deletion applies this to its own final write.
+		if (org && detachTopicSessions(org, new Set([chatId]))) stores.sourceOrganizationStore.write(org);
+	} else return null;
 	return jobsRemoved;
 }
 

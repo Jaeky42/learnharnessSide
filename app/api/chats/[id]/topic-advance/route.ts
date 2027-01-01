@@ -12,7 +12,7 @@ function parseTopicAdvanceRequest(raw: unknown): TopicAdvanceRequest | { error: 
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
 		return { error: "Request body must be a JSON object." };
 	}
-	const body = raw as { mode?: unknown; unitId?: unknown };
+	const body = raw as { mode?: unknown; unitId?: unknown; intent?: unknown };
 	if (body.mode === "split") {
 		return { mode: "split" };
 	}
@@ -20,7 +20,8 @@ function parseTopicAdvanceRequest(raw: unknown): TopicAdvanceRequest | { error: 
 		if (typeof body.unitId !== "string" || !body.unitId.trim()) {
 			return { error: 'unitId must be a non-empty string when mode is "unit".' };
 		}
-		return { mode: "unit", unitId: body.unitId.trim() };
+		if (body.intent !== undefined && body.intent !== "open") return { error: "Unknown lesson action." };
+		return { mode: "unit", unitId: body.unitId.trim(), ...(body.intent === "open" ? { intent: "open" } : {}) };
 	}
 	return { error: 'mode must be "unit" or "split".' };
 }

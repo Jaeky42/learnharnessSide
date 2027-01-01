@@ -29,6 +29,7 @@ import { sessionCost } from "./pricing.ts";
 import { sideChats } from "./side-chat.ts";
 import { stores } from "./stores.ts";
 import { turnFailure } from "./turn-runs.ts";
+import { publicTopicRecord } from "./topic-context.ts"; // FORK (multi-session topics)
 
 export interface BrowserState {
 	chat: StoredChatRecord;
@@ -66,6 +67,9 @@ function valuesOf(
 ) {
 	const projectedRecord = { messages: projectedMessages };
 	return {
+		// FORK (multi-session topics): prerequisite progress can refresh an
+		// unopened seed even when the file for this session has not changed.
+		...(chat.topicLink?.handoffBrief ? { topicRecap: chat.topicLink.handoffBrief } : {}),
 		turnError: turnFailure(id),
 		pluginQuestionAvailability: pluginQuestionAvailabilityOf(projectedRecord, questionResolver),
 		pluginProblemAvailability: pluginProblemAvailabilityOf(projectedRecord, problemResolver),
@@ -110,6 +114,7 @@ export async function browserState(id: string, initial: { chat: StoredChatRecord
 		try { problemResolver = (await getPluginHost()).resolveProblemType; } catch { /* unavailable fallback */ }
 		if (!reread()) return null;
 	}
+	chat = publicTopicRecord(chat); // FORK (multi-session topics)
 	const { projectedMessages, projectedSideChats } = projectedOf(chat);
 	const values = valuesOf(id, chat, projectedMessages, projectedSideChats, questionResolver, problemResolver);
 	return {
@@ -129,8 +134,9 @@ export async function browserState(id: string, initial: { chat: StoredChatRecord
  *  what browserState gives, and a stampless session needs no plugin resolvers. */
 export async function readBrowserState(id: string): Promise<{ chat: StoredChatRecord; projectedMessages: LhMessage[]; projectedSideChats: SideChatThread[] | undefined; stamp: string | null } | null> {
 	const fileStamp = chatStamp(id);
-	const chat = stores.chatStore.getChat(id);
+	let chat = stores.chatStore.getChat(id);
 	if (!chat) return null;
+	chat = publicTopicRecord(chat); // FORK (multi-session topics)
 	const { projectedMessages, projectedSideChats } = projectedOf(chat);
 	return {
 		chat,

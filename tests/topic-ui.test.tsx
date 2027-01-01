@@ -212,7 +212,7 @@ describe("2. Interactive Two-Level PlanPopup & Tap-Safe Pan/Zoom", async () => {
 		{ parts: [{ type: "tool-quiz", state: "output-available", input: { nodeId: "s1" }, output: { correct: true } }] },
 	];
 
-	it("switches between This session and Full topic tabs, renders Split remaining on This session, and fires onSelectUnit", async () => {
+	it("switches between This session and Full topic tabs, renders Split remaining on This session, and previews a unit before launching", async () => {
 		const selectedUnits: string[] = [];
 		let splitClicks = 0;
 
@@ -264,6 +264,9 @@ describe("2. Interactive Two-Level PlanPopup & Tap-Safe Pan/Zoom", async () => {
 		assert.equal(u3!.getAttribute("data-plan-clickable"), "true");
 
 		await clickEl(u3!);
+		assert.deepEqual(selectedUnits, []);
+		assert.equal(host.querySelector('[data-testid="topic-preview"]')?.getAttribute("data-unit-id"), "u3");
+		await clickEl(host.querySelector('[data-testid="topic-preview-action"]')!);
 		assert.deepEqual(selectedUnits, ["u3"]);
 	});
 
@@ -293,19 +296,25 @@ describe("2. Interactive Two-Level PlanPopup & Tap-Safe Pan/Zoom", async () => {
 		const viewport = host.querySelector('[data-testid="plan-popup-viewport"]')!;
 		const u2 = host.querySelector('[data-testid="plan-node-u2"]')!;
 
-		// 1) Apple Pencil tap with 10px wobble (< 12px pen slop) MUST still fire onSelectUnit!
+		// 1) Apple Pencil tap with 10px wobble (< 12px pen slop) selects a preview.
 		await pointerEv("pointerdown", u2, { clientX: 100, clientY: 100, pointerType: "pen", pointerId: 7 });
 		await pointerEv("pointermove", viewport, { clientX: 106, clientY: 108, pointerType: "pen", pointerId: 7 }); // hypot = 10 < 12
 		await pointerEv("pointerup", viewport, { clientX: 106, clientY: 108, pointerType: "pen", pointerId: 7 });
 		await clickEl(u2);
+		const selected = () => host.querySelector('[data-testid="topic-preview"]')?.getAttribute("data-unit-id");
+		assert.equal(selected(), "u2");
+		assert.deepEqual(selectedUnits, []);
+		await clickEl(host.querySelector('[data-testid="topic-preview-action"]')!);
 		assert.deepEqual(selectedUnits, ["u2"]);
 
 		// 2) Real drag pan (20px >= 6px slop) MUST suppress the trailing click!
-		await pointerEv("pointerdown", u2, { clientX: 100, clientY: 100, pointerType: "touch", pointerId: 8 });
+		const u3 = host.querySelector('[data-testid="plan-node-u3"]')!;
+		await pointerEv("pointerdown", u3, { clientX: 100, clientY: 100, pointerType: "touch", pointerId: 8 });
 		await pointerEv("pointermove", viewport, { clientX: 125, clientY: 100, pointerType: "touch", pointerId: 8 }); // 25px >= 6px
 		await pointerEv("pointerup", viewport, { clientX: 125, clientY: 100, pointerType: "touch", pointerId: 8 });
-		await clickEl(u2);
-		assert.deepEqual(selectedUnits, ["u2"], "post-drag click was cleanly suppressed");
+		await clickEl(u3);
+		assert.equal(selected(), "u2", "post-drag click was cleanly suppressed");
+		assert.deepEqual(selectedUnits, ["u2"]);
 	});
 });
 
@@ -480,7 +489,7 @@ describe("5. Chat Topic Breadcrumb Bar, Inline Cards & 2-Compaction Split Banner
 				content: [
 					{ type: "toolCall", id: "call_tinit", name: "topic_plan_init", arguments: {} },
 					{ type: "toolCall", id: "call_pinit", name: "plan_init", arguments: {} },
-					{ type: "toolCall", id: "call_q1", name: "quiz", arguments: { nodeId: "s1", question: "Q1?", options: [{ value: "A", label: "A" }, { value: "B", label: "B" }], correctAnswer: "A" } },
+					{ type: "toolCall", id: "call_q1", name: "quiz", arguments: { type: "check", explanation: "A is a basis.", nodeId: "s1", question: "Q1?", options: [{ value: "A", label: "A" }, { value: "B", label: "B" }], correctAnswer: "A" } },
 				],
 			},
 			{
@@ -585,6 +594,7 @@ describe("5. Chat Topic Breadcrumb Bar, Inline Cards & 2-Compaction Split Banner
 			},
 		];
 
+		let topicRequests = 0;
 		let orgRequests = 0;
 		const fixture = await mountPluginChrome(
 			{ activate() {} },
@@ -615,6 +625,10 @@ describe("5. Chat Topic Breadcrumb Bar, Inline Cards & 2-Compaction Split Banner
 				},
 				fetch: async (input) => {
 					const url = String(input);
+					if (url === "/api/chats/chat_u1/topic") {
+						topicRequests++;
+						return Response.json({ folder: org.folders[0], states: { u1: "complete", u2: "upcoming", u3: "upcoming" }, unavailable: [] });
+					}
 					if (url === "/api/graph/sources") {
 						orgRequests++;
 						return Response.json({ organization: org });
@@ -638,12 +652,13 @@ describe("5. Chat Topic Breadcrumb Bar, Inline Cards & 2-Compaction Split Banner
 		try {
 			await act(async () => new Promise((r) => setTimeout(r, 30)));
 			const doc = fixture.document;
-			assert.equal(orgRequests >= 1, true, "fetched /api/graph/sources for topic session");
+			assert.equal(topicRequests, 1);
+			assert.equal(orgRequests, 0, "no graph-wide request for a single topic");
 
 			// Breadcrumb strip
 			const strip = doc.querySelector('[data-testid="topic-unit-bar"]');
 			assert.equal(strip !== null, true, "topic-unit-bar rendered");
-			assert.match(strip!.textContent ?? "", /Linear Algebra · Unit 1 of 3/);
+			assert.match(strip!.querySelector('[data-testid="topic-unit-bar-map"]')?.getAttribute("aria-label") ?? "", /Linear Algebra · Unit 1 of 3/);
 			assert.equal(doc.querySelector<HTMLButtonElement>('[data-testid="topic-unit-prev"]')?.disabled, true);
 			assert.equal(doc.querySelector<HTMLButtonElement>('[data-testid="topic-unit-next"]')?.disabled, false);
 
@@ -652,7 +667,7 @@ describe("5. Chat Topic Breadcrumb Bar, Inline Cards & 2-Compaction Split Banner
 			const completeCard = doc.querySelector('[data-testid="topic-unit-complete-card"]');
 			assert.equal(completeCard !== null, true);
 			assert.match(completeCard!.textContent ?? "", /Unit complete: Unit 1: Vector Spaces/);
-			assert.match(completeCard!.textContent ?? "", /Continue to next session: Unit 2: Linear Maps →/);
+			assert.match(completeCard!.textContent ?? "", /Continue · Unit 2: Linear Maps →/);
 
 			// 2-compaction split banner + dismiss persistence
 			const banner = doc.querySelector('[data-testid="topic-split-banner"]');
@@ -666,7 +681,7 @@ describe("5. Chat Topic Breadcrumb Bar, Inline Cards & 2-Compaction Split Banner
 		}
 	});
 
-	it("makes zero /api/sources/organization requests on a regular non-topic session", async () => {
+	it("makes zero topic or organization requests on a regular non-topic session", async () => {
 		let orgRequests = 0;
 		const fixture = await mountPluginChrome(
 			{ activate() {} },
@@ -697,7 +712,7 @@ describe("5. Chat Topic Breadcrumb Bar, Inline Cards & 2-Compaction Split Banner
 				},
 				fetch: async (input) => {
 					const url = String(input);
-					if (url === "/api/sources/organization" || url === "/api/graph/sources") {
+					if (url === "/api/chats/chat_plain/topic" || url === "/api/sources/organization" || url === "/api/graph/sources") {
 						orgRequests++;
 						return Response.json({ organization: { version: 1, folders: [], placements: {} } });
 					}

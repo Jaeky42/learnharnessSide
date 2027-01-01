@@ -103,6 +103,29 @@ Measured on a production build in headless Chromium, against synthetic sessions 
   - **Fixed** by the fork's own rule, which puts the lesson back until the learner first acts; the library is unchanged. The rule, its limits and the owner's word are "Rest on open" in `docs/fork/lesson.md`; the runs are in `docs/fork/history/performance.md`, "Rest on open".
 - **Only the owner's devices can show** whether Safari anchors, how Safari's own Find and selection treat skipped messages (a WebKit report says its Find doesn't search them), how the scrollbar behaves, and how the slide to the bottom feels.
 
+## Multi-session topics
+
+Starting a planned unit reuses the open lesson for the graph extraction check. The session list derives compact learning records while parsing changed topic chats. A separate least-recently-used cache keeps up to 256 records, 2 MiB total and 32 KiB per record. Each entry is tied to the chat file stamp. A split predecessor can also have one projection for a particular remaining plan, subject to the same limits. The browser requests the active topic through the scoped topic route.
+
+### Local launch measurements
+
+On Linux with Node 26.15.1, the test started unit 12 after eleven 950-message synthetic lessons totaling 42.4 MB. Each lesson had a ten-step plan, check and feedback pairs, and two compaction markers. Each run recreated the destination after opening it a second time. The test used an isolated data directory, stubbed graph extraction and no model. It timed `advanceTopicSession` through the return of the new lesson ID. Each row covers 25 runs after two warm-ups. Cold runs changed all eleven file stamps before every launch. Warm runs left prior lessons unchanged. The operating system's file cache remained enabled throughout.
+
+| Code | Learning cache | Median | p95 | Min–max | Chat file reads (over 1 MB / small) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `0fca0fce` | Cold | 76.0 ms | 82.7 ms | 66.6–88.0 ms | 12 / 3 |
+| Updated | Cold | 83.1 ms | 96.9 ms | 69.8–100.1 ms | 11 / 1 |
+| `0fca0fce` | Warm | 74.4 ms | 86.8 ms | 67.5–98.1 ms | 12 / 3 |
+| Updated | Warm | 14.2 ms | 19.8 ms | 13.1–22.8 ms | 1 / 1 |
+
+Reads count actual chat JSON reads during creation. The cold path still parses each changed lesson and now derives checked steps and misconceptions. Its p95 rose 14.2 ms in this run. CPU samples showed most time in file reading, JSON parsing and garbage collection. Warm p95 met the 100 ms goal. Reopening the existing destination took a median 6.0 ms on the warm run. Results will vary with the library and device.
+
+### From clicking Start to using the lesson
+
+In a production build on local headless Chromium, a tap at 390 CSS pixels with tab storage blocked reached the recap in 242 ms. A desktop click after deleting the original destination reached the replacement recap in 230 ms.
+
+With eleven 950-message lessons already in the topic, the recap appeared in 1,032 ms on desktop and 1,137 ms at phone width. The test expanded it successfully 1,088 ms and 1,206 ms after the respective clicks. These are single navigation checks that include loading and rendering the page. Each explicit start made one initial teaching request, intercepted locally. The timings exclude a live model response.
+
 ## Not built (the audit's other recommendations)
 
 - A memoized per-message component, so a state change re-renders one message (it would also cut the cost of a streaming reply: about 410 ms per update at 950 messages).

@@ -81,8 +81,8 @@ export interface ObsidianSyncDeps {
 	/** obsidian-headless's own folder (token, vault key, sync state). */
 	configDir: string;
 	files: ObsidianSyncFiles;
-	/** Points the notes drawer at the vault, or away from it. */
-	notes: { setVault: (dir: string) => void; clearVault: () => void };
+	/** Points the notes drawer at the vault (with its remote Obsidian Sync id), or away from it. */
+	notes: { setVault: (dir: string, vaultId?: string) => void; clearVault: () => void };
 	now: () => number;
 	log: (message: string) => void;
 	/** Cloud sync: top-level folder names a paired desktop's vault has. They are
@@ -124,7 +124,10 @@ function defaultDeps(): ObsidianSyncDeps {
 		vaultDir: obsidianVaultDir(),
 		configDir: obConfigDir(),
 		files: obsidianSyncFiles,
-		notes: { setVault: (dir) => { notesStore.setVault(dir); }, clearVault: () => notesStore.clearVault() },
+		notes: {
+			setVault: (dir, vaultId) => { notesStore.setVault(dir, vaultId ? { vaultId } : undefined); },
+			clearVault: () => notesStore.clearVault(),
+		},
 		now: Date.now,
 		log: (message) => console.log(`[LearnHarness] Obsidian sync: ${message}`),
 		announcedFolders: () => announcedVaultFolders(path.join(/* turbopackIgnore: true */ PATHS.data, "sync")),
@@ -299,7 +302,7 @@ export function createObsidianSync(deps: ObsidianSyncDeps = defaultDeps()) {
 	 *  connected, and shows its connect prompt otherwise. */
 	function pointNotes(): void {
 		try {
-			if (vault) deps.notes.setVault(deps.vaultDir);
+			if (vault) deps.notes.setVault(deps.vaultDir, vault.id);
 			else deps.notes.clearVault();
 		} catch (error) {
 			deps.log(`the notes drawer couldn't use the vault folder (${error instanceof Error ? error.message : "unknown error"})`);
@@ -762,8 +765,10 @@ export function createObsidianSync(deps: ObsidianSyncDeps = defaultDeps()) {
 	/** "Try again" / "Check again": re-read everything and start if it's safe. */
 	function retry(): Promise<ObsidianActionResult> {
 		return exclusive(async (): Promise<ObsidianActionResult> => {
+			const prevVaultId = vault?.id ?? null;
 			await refresh();
 			if (!ready) { watchInstall(); return { ok: true }; }
+			if (!setupUnknown && (vault?.id ?? null) !== prevVaultId) pointNotes();
 			if (hasToken && !account) queueAccount();
 			failures = 0;
 			if (vault && !child) {

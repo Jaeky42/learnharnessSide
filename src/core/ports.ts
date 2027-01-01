@@ -35,6 +35,8 @@ import type {
 } from "./contracts.ts";
 import type { UserSettings } from "./settings.ts";
 import type { Theme, ThemeFile } from "./themes.ts";
+// FORK (multi-session topics)
+import type { TopicLearningCacheEntry } from "./topic-view.ts";
 
 // ─── Plugin sessions — plugin-owned data, separate from core chats ──────────
 
@@ -61,17 +63,22 @@ export interface ChatWriteOptions {
 	nativeSettlement?: boolean;
 }
 
+// FORK (multi-session topics): publish the complete new lesson in its first write.
+export type TopicChatSeed = Pick<ChatRecord, "messages" | "settings" | "tree"> & { topicLink: ChatTopicLink };
+
 export interface ChatStore {
-	/** Create a session record (persisted immediately). */
 	/** Create a session record; kind "practice" marks a practice session
 	 *  (absent = teach, the default). */
 	createChat(title: string, kind?: "practice"): ChatRecord;
+	/** FORK (multi-session topics): adapters with single-write creation support. */
+	createTopicChat?(title: string, seed: TopicChatSeed): ChatRecord;
 	/** The full record, or null if unknown id / corrupt file. */
 	getChat(id: string): StoredChatRecord | null;
 	/** Local provider resume cache; absent clears it without changing activity. */
 	saveAntigravityResume(id: string, reference?: AntigravityResumeReference): void;
 	/** All sessions, newest activity first (the sidebar's list view). */
-	listChats(projectMessages?: (record: StoredChatRecord) => readonly LhMessage[]): ChatSummary[];
+	// FORK (multi-session topics): a caller already holding one record can skip it.
+	listChats(projectMessages?: (record: StoredChatRecord) => readonly LhMessage[], excludeId?: string): ChatSummary[];
 	/** Persist the full native message list (the record IS the agent
 	 * state — Wave B, owner-approved 2026-09-26). */
 	saveMessages(id: string, messages: LhMessage[], options?: ChatWriteOptions): void;
@@ -112,6 +119,8 @@ export interface ChatStore {
 	saveSideAntigravityResume(id: string, thread: SideChatThread, expected: AntigravityResumeReference | undefined, reference?: AntigravityResumeReference, messages?: SideChatThread["messages"]): void;
 	// FORK (multi-session topics): persist or clear per-chat topic metadata without bumping updatedAt.
 	saveTopicLink?(id: string, topicLink: ChatTopicLink | undefined): void;
+	// FORK (multi-session topics): internal stat-cached compact learning entry for topic-view derivation.
+	getTopicLearningEntry?(id: string, carriedPlan?: PlanTree): TopicLearningCacheEntry | null;
 }
 
 // ─── GraphStore — the append-only evidence ledgers (data/graph) ──────────────

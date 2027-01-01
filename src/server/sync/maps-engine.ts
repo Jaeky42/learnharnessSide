@@ -12,7 +12,8 @@ import { desktopVaultFolders, rememberVaultFolders } from "../../store/sync/vaul
 import { obsidianSync } from "../obsidian-sync.ts";
 import { serverModeEnabled } from "../server-auth.ts";
 import { measuredClockOffsetMs, syncRequest } from "./client.ts";
-import { syncStateDir } from "./engine.ts";
+import { syncAuthority, syncStateDir } from "./engine.ts";
+import { reconcileTopicDeletions } from "../topic-deletion.ts"; // FORK (multi-session topics)
 import { mapFiles } from "./map-views.ts";
 import { createMapsAuthority, createMapsDesktop, isAuthorityMapsState, isDesktopMapsState, type MapsAuthority, type MapsDesktop } from "./maps-sync.ts";
 
@@ -23,6 +24,8 @@ const engine = (): MapsEngine => (globals.__lhMapsSync ??= {});
 export function mapsAuthority(): MapsAuthority {
 	return (engine().authority ??= createMapsAuthority({
 		files: mapFiles,
+		// FORK (multi-session topics): only the server has authoritative tombstones.
+		reconcile: (current, incoming) => reconcileTopicDeletions(current, incoming, () => syncAuthority().deletedSessionIds()),
 		state: stateFile(path.join(/* turbopackIgnore: true */ syncStateDir(), "maps.json"), isAuthorityMapsState),
 		now: Date.now,
 		onVaultFolders(names) {

@@ -7,27 +7,18 @@
  * Pure core law: zero node:fs, network, agent, server, or store imports.
  */
 
-import type { AssistantMessage, ToolResultMessage } from "@earendil-works/pi-ai";
-import { citationsToReadableText } from "./citations.ts";
-import { activeCompactionOf, keptIndexFor } from "./compaction.ts";
-import { COMPACTED_HISTORY_HEADER, type ChatRecord, type PlanBlockData } from "./contracts/chat.ts";
-import { derivePlanStatusesLh, type PlanEdge, type PlanNode, type PlanNodeStatus, type PlanTree } from "./contracts/plan.ts";
+import type { ToolResultMessage } from "@earendil-works/pi-ai";
+import type { PlanBlockData } from "./contracts/chat.ts";
+import type { PlanEdge, PlanNode, PlanNodeStatus, PlanTree } from "./contracts/plan.ts";
 import { PROBE_DONE_ACK_TEXT, type ProbeAssessment } from "./contracts/probe.ts";
 import type { ChatTopicLink, TopicMeta, TopicNextUnit } from "./contracts/topic.ts";
 import {
-	failedOutputCallIds,
 	newMessageId,
-	pluginQuestionCallsOf,
-	pluginQuestionResultMatches,
-	questionCallsOf,
-	userFacingTextOf,
 	type LhMarkerMessage,
 	type LhMessage,
 } from "./native-messages.ts";
-import { QUESTION_TOOLS } from "./pending.ts";
 import { createTree, PlanTreeError } from "./plan-tree.ts";
-import { readPluginQuestionCancellation, readPluginQuestionMessageAnnotation } from "./plugin-questions.ts";
-import type { QuestionAnswerData } from "./question-core.ts";
+import { deriveTopicProgress } from "./topic-progress.ts";
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
 	if (!value || typeof value !== "object" || Array.isArray(value)) return false;
@@ -217,7 +208,7 @@ export function nextReadyTopicUnits(topic: TopicMeta, fromUnitId?: string | null
 		const prereqsDone = topic.tree.edges.every((e) => e.to !== unitId || completed.has(e.from));
 		if (!prereqsDone) continue;
 
-		const chatId = topic.unitSessions[unitId];
+		const chatId = Object.hasOwn(topic.unitSessions, unitId) ? topic.unitSessions[unitId] : undefined;
 		const entry: TopicNextUnit = {
 			unitId,
 			title: node.title,
@@ -247,7 +238,7 @@ export function adjacentTopicUnits(
 		if (!unitId) return null;
 		const node = nodeById.get(unitId);
 		if (!node) return null;
-		const chatId = topic.unitSessions[unitId];
+		const chatId = Object.hasOwn(topic.unitSessions, unitId) ? topic.unitSessions[unitId] : undefined;
 		return {
 			unitId,
 			title: node.title,
@@ -296,96 +287,88 @@ export function planTreeToMermaid(tree: PlanTree): string {
 	return lines.join("\n");
 }
 
-function countAnsweredChecksOnNode(messages: readonly LhMessage[], nodeId: string): number {
-	let answered = 0;
-	for (let mi = 0; mi < messages.length; mi++) {
-		const message = messages[mi]!;
-		if (message.role !== "assistant" || message.stopReason === "error" || message.stopReason === "aborted") continue;
-		for (const [contentIndex, block] of message.content.entries()) {
-			if (block.type !== "toolCall") continue;
-			const annotation = readPluginQuestionMessageAnnotation(message, contentIndex);
-			if (annotation.status !== "absent") {
-				if (annotation.status !== "posed" || annotation.snapshot.variant !== "teach") continue;
-				const tagged = (annotation.snapshot.input as { nodeId?: unknown } | undefined)?.nodeId;
-				if (tagged !== nodeId) continue;
-				const occurrence = { messageId: message.id, contentIndex, toolCallId: block.id, toolName: block.name };
-				const hasAnswer = messages.slice(mi + 1).some(
-					(res) =>
-						pluginQuestionResultMatches(res, occurrence, annotation) &&
-						readPluginQuestionCancellation(res.role === "toolResult" ? res.details : undefined, annotation.snapshot) === null,
-				);
-				if (hasAnswer) answered++;
-				continue;
-			}
-			if (block.name !== "quiz" && block.name !== "explain") continue;
-			const tagged = (block.arguments as { nodeId?: unknown } | undefined)?.nodeId;
-			if (tagged !== nodeId) continue;
-			const hasAnswer = messages.slice(mi + 1).some(
-				(res) =>
-					res.role === "toolResult" &&
-					!res.isError &&
-					res.toolCallId === block.id &&
-					res.toolName === block.name &&
-					(res.details as { dismissed?: unknown } | null | undefined)?.dismissed !== true,
-			);
-			if (hasAnswer) answered++;
+export interface TopicSplitPreview {
+	split: { keptTree: PlanTree; remainingTree: PlanTree } | null;
+	reason?: string;
+}
+
+/**
+ * Preview a mid-lesson plan split using occurrence-matched `deriveTopicProgress`.
+ * Blocks when an answerable/pending question is open, no step is covered yet,
+ * all steps are covered, or the covered set is not prerequisite-closed.
+ * Orders `remainingTree.nodes` so the first prerequisite-ready step leads.
+ */
+export function topicSplitPreview(
+	tree: PlanTree | undefined,
+	messages: readonly LhMessage[],
+): TopicSplitPreview {
+	if (!tree || tree.nodes.length < 2) {
+		return { split: null, reason: "Add at least two lesson steps before splitting." };
+	}
+
+	const progress = deriveTopicProgress(tree, messages);
+	if (progress.hasOpenQuestion) {
+		return { split: null, reason: "Finish this check first." };
+	}
+
+	const keptIds = new Set<string>();
+	for (const node of tree.nodes) {
+		if (progress.steps.get(node.id)?.covered) keptIds.add(node.id);
+	}
+	if (keptIds.size === 0) {
+		return { split: null, reason: "Cover at least one step first." };
+	}
+	if (keptIds.size === tree.nodes.length) {
+		return { split: null, reason: "All lesson steps are already covered." };
+	}
+
+	// Ensure the kept cut is prerequisite-closed so no covered step leaves an
+	// uncovered prerequisite behind in the continuation lesson.
+	for (const edge of tree.edges) {
+		if (keptIds.has(edge.to) && !keptIds.has(edge.from)) {
+			return { split: null, reason: "Finish earlier prerequisites first." };
 		}
 	}
-	return answered;
+
+	const keptNodes = tree.nodes.filter((n) => keptIds.has(n.id));
+	const rawRemainingNodes = tree.nodes.filter((n) => !keptIds.has(n.id));
+	if (keptNodes.length === 0 || rawRemainingNodes.length === 0) {
+		return { split: null, reason: "Cover at least one step first." };
+	}
+
+	const keptEdges = tree.edges.filter((e) => keptIds.has(e.from) && keptIds.has(e.to));
+	const remainingSet = new Set(rawRemainingNodes.map((n) => n.id));
+	const remainingEdges = tree.edges.filter((e) => remainingSet.has(e.from) && remainingSet.has(e.to));
+
+	// Place the first prerequisite-ready remaining step first, preserving author
+	// declaration order among equally ready steps.
+	const rawRemainingTree = createVersionedTree(rawRemainingNodes, remainingEdges, 1);
+	const remainingById = new Map(rawRemainingNodes.map((n) => [n.id, n]));
+	const orderedRemainingNodes = topologicalUnitOrder(rawRemainingTree).map((id) => remainingById.get(id)!);
+
+	return {
+		split: {
+			keptTree: createVersionedTree(keptNodes, keptEdges, tree.version + 1),
+			remainingTree: createVersionedTree(orderedRemainingNodes, remainingEdges, 1),
+		},
+	};
 }
 
 /**
  * Partition an in-progress session's PlanTree into covered (`keptTree`) and
- * not-yet-completed (`remainingTree`) induced sub-DAGs for a mid-lesson split.
+ * not-yet-covered (`remainingTree`) induced sub-DAGs for a mid-lesson split.
  */
 export function splitRemainingPlanTree(
 	tree: PlanTree | undefined,
 	messages: readonly LhMessage[],
 ): { keptTree: PlanTree; remainingTree: PlanTree } | null {
-	if (!tree || tree.nodes.length < 2) return null;
-	const statuses = derivePlanStatusesLh(tree, messages);
-	if (statuses.current === null) return null;
-
-	const currentId = statuses.current;
-	const keptIds = new Set<string>(statuses.visited);
-
-	const hasUnresolvedNative = questionCallsOf(messages).some(
-		(call) =>
-			(call.status === "answerable" || call.status === "streaming" || call.status === "malformed") &&
-			(call.input as { nodeId?: unknown } | undefined)?.nodeId === currentId,
-	);
-	const hasUnresolvedPlugin = pluginQuestionCallsOf(messages).some(
-		(call) =>
-			(call.status === "answerable" || call.status === "streaming" || call.status === "unreadable") &&
-			(call.snapshot?.input as { nodeId?: unknown } | undefined)?.nodeId === currentId,
-	);
-	const answeredOnCurrent = countAnsweredChecksOnNode(messages, currentId);
-
-	if (answeredOnCurrent > 0 && !hasUnresolvedNative && !hasUnresolvedPlugin) {
-		keptIds.add(currentId);
-	}
-	if (keptIds.size === 0) {
-		keptIds.add(currentId);
-	}
-
-	const keptNodes = tree.nodes.filter((n) => keptIds.has(n.id));
-	const remainingNodes = tree.nodes.filter((n) => !keptIds.has(n.id));
-	if (keptNodes.length === 0 || remainingNodes.length === 0) return null;
-
-	const keptEdges = tree.edges.filter((e) => keptIds.has(e.from) && keptIds.has(e.to));
-	const remainingSet = new Set(remainingNodes.map((n) => n.id));
-	const remainingEdges = tree.edges.filter((e) => remainingSet.has(e.from) && remainingSet.has(e.to));
-
-	return {
-		keptTree: createVersionedTree(keptNodes, keptEdges, tree.version + 1),
-		remainingTree: createVersionedTree(remainingNodes, remainingEdges, 1),
-	};
+	return topicSplitPreview(tree, messages).split;
 }
 
 /**
- * Insert a `<baseSlug>-part-<k>` continuation unit immediately after
- * `currentUnitId`, rewiring outgoing prerequisites from `currentUnitId` to
- * depend on the new part and marking `currentUnitId` completed.
+ * Insert a `<baseSlug>-part-<k>` (or standalone `part-<k>`) continuation unit
+ * immediately after `currentUnitId`, rewiring outgoing prerequisites from
+ * `currentUnitId` to depend on the new part and marking `currentUnitId` completed.
  */
 export function insertSplitContinuationUnit(
 	topic: TopicMeta,
@@ -394,21 +377,27 @@ export function insertSplitContinuationUnit(
 	nextChatId: string,
 	nowIso = new Date().toISOString(),
 ): { topic: TopicMeta; newUnitId: string; newUnitTitle: string } {
-	const rawBaseSlug = currentUnitId.replace(/-part-\d+$/i, "");
+	const strippedUnitId = currentUnitId.replace(/(?:-part-\d+)+$/i, "");
+	const isStandalonePart = /^part-\d+$/i.test(strippedUnitId);
 	const baseSlug =
-		rawBaseSlug
+		strippedUnitId
 			.toLowerCase()
 			.replace(/[^a-z0-9_-]+/g, "-")
 			.replace(/^[-_]+|[-_]+$/g, "")
-			.slice(0, 80) || "unit";
-	const baseTitle = currentUnitTitle.replace(/\s*\(Part \d+\)$/, "").trim() || currentUnitTitle.trim() || baseSlug;
+			.slice(0, 80)
+			.replace(/[-_]+$/g, "") || "unit";
+	const baseTitle = currentUnitTitle.replace(/\s*\(Part \d+\)$/i, "").trim() || currentUnitTitle.trim() || baseSlug;
 
 	const existingIds = new Set(topic.tree.nodes.map((n) => n.id));
+	const existingTitles = new Set(topic.tree.nodes.map((n) => n.title.trim()));
+	const candidateId = (partNum: number): string =>
+		isStandalonePart ? `part-${partNum}` : `${baseSlug}-part-${partNum}`;
+
 	let k = 2;
-	while (existingIds.has(`${baseSlug}-part-${k}`)) {
+	while (existingIds.has(candidateId(k)) || existingTitles.has(`${baseTitle} (Part ${k})`)) {
 		k++;
 	}
-	const newUnitId = `${baseSlug}-part-${k}`;
+	const newUnitId = candidateId(k);
 	const newUnitTitle = `${baseTitle} (Part ${k})`;
 
 	const nodes: PlanNode[] = [];
@@ -459,200 +448,7 @@ export function insertSplitContinuationUnit(
 	};
 }
 
-function clipText(text: string, maxChars: number): string {
-	if (maxChars <= 0) return "";
-	if (text.length <= maxChars) return text;
-	return maxChars === 1 ? "…" : `${text.slice(0, maxChars - 1)}…`;
-}
-
-function collectCoveredNodeTitles(records: readonly ChatRecord[]): string[] {
-	const seen = new Set<string>();
-	const titles: string[] = [];
-	records.forEach((record, index) => {
-		if (!record.tree || record.tree.nodes.length === 0) return;
-		const statuses = derivePlanStatusesLh(record.tree, record.messages);
-		const isEarlierSession = index < records.length - 1;
-		for (const node of record.tree.nodes) {
-			const includeCurrent =
-				statuses.current === node.id && (isEarlierSession || countAnsweredChecksOnNode(record.messages, node.id) > 0);
-			if (statuses.visited.has(node.id) || includeCurrent) {
-				const label = `${node.title} (${node.id})`;
-				if (!seen.has(label)) {
-					seen.add(label);
-					titles.push(label);
-				}
-			}
-		}
-	});
-	return titles;
-}
-
-function summarizeLatestChecksAndExplanations(latest: ChatRecord | undefined): string {
-	if (!latest || latest.messages.length === 0) {
-		return "No prior check outcomes or teacher explanations recorded yet.";
-	}
-
-	const callMap = new Map<string, { name: string; args?: Record<string, unknown> }>();
-	for (const m of latest.messages) {
-		if (m.role !== "assistant") continue;
-		for (const block of (m as AssistantMessage).content) {
-			if (block.type === "toolCall") {
-				callMap.set(block.id, {
-					name: block.name,
-					args: block.arguments && typeof block.arguments === "object" ? (block.arguments as Record<string, unknown>) : undefined,
-				});
-			}
-		}
-	}
-
-	const right: string[] = [];
-	const missedOrDontKnow: string[] = [];
-	const openEnded: string[] = [];
-
-	for (const m of latest.messages) {
-		if (m.role !== "toolResult" || m.isError || !(QUESTION_TOOLS as readonly string[]).includes(m.toolName)) continue;
-		const res = m as ToolResultMessage;
-		const ans = res.details as Partial<QuestionAnswerData> | undefined;
-		if (!ans || typeof ans !== "object" || ans.dismissed === true) continue;
-		const call = callMap.get(res.toolCallId);
-		const nodeId = typeof call?.args?.nodeId === "string" ? `[${call.args.nodeId}] ` : "";
-		const rawQ =
-			typeof ans.questionText === "string" && ans.questionText.trim()
-				? ans.questionText
-				: typeof call?.args?.question === "string"
-					? call.args.question
-					: res.toolName;
-		const qLabel = clipText(citationsToReadableText(rawQ).replace(/\s+/g, " ").trim(), 140);
-
-		if (ans.dontKnow === true) {
-			missedOrDontKnow.push(`${nodeId}${qLabel} ("I don't know")`);
-		} else if (ans.correct === true) {
-			right.push(`${nodeId}${qLabel}`);
-		} else if (ans.correct === false) {
-			missedOrDontKnow.push(`${nodeId}${qLabel} (missed)`);
-		} else if (typeof ans.text === "string" && ans.text.trim()) {
-			openEnded.push(`${nodeId}${qLabel} — response: "${clipText(citationsToReadableText(ans.text).replace(/\s+/g, " ").trim(), 120)}"`);
-		}
-	}
-
-	const dangling = questionCallsOf(latest.messages)
-		.filter((c) => c.status === "answerable")
-		.map((c) => {
-			const args = c.input && typeof c.input === "object" ? (c.input as Record<string, unknown>) : undefined;
-			const nodeId = typeof args?.nodeId === "string" ? `[${args.nodeId}] ` : "";
-			const q = typeof args?.question === "string" ? clipText(args.question.replace(/\s+/g, " ").trim(), 120) : c.tool;
-			return `${nodeId}${q}`;
-		});
-
-	const parts: string[] = [];
-	if (right.length > 0) parts.push(`Answered right (${right.length}):\n${right.slice(-8).map((item) => `- ${item}`).join("\n")}`);
-	if (missedOrDontKnow.length > 0) {
-		parts.push(`Missed or "I don't know" (${missedOrDontKnow.length}):\n${missedOrDontKnow.slice(-8).map((item) => `- ${item}`).join("\n")}`);
-	}
-	if (openEnded.length > 0) {
-		parts.push(`Open-ended responses (${openEnded.length}):\n${openEnded.slice(-5).map((item) => `- ${item}`).join("\n")}`);
-	}
-	if (dangling.length > 0) {
-		parts.push(`Unanswered open check at transition:\n${dangling.map((item) => `- ${item}`).join("\n")}`);
-	}
-
-	const compaction = activeCompactionOf(latest.messages);
-	const kept = compaction ? keptIndexFor(latest.messages, compaction) : -1;
-	const start = kept >= 0 ? kept : 0;
-	const failedOutputs = failedOutputCallIds(latest.messages);
-	const teacherChunks: string[] = [];
-	for (const m of latest.messages.slice(start)) {
-		if (m.role !== "assistant") continue;
-		for (const prose of userFacingTextOf((m as AssistantMessage).content, failedOutputs)) {
-			const cleaned = citationsToReadableText(prose).trim();
-			if (cleaned) teacherChunks.push(cleaned);
-		}
-	}
-
-	if (teacherChunks.length > 0) {
-		const selected: string[] = [];
-		let budget = 3_000;
-		for (let i = teacherChunks.length - 1; i >= 0 && budget > 80; i--) {
-			const chunk = teacherChunks[i]!;
-			const piece = chunk.length > budget ? `…${chunk.slice(chunk.length - (budget - 1))}` : chunk;
-			selected.unshift(piece);
-			budget -= piece.length + 2;
-		}
-		parts.push(`Recent teacher explanations & notation:\n${clipText(selected.join("\n\n"), 3_000)}`);
-	}
-
-	return parts.length > 0 ? parts.join("\n\n") : "No graded checks or teacher explanations recorded yet in the preceding session.";
-}
-
-/**
- * Deterministically build a bounded Markdown pedagogical handoff brief and
- * matching `ProbeAssessment` from prior topic sessions.
- */
-export function buildPedagogicalHandoffBrief(opts: {
-	topicTitle: string;
-	targetUnitTitle: string;
-	targetMode: "unit" | "split";
-	completedUnitTitles: readonly string[];
-	upcomingUnitTitles: readonly string[];
-	sourceRecords: readonly ChatRecord[];
-	maxChars?: number;
-}): { markdownBrief: string; assessment: ProbeAssessment } {
-	const maxChars = opts.maxChars ?? 10_000;
-	const latest = opts.sourceRecords.at(-1);
-	const coveredNodes = collectCoveredNodeTitles(opts.sourceRecords);
-
-	const strand1Parts: string[] = [
-		`Completed topic units: ${opts.completedUnitTitles.length > 0 ? opts.completedUnitTitles.join(", ") : "None yet"}.`,
-		`Upcoming topic units: ${opts.upcomingUnitTitles.length > 0 ? opts.upcomingUnitTitles.join(", ") : "None remaining after this unit"}.`,
-		`Covered lesson plan nodes: ${coveredNodes.length > 0 ? coveredNodes.join(" → ") : "None recorded yet"}.`,
-	];
-
-	if (latest) {
-		const compaction = activeCompactionOf(latest.messages);
-		if (compaction) {
-			const rawSummary = compaction.content.startsWith(COMPACTED_HISTORY_HEADER)
-				? compaction.content.slice(COMPACTED_HISTORY_HEADER.length).trim()
-				: compaction.content.trim();
-			if (rawSummary) {
-				strand1Parts.push(`Latest compacted session summary excerpt:\n${clipText(rawSummary, 3_500)}`);
-			}
-		}
-	}
-
-	const strand1Text = strand1Parts.join("\n\n");
-	const strand2Text = summarizeLatestChecksAndExplanations(latest);
-
-	const summary =
-		opts.targetMode === "unit"
-			? `Topic "${opts.topicTitle}" — target unit "${opts.targetUnitTitle}" (mode: unit). Propose this unit's teaching plan via plan_init building on the established landmarks without re-probing covered ground, and confirm the plan with the learner before starting teaching checks.`
-			: `Topic "${opts.topicTitle}" — continuation "${opts.targetUnitTitle}" (mode: split). The remaining lesson plan is already carried over and approved; do not re-plan — resume teaching directly at the first remaining node.`;
-
-	const assessment: ProbeAssessment = {
-		strands: [
-			{
-				strand: "Topic progression & established landmarks",
-				assessment: strand1Text,
-			},
-			{
-				strand: "Recent definitions, notation & learner check outcomes",
-				assessment: strand2Text,
-			},
-		],
-		summary,
-	};
-
-	const fullMarkdown = [
-		`## Topic: ${opts.topicTitle} — ${opts.targetUnitTitle}`,
-		summary,
-		`### Topic progression & established landmarks\n\n${strand1Text}`,
-		`### Recent definitions, notation & learner check outcomes\n\n${strand2Text}`,
-	].join("\n\n");
-
-	return {
-		markdownBrief: clipText(fullMarkdown, maxChars),
-		assessment,
-	};
-}
+export { buildPedagogicalHandoffBrief } from "./topic-learning.ts";
 
 /**
  * Construct upstream-compatible synthetic seed messages (`probe_done` pair, plus

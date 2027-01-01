@@ -15,7 +15,7 @@
  * suggestion, "Linked from", and the save line.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type Ref } from "react";
 import {
 	ChevronLeftIcon,
 	ChevronRightIcon,
@@ -44,6 +44,7 @@ import {
 	resolveLink,
 	type FolderContents,
 	type NoteLink,
+	type NotesStatus,
 	type NotesTree,
 	kbdEventForAction,
 } from "@/src/core";
@@ -89,12 +90,24 @@ const SAVE_DEBOUNCE_MS = 900;
  */
 const TOAST_UNDO_MS = 20_000;
 const TOAST_MS = 5_000;
-export type NotesMessage = { text: string; opId?: string; reopen?: string };
+export type NotesMessage = { text: string; opId?: string; reopen?: string; vaultKey?: string | null };
 export function notesMessageMs(message: NotesMessage): number {
 	return message.opId ? TOAST_UNDO_MS : TOAST_MS;
 }
 const MIN_WIDTH = 300;
 const MAX_WIDTH = 720;
+const VAULT_CHANGED_SAVE_ERROR = "Your vault changed. Your unsaved draft wasn’t saved here.";
+
+function isVaultChangedError(e: unknown): boolean {
+	return e instanceof NotesRequestError && e.status === 409 && e.body.vaultChanged === true;
+}
+
+function vaultScope(status: NotesStatus): string {
+	if (!status.configured) return "unconfigured";
+	if (status.vaultKey === undefined) return `path:${status.vaultPath ?? ""}`;
+	if (status.vaultKey === null) return "unknown";
+	return `key:${status.vaultKey}`;
+}
 
 function load<T>(key: string, fallback: T): T {
 	try {
@@ -114,21 +127,33 @@ function message(e: unknown): string {
 }
 
 interface OpenDoc {
+	id: number;
 	path: string;
 	body: string;
 	hash: string | null;
 	pending: boolean;
 	parent: string | null;
+	vaultKey?: string | null;
+}
+
+interface NewBoxState {
+	id: number;
+	title: string;
+	folder: string | null;
+	touchedFolder: boolean;
+	error: string | null;
+	vaultKey: string | null | undefined;
+	chatId: string;
 }
 
 type SaveState = "saved" | "saving" | "dirty" | "pending" | "error";
 
 type Dialog =
-	| { kind: "move"; item: string }
-	| { kind: "split"; checked: number[] }
-	| { kind: "folder"; parent: string }
-	| { kind: "delete"; item: string; contents: FolderContents | null }
-	| { kind: "extract"; start: number; end: number };
+	| { kind: "move"; item: string; vaultKey?: string | null }
+	| { kind: "split"; checked: number[]; vaultKey?: string | null }
+	| { kind: "folder"; parent: string; vaultKey?: string | null }
+	| { kind: "delete"; item: string; contents: FolderContents | null; vaultKey?: string | null }
+	| { kind: "extract"; start: number; end: number; vaultKey?: string | null };
 
 /** The open/closed state lives with the chat (Notes chip + Ctrl+Shift+N);
  *  this hook persists it across sessions and app restarts. */
@@ -149,11 +174,14 @@ export function useNotesDrawerOpen(): [boolean, (next: boolean | ((v: boolean) =
 	return [open, setOpen];
 }
 
-export function NotesDrawer({ chatId, topicChatIds, onClose, landInEditor = false }: {
+export function NotesDrawer({ chatId, topicId, topicChatIds, onClose, closeRef, landInEditor = false }: {
 	chatId: string;
 	// FORK (multi-session topics): when set, scopes the session filter across all sessions in the Topic.
+	topicId?: string;
 	topicChatIds?: readonly string[];
 	onClose: () => void;
+	/** The chip and keyboard shortcut must use the drawer's save-before-close path too. */
+	closeRef?: Ref<() => void>;
 	/** Opened with the keyboard (Ctrl+Shift+N, owner's ask at the 0.6.0 merge,
 	 *  in place of a second shortcut): the cursor lands in the note's editor,
 	 *  or in the search box when no note is open. */
@@ -176,13 +204,14 @@ export function NotesDrawer({ chatId, topicChatIds, onClose, landInEditor = fals
 	const [docError, setDocError] = useState<string | null>(null);
 	const [saveState, setSaveState] = useState<SaveState>("saved");
 	const [saveError, setSaveError] = useState<string | null>(null);
+	const [vaultMismatch, setVaultMismatch] = useState(false);
 	const [conflict, setConflict] = useState<{ body: string; hash: string } | null>(null);
 	const [dialog, setDialog] = useState<Dialog | null>(null);
 	const [toast, setToast] = useState<NotesMessage | null>(null);
 	const [dismissed, setDismissed] = useState<string[]>(() => load("lh:notes-split-dismissed", []));
 	const [selection, setSelection] = useState({ start: 0, end: 0 });
-	const [newBox, setNewBox] = useState<{ title: string; folder: string | null; error: string | null } | null>(null);
-	const [noteMenu, setNoteMenu] = useState<{ x: number; y: number } | null>(null);
+	const [newBox, setNewBox] = useState<NewBoxState | null>(null);
+	const [noteMenu, setNoteMenu] = useState<{ x: number; y: number; docId: number; path: string; vaultKey?: string | null } | null>(null);
 
 	// ─── Phone layout (cloud sync Phase 3, owner's choice) ──────────────────
 	// The drawer fills the screen and shows one half at a time: the list,
@@ -203,14 +232,65 @@ export function NotesDrawer({ chatId, topicChatIds, onClose, landInEditor = fals
 	const editorRef = useRef<NoteEditorHandle | null>(null);
 	const docRef = useRef<OpenDoc | null>(null);
 	docRef.current = doc;
+	const chatIdRef = useRef(chatId);
+	chatIdRef.current = chatId;
+	const prevChatIdRef = useRef(chatId);
+	const homeFolderRef = useRef(homeFolder);
+	homeFolderRef.current = homeFolder;
+	const selectedFolderRef = useRef(selectedFolder);
+	selectedFolderRef.current = selectedFolder;
+	const openPathRef = useRef(openPath);
+	openPathRef.current = openPath;
 	const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-	const inFlight = useRef<Promise<void> | null>(null);
+	const inFlight = useRef<Promise<boolean> | null>(null);
+	const moving = useRef<Promise<{ path: string }> | null>(null);
 	const dirtyRef = useRef(false);
+	/** Monotonic doc instance and edit counters keep late saves/loads from
+	 *  overwriting a newer note instance or edits typed after send. */
+	const docSeq = useRef(0);
+	const newBoxSeq = useRef(0);
+	const editGen = useRef(0);
+	const loadGen = useRef(0);
+	const navGen = useRef(0);
+	const treeGen = useRef(0);
+	const vaultGen = useRef(0);
 	/** Bumped whenever a save starts or ends: a background read that began
 	 *  before a save is stale and must not be treated as an Obsidian edit. */
 	const saveGen = useRef(0);
+	const homeGen = useRef(0);
+	const resolvedHomeGen = useRef(-1);
+	const vaultIdentityRef = useRef<string | null>(null);
+	const vaultScopeRef = useRef<string | null>(null);
+	const currentVaultKeyRef = useRef<string | null | undefined>(undefined);
+	const refreshTreeRef = useRef<() => Promise<void>>(async () => {});
+	const vaultMismatchRef = useRef(vaultMismatch);
+	vaultMismatchRef.current = vaultMismatch;
 	const conflictRef = useRef(conflict);
 	conflictRef.current = conflict;
+
+	const vaultKeyMatches = useCallback((expected: string | null | undefined): boolean => {
+		if (expected === undefined || currentVaultKeyRef.current === undefined) return true;
+		return expected === currentVaultKeyRef.current;
+	}, []);
+
+	const markVaultMismatch = useCallback(() => {
+		vaultMismatchRef.current = true;
+		setVaultMismatch(true);
+		setSaveError(VAULT_CHANGED_SAVE_ERROR);
+		setSaveState("error");
+	}, []);
+
+	const clearTransientUi = useCallback(() => {
+		homeFolderRef.current = null;
+		selectedFolderRef.current = null;
+		setHomeState(null);
+		setSelectedFolder(null);
+		setNewBox(null);
+		setDialog(null);
+		setNoteMenu(null);
+		setSelection({ start: 0, end: 0 });
+		setToast(null);
+	}, []);
 
 	// ─── Persistence of view preferences ────────────────────────────────────
 	useEffect(() => store("lh:notes-view", view), [view]);
@@ -222,34 +302,199 @@ export function NotesDrawer({ chatId, topicChatIds, onClose, landInEditor = fals
 	useEffect(() => store(`lh:notes-open-note:${chatId}`, openPath), [chatId, openPath]);
 	useEffect(() => store("lh:notes-split-dismissed", dismissed.slice(-300)), [dismissed]);
 
-	// ─── Tree ───────────────────────────────────────────────────────────────
-	const refreshTree = useCallback(async () => {
+	// ─── The open note ──────────────────────────────────────────────────────
+	const landRef = useRef(landInEditor);
+	const searchRef = useRef<HTMLInputElement>(null);
+	const loadNote = useCallback(async (p: string, allowRetry = true) => {
+		const gen = ++loadGen.current;
+		if (saveTimer.current) {
+			clearTimeout(saveTimer.current);
+			saveTimer.current = null;
+		}
 		try {
-			const t = await fetchTree();
-			// While the vault is unreachable keep showing the last tree.
-			setTree((prev) => (t.status.available || !prev ? t : { ...prev, status: t.status }));
-			setTreeError(null);
+			const n = await readNote(p);
+			if (loadGen.current !== gen) return;
+			const liveKey = currentVaultKeyRef.current;
+			if (n.vaultKey !== undefined && liveKey !== undefined && n.vaultKey !== liveKey) {
+				void refreshTreeRef.current();
+				if (allowRetry) {
+					await loadNote(p, false);
+					return;
+				}
+				if (!dirtyRef.current) {
+					docRef.current = null;
+					setDoc(null);
+					vaultMismatchRef.current = false;
+					setVaultMismatch(false);
+					setDocError("Your vault changed. Try reloading this note.");
+				}
+				return;
+			}
+			dirtyRef.current = false;
+			conflictRef.current = null;
+			vaultMismatchRef.current = false;
+			setConflict(null);
+			setVaultMismatch(false);
+			const loaded: OpenDoc = {
+				id: ++docSeq.current,
+				path: n.path,
+				body: n.body,
+				hash: n.hash,
+				pending: n.pending,
+				parent: n.parent,
+				vaultKey: n.vaultKey,
+			};
+			docRef.current = loaded;
+			setDoc(loaded);
+			setSaveState(n.pending ? "pending" : "saved");
+			setSaveError(null);
+			setDocError(null);
 		} catch (e) {
-			setTreeError(message(e));
+			if (loadGen.current !== gen) return;
+			if (e instanceof NotesRequestError && e.status === 404) {
+				dirtyRef.current = false;
+				conflictRef.current = null;
+				vaultMismatchRef.current = false;
+				docRef.current = null;
+				setDoc(null);
+				setConflict(null);
+				setVaultMismatch(false);
+				setSaveError(null);
+				setSaveState("saved");
+				setOpenPath(null);
+				setDocError(null);
+			} else if (dirtyRef.current && docRef.current) {
+				setSaveError(message(e));
+				setSaveState("error");
+			} else {
+				dirtyRef.current = false;
+				conflictRef.current = null;
+				vaultMismatchRef.current = false;
+				docRef.current = null;
+				setDoc(null);
+				setConflict(null);
+				setVaultMismatch(false);
+				setDocError(message(e));
+			}
 		}
 	}, []);
 
+	// ─── Tree ───────────────────────────────────────────────────────────────
+	const refreshTree = useCallback(async () => {
+		const gen = ++treeGen.current;
+		try {
+			const t = await fetchTree();
+			if (treeGen.current !== gen) return;
+			const nextKey = t.status.vaultKey;
+			const prevKey = currentVaultKeyRef.current;
+			const nextScope = vaultScope(t.status);
+			const prevScope = vaultScopeRef.current;
+			const scopeChanged = prevScope !== null && prevScope !== nextScope;
+			vaultScopeRef.current = nextScope;
+			if (nextKey !== undefined) currentVaultKeyRef.current = nextKey;
+			if (scopeChanged) {
+				vaultGen.current++;
+				homeGen.current++;
+				clearTransientUi();
+			}
+			// While the same vault is unreachable keep showing the last tree.
+			// If the vault identity changed (or became unknown), never display the old vault's tree.
+			setTree((prev) => {
+				if (t.status.available || !prev) return t;
+				return vaultScope(prev.status) === nextScope ? { ...prev, status: t.status } : t;
+			});
+			setTreeError(null);
+			const d = docRef.current;
+			if (d && d.vaultKey !== undefined && nextKey !== undefined) {
+				if (d.vaultKey !== nextKey) {
+					if (dirtyRef.current) {
+						markVaultMismatch();
+					} else if (prevKey !== nextKey) {
+						void loadNote(d.path);
+					}
+				} else if (vaultMismatchRef.current) {
+					vaultMismatchRef.current = false;
+					setVaultMismatch(false);
+					setSaveError(null);
+					setSaveState(dirtyRef.current ? "dirty" : d.pending ? "pending" : "saved");
+				}
+			}
+		} catch (e) {
+			if (treeGen.current !== gen) return;
+			setTreeError(message(e));
+		}
+	}, [clearTransientUi, loadNote, markVaultMismatch]);
+	refreshTreeRef.current = refreshTree;
+
 	useEffect(() => {
-		void refreshTree();
 		const id = setInterval(() => {
 			if (document.visibilityState === "visible") void refreshTree();
 		}, TREE_POLL_MS);
 		return () => clearInterval(id);
 	}, [refreshTree]);
 
+	const refreshHome = useCallback((syncTreeIfSet = false, treeReady?: Promise<void>) => {
+		const gen = ++homeGen.current;
+		const reqChatId = chatId;
+		const reqVaultGen = vaultGen.current;
+		const current = () => homeGen.current === gen && vaultGen.current === reqVaultGen && chatIdRef.current === reqChatId;
+		void Promise.all([getHomeFolder(reqChatId), treeReady]).then(async ([home]) => {
+			if (!home || !current()) return;
+			// A vault switch can occur even during the first two parallel reads.
+			// Retry once against the visible tree. Leave the choice unset if the
+			// vault is still changing, and let the next tree refresh reconcile it.
+			if (home.vaultKey !== undefined && currentVaultKeyRef.current === undefined) {
+				await refreshTree();
+				if (!current() || currentVaultKeyRef.current === undefined) return;
+			}
+			if (!vaultKeyMatches(home.vaultKey)) {
+				home = await getHomeFolder(reqChatId);
+				if (!home || !current()) return;
+				if (!vaultKeyMatches(home.vaultKey)) {
+					void refreshTree();
+					return;
+				}
+			}
+			const h = home.homeFolder;
+			resolvedHomeGen.current = gen;
+			homeFolderRef.current = h;
+			setHomeState(h);
+			setNewBox((cur) =>
+				cur && !cur.touchedFolder && cur.chatId === reqChatId && selectedFolderRef.current === null && vaultKeyMatches(cur.vaultKey)
+					? { ...cur, folder: h }
+					: cur,
+			);
+			if (syncTreeIfSet && h !== null) void refreshTree();
+		});
+	}, [chatId, refreshTree, vaultKeyMatches]);
+
+	const topicMembership = JSON.stringify([topicId, ...(topicChatIds ?? [])]);
 	useEffect(() => {
-		let live = true;
-		void getHomeFolder(chatId).then((h) => live && setHomeState(h));
-		setOpenPath(load<string | null>(`lh:notes-open-note:${chatId}`, null));
+		if (prevChatIdRef.current !== chatId) {
+			prevChatIdRef.current = chatId;
+			clearTransientUi();
+			setOpenPath(load<string | null>(`lh:notes-open-note:${chatId}`, null));
+		} else {
+			homeFolderRef.current = null;
+			setHomeState(null);
+			setNewBox(cur => cur && !cur.touchedFolder && selectedFolderRef.current === null ? { ...cur, folder: null } : cur);
+		}
+		refreshHome(false, refreshTree());
 		return () => {
-			live = false;
+			homeGen.current++;
 		};
-	}, [chatId]);
+	}, [chatId, topicMembership, clearTransientUi, refreshHome, refreshTree]);
+
+	// Re-fetch the effective home folder when the vault is attached, becomes
+	// available again, or switches identity/paths (no extra fetch on initial
+	// load or steady-state polling).
+	const vaultIdentity = tree ? `${tree.status.configured}:${tree.status.available}:${tree.status.vaultKey ?? ""}:${tree.status.vaultPath ?? ""}` : null;
+	useEffect(() => {
+		if (!vaultIdentity) return;
+		const prev = vaultIdentityRef.current;
+		vaultIdentityRef.current = vaultIdentity;
+		if (prev !== null && prev !== vaultIdentity) refreshHome(tree?.status.available === true);
+	}, [vaultIdentity, tree?.status.available, refreshHome]);
 
 	const status = tree?.status ?? null;
 	const notes = useMemo(() => tree?.notes ?? [], [tree]);
@@ -261,32 +506,75 @@ export function NotesDrawer({ chatId, topicChatIds, onClose, landInEditor = fals
 	}, [tree, paths]);
 
 	// ─── Saving ─────────────────────────────────────────────────────────────
-	const runSave = useCallback(async () => {
+	const runSave = useCallback(async (): Promise<boolean> => {
+		// A move can finish on disk before its response reaches this drawer.
+		// Resolve the destination before saving any newer typing.
+		if (moving.current) await moving.current.catch(() => {});
 		const d = docRef.current;
-		if (!d || !dirtyRef.current || conflictRef.current) return;
-		dirtyRef.current = false;
+		if (!d || !dirtyRef.current || conflictRef.current) return false;
+		if (!vaultKeyMatches(d.vaultKey)) {
+			markVaultMismatch();
+			return false;
+		}
+		const sentEditGen = editGen.current;
 		setSaveState("saving");
-		const body = d.body;
 		saveGen.current++;
 		try {
-			const r = await saveNote(d.path, body, d.hash, chatId);
+			const r = await saveNote(d.path, d.body, d.hash, chatId, d.vaultKey);
 			saveGen.current++;
+			if (docRef.current?.id !== d.id) return false;
 			if (r.kind === "conflict") {
 				dirtyRef.current = true;
+				conflictRef.current = { body: r.body, hash: r.hash };
 				setConflict({ body: r.body, hash: r.hash });
 				setSaveState("dirty");
-				return;
+				return false;
 			}
-			setDoc((cur) => (cur && cur.path === d.path ? { ...cur, hash: r.hash, pending: r.pending } : cur));
+			const cur = docRef.current;
+			docRef.current = { ...cur, hash: r.hash, pending: r.pending };
+			setDoc((prev) => (prev && prev.id === d.id ? { ...prev, hash: r.hash, pending: r.pending } : prev));
+			const typedMore = editGen.current !== sentEditGen;
+			const vaultChangedSinceSend = !vaultKeyMatches(d.vaultKey);
+			if (typedMore) {
+				dirtyRef.current = true;
+				if (vaultChangedSinceSend) {
+					markVaultMismatch();
+				} else {
+					vaultMismatchRef.current = false;
+					setVaultMismatch(false);
+					setSaveError(null);
+					setSaveState("dirty");
+				}
+				return true;
+			}
+			dirtyRef.current = false;
+			if (vaultChangedSinceSend) {
+				void loadNote(d.path);
+				return true;
+			}
+			vaultMismatchRef.current = false;
+			setVaultMismatch(false);
 			setSaveError(null);
-			setSaveState(dirtyRef.current ? "dirty" : r.pending ? "pending" : "saved");
+			setSaveState(r.pending ? "pending" : "saved");
+			return true;
 		} catch (e) {
 			saveGen.current++;
-			dirtyRef.current = true;
-			setSaveError(message(e));
-			setSaveState("error");
+			if (isVaultChangedError(e)) {
+				if (docRef.current?.id === d.id) {
+					dirtyRef.current = true;
+					markVaultMismatch();
+				}
+				void refreshTree();
+				return false;
+			}
+			if (docRef.current?.id === d.id) {
+				dirtyRef.current = true;
+				setSaveError(message(e));
+				setSaveState("error");
+			}
+			return false;
 		}
-	}, [chatId]);
+	}, [chatId, loadNote, markVaultMismatch, refreshTree, vaultKeyMatches]);
 
 	/** Saves now and waits — before switching notes or a structural change. */
 	const flush = useCallback(async () => {
@@ -294,11 +582,26 @@ export function NotesDrawer({ chatId, topicChatIds, onClose, landInEditor = fals
 			clearTimeout(saveTimer.current);
 			saveTimer.current = null;
 		}
-		if (inFlight.current) await inFlight.current;
-		if (dirtyRef.current) {
-			inFlight.current = runSave();
-			await inFlight.current;
-			inFlight.current = null;
+		while (true) {
+			if (inFlight.current) {
+				const ok = await inFlight.current;
+				if (!ok) break;
+				continue;
+			}
+			if (!dirtyRef.current || conflictRef.current || vaultMismatchRef.current) break;
+			if (saveTimer.current) {
+				clearTimeout(saveTimer.current);
+				saveTimer.current = null;
+			}
+			const p = runSave();
+			inFlight.current = p;
+			let progressed = false;
+			try {
+				progressed = await p;
+			} finally {
+				if (inFlight.current === p) inFlight.current = null;
+			}
+			if (!progressed) break;
 		}
 	}, [runSave]);
 
@@ -306,7 +609,7 @@ export function NotesDrawer({ chatId, topicChatIds, onClose, landInEditor = fals
 		if (saveTimer.current) clearTimeout(saveTimer.current);
 		saveTimer.current = setTimeout(() => {
 			saveTimer.current = null;
-			const p = (inFlight.current ?? Promise.resolve()).then(runSave);
+			const p = (inFlight.current ?? Promise.resolve(true)).then(() => runSave());
 			inFlight.current = p;
 			void p.finally(() => {
 				if (inFlight.current === p) inFlight.current = null;
@@ -318,36 +621,26 @@ export function NotesDrawer({ chatId, topicChatIds, onClose, landInEditor = fals
 
 	const onChange = useCallback(
 		(body: string) => {
-			setDoc((cur) => (cur ? { ...cur, body } : cur));
+			const cur = docRef.current;
+			if (!cur) return;
+			loadGen.current++;
+			editGen.current++;
 			dirtyRef.current = true;
-			setSaveState("dirty");
-			schedule();
+			docRef.current = { ...cur, body };
+			setDoc((prev) => (prev && prev.id === cur.id ? { ...prev, body } : prev));
+			if (!vaultKeyMatches(cur.vaultKey)) {
+				markVaultMismatch();
+			} else if (!vaultMismatchRef.current) {
+				setSaveState("dirty");
+				schedule();
+			}
 		},
-		[schedule],
+		[markVaultMismatch, schedule, vaultKeyMatches],
 	);
-
-	// ─── The open note ──────────────────────────────────────────────────────
-	const landRef = useRef(landInEditor);
-	const searchRef = useRef<HTMLInputElement>(null);
-	const loadNote = useCallback(async (p: string) => {
-		try {
-			const n = await readNote(p);
-			dirtyRef.current = false;
-			setConflict(null);
-			setDoc({ path: n.path, body: n.body, hash: n.hash, pending: n.pending, parent: n.parent });
-			setSaveState(n.pending ? "pending" : "saved");
-			setDocError(null);
-		} catch (e) {
-			setDoc(null);
-			if (e instanceof NotesRequestError && e.status === 404) {
-				setOpenPath(null);
-				setDocError(null);
-			} else setDocError(message(e));
-		}
-	}, []);
 
 	useEffect(() => {
 		if (!openPath) {
+			docRef.current = null;
 			setDoc(null);
 			return;
 		}
@@ -358,34 +651,99 @@ export function NotesDrawer({ chatId, topicChatIds, onClose, landInEditor = fals
 	useEffect(() => {
 		if (!openPath) return;
 		const id = setInterval(async () => {
-			if (document.visibilityState !== "visible" || inFlight.current || saveTimer.current) return;
+			if (document.visibilityState !== "visible" || inFlight.current || moving.current || saveTimer.current) return;
 			const d = docRef.current;
 			if (!d || d.path !== openPath || d.pending) return;
 			const gen = saveGen.current;
+			const polledDocId = d.id;
 			try {
 				const n = await readNote(openPath);
 				const cur = docRef.current;
-				if (saveGen.current !== gen || !cur || cur.path !== openPath || n.hash === cur.hash || inFlight.current) return;
+				if (saveGen.current !== gen || !cur || cur.id !== polledDocId || cur.path !== openPath || inFlight.current) return;
+				if (n.vaultKey !== undefined && cur.vaultKey !== undefined && n.vaultKey !== cur.vaultKey) {
+					if (dirtyRef.current) {
+						markVaultMismatch();
+					} else {
+						conflictRef.current = null;
+						vaultMismatchRef.current = false;
+						setConflict(null);
+						setVaultMismatch(false);
+						setSaveError(null);
+						const loaded: OpenDoc = {
+							id: ++docSeq.current,
+							path: n.path,
+							body: n.body,
+							hash: n.hash,
+							pending: n.pending,
+							parent: n.parent,
+							vaultKey: n.vaultKey,
+						};
+						docRef.current = loaded;
+						setDoc(loaded);
+						setSaveState(n.pending ? "pending" : "saved");
+					}
+					void refreshTree();
+					return;
+				}
+				if (n.hash === cur.hash) return;
 				if (dirtyRef.current) {
-					if (n.hash) setConflict({ body: n.body, hash: n.hash });
+					if (n.hash) {
+						conflictRef.current = { body: n.body, hash: n.hash };
+						setConflict({ body: n.body, hash: n.hash });
+					}
 				} else {
-					setDoc({ path: n.path, body: n.body, hash: n.hash, pending: n.pending, parent: n.parent });
+					const loaded: OpenDoc = {
+						id: ++docSeq.current,
+						path: n.path,
+						body: n.body,
+						hash: n.hash,
+						pending: n.pending,
+						parent: n.parent,
+						vaultKey: n.vaultKey,
+					};
+					docRef.current = loaded;
+					setDoc(loaded);
 				}
 			} catch (e) {
 				if (e instanceof NotesRequestError && e.status === 404) {
-					setOpenPath(null);
+					if (saveGen.current === gen && docRef.current?.id === polledDocId && !dirtyRef.current) setOpenPath(null);
 					void refreshTree();
 				}
 			}
 		}, NOTE_POLL_MS);
 		return () => clearInterval(id);
-	}, [openPath, refreshTree]);
+	}, [markVaultMismatch, openPath, refreshTree]);
 
 	const openNote = useCallback(
-		async (p: string) => {
+		async (p: string): Promise<boolean> => {
+			const gen = ++navGen.current;
+			if (vaultMismatchRef.current && dirtyRef.current) {
+				showToast("Discard the unsaved draft from the previous vault first.");
+				return false;
+			}
 			await flush();
+			if (navGen.current !== gen) return false;
+			if (vaultMismatchRef.current && dirtyRef.current) {
+				showToast("Discard the unsaved draft from the previous vault first.");
+				return false;
+			}
+			const cur = docRef.current;
+			if (cur && p === cur.path) {
+				if (!vaultKeyMatches(cur.vaultKey)) void loadNote(p);
+				return true;
+			}
+			if (conflictRef.current && dirtyRef.current) {
+				showToast("Resolve the “changed in Obsidian” notice first.");
+				return false;
+			}
+			if (dirtyRef.current) {
+				showToast("Couldn’t save your changes. Fix the error before switching notes.");
+				return false;
+			}
 			setDialog(null);
-			if (p === docRef.current?.path) return;
+			setNoteMenu(null);
+			loadGen.current++;
+			docRef.current = null;
 			setDoc(null);
 			setOpenPath(p);
 			const f = folderOf(p);
@@ -396,8 +754,9 @@ export function NotesDrawer({ chatId, topicChatIds, onClose, landInEditor = fals
 					return next;
 				});
 			}
+			return true;
 		},
-		[flush],
+		[flush, loadNote, vaultKeyMatches],
 	);
 
 	// ─── Opened with the keyboard: land in the editor ───────────────────────
@@ -416,84 +775,150 @@ export function NotesDrawer({ chatId, topicChatIds, onClose, landInEditor = fals
 	}, [doc, openPath, tree]);
 
 	// ─── Actions ────────────────────────────────────────────────────────────
-	const showToast = (text: string, opId?: string, reopen?: string) => setToast({ text, opId, reopen });
+	const showToast = (text: string, opId?: string, reopen?: string, vaultKey?: string | null) =>
+		setToast({ text, opId, reopen, vaultKey });
 	useEffect(() => {
 		if (!toast) return;
 		const id = setTimeout(() => setToast(null), notesMessageMs(toast));
 		return () => clearTimeout(id);
 	}, [toast]);
 
-	const guardConflict = () => {
-		if (conflictRef.current) throw new Error("Resolve the “changed in Obsidian” notice first.");
+	// FORK (multi-session topics): bind a form to its original lesson and
+	// vault, including an A → B → A switch while a request is in flight.
+	// Require a saved draft before operations that can replace the editor.
+	const noteAction = (key = currentVaultKeyRef.current, lesson = chatIdRef.current) => {
+		const generation = vaultGen.current;
+		const current = () => generation === vaultGen.current && lesson === chatIdRef.current && vaultKeyMatches(key);
+		const check = () => {
+			if (current()) return;
+			void refreshTree();
+			throw new Error("Your vault or lesson changed. Reopen the action.");
+		};
+		const request = async <T,>(send: () => Promise<T>) => {
+			check();
+			try {
+				return await send();
+			} catch (e) {
+				if (isVaultChangedError(e)) void refreshTree();
+				throw e;
+			}
+		};
+		const saveFirst = async (doc?: OpenDoc) => {
+			check();
+			await flush();
+			check();
+			if (vaultMismatchRef.current) throw new Error("Your vault changed. Resolve the unsaved draft first.");
+			if (conflictRef.current) throw new Error("Resolve the “changed in Obsidian” notice first.");
+			if (dirtyRef.current) throw new Error("Couldn’t save your changes. Resolve the error first.");
+			if (doc && (docRef.current?.id !== doc.id || !vaultKeyMatches(doc.vaultKey))) {
+				throw new Error("This note changed. Reopen the action.");
+			}
+		};
+		return { key, lesson, current, request, saveFirst };
 	};
 
-	const doMove = useCallback(
-		async (from: string, to: string) => {
-			guardConflict();
-			await flush();
-			const res = await moveItem(from, to);
-			const remap = (p: string | null) => {
-				if (!p) return p;
-				if (from.endsWith(".md")) return p === from ? res.path : p;
-				return isWithinFolder(p, from) ? res.path + p.slice(from.length) : p;
-			};
-			const nextOpen = remap(openPath);
-			if (nextOpen !== openPath) {
-				setDoc(null);
-				setOpenPath(nextOpen);
-			}
-			setSelectedFolder((s) => (s && !from.endsWith(".md") && isWithinFolder(s, from) ? res.path + s.slice(from.length) : s));
-			void getHomeFolder(chatId).then(setHomeState);
-			await refreshTree();
-			// After the refreshed list, in the same render: the folder it went
-			// into opens together with the list's new order, so the rows slide
-			// once from where they were to where they belong (notes-tree.tsx).
-			setExpanded((prev) => {
-				const next = new Set<string>();
-				for (const e of prev) next.add(!from.endsWith(".md") && isWithinFolder(e, from) ? res.path + e.slice(from.length) : e);
-				for (let x = to; x; x = folderOf(x)) next.add(x);
-				return next;
-			});
-			showToast(`Moved “${itemName(from)}” to ${to ? `${to}/` : "the top level"}.`);
-		},
-		[flush, openPath, chatId, refreshTree],
-	);
+	const doMove = async (from: string, to: string, expectedVaultKey?: string | null) => {
+		const action = noteAction(expectedVaultKey);
+		await action.saveFirst();
+		if (moving.current) throw new Error("Finish moving the previous item first.");
+		saveGen.current++;
+		moving.current = action.request(() => moveItem(from, to, action.key));
+		let path: string;
+		try {
+			({ path } = await moving.current);
+		} finally {
+			moving.current = null;
+		}
+		// The visible draft can belong to a different vault during a reload.
+		// A move follows its own draft even if the tree has since switched.
+		const current = docRef.current;
+		const sameVault = !current || current.vaultKey === action.key;
+		const followDraft = current && dirtyRef.current && sameVault && action.lesson === chatIdRef.current;
+		const open = openPathRef.current;
+		if (sameVault && (action.current() || followDraft) && open && from !== path &&
+			(from.endsWith(".md") ? open === from : isWithinFolder(open, from))) {
+			loadGen.current++;
+			const nextOpen = path + open.slice(from.length);
+			// Keep the edit and its base hash together. If the move rewrote
+			// links, the usual conflict check will protect both versions.
+			const draft = current?.path === open && dirtyRef.current ? { ...current, path: nextOpen } : null;
+			docRef.current = draft;
+			setDoc(draft);
+			openPathRef.current = nextOpen;
+			setOpenPath(nextOpen);
+		}
+		if (!action.current()) return;
+		setSelectedFolder((s) => (s && !from.endsWith(".md") && isWithinFolder(s, from) ? path + s.slice(from.length) : s));
+		refreshHome();
+		await refreshTree();
+		if (!action.current()) return;
+		// After the refreshed list, in the same render: the folder it went
+		// into opens together with the list's new order, so the rows slide
+		// once from where they were to where they belong (notes-tree.tsx).
+		setExpanded((prev) => {
+			const next = new Set<string>();
+			for (const e of prev) next.add(!from.endsWith(".md") && isWithinFolder(e, from) ? path + e.slice(from.length) : e);
+			for (let x = to; x; x = folderOf(x)) next.add(x);
+			return next;
+		});
+		showToast(`Moved “${itemName(from)}” to ${to ? `${to}/` : "the top level"}.`);
+	};
 
 	/** Delete for good (owner's choice: a confirm, no Undo). The open note goes
 	 *  with it when it is the note or sits inside the folder; its unsaved
-	 *  typing is dropped, never saved back into a new file. */
-	const doDelete = async (item: string) => {
+	 *  typing is dropped only once the vault confirms the delete. */
+	const doDelete = async (item: string, expectedVaultKey?: string | null) => {
+		const action = noteAction(expectedVaultKey);
 		const isNote = item.endsWith(".md");
 		const gone = (p: string | null | undefined) => !!p && (isNote ? p === item : isWithinFolder(p, item));
-		if (gone(docRef.current?.path) || gone(openPath)) {
+		const curDoc = docRef.current;
+		const sameDocVault = !curDoc || curDoc.vaultKey === undefined || action.key === undefined || curDoc.vaultKey === action.key;
+		const dropsOpenDoc = sameDocVault && (gone(curDoc?.path) || gone(openPathRef.current));
+		const preDeleteDocId = curDoc?.id;
+		if (dropsOpenDoc) {
 			if (saveTimer.current) {
 				clearTimeout(saveTimer.current);
 				saveTimer.current = null;
 			}
-			dirtyRef.current = false;
 			if (inFlight.current) await inFlight.current.catch(() => undefined);
+			if (vaultMismatchRef.current) throw new Error("Your vault changed. Try deleting it again.");
+		}
+		await action.request(() => deleteItem(item, action.key));
+		if (!action.current()) return;
+		if (dropsOpenDoc && docRef.current?.id === preDeleteDocId) {
+			loadGen.current++;
+			dirtyRef.current = false;
+			conflictRef.current = null;
+			vaultMismatchRef.current = false;
+			docRef.current = null;
 			setConflict(null);
+			setVaultMismatch(false);
+			setSaveError(null);
+			setSaveState("saved");
 			setDoc(null);
 			setOpenPath(null);
 		}
-		await deleteItem(item);
 		if (!isNote) {
 			setSelectedFolder((s) => (s && isWithinFolder(s, item) ? null : s));
 			setExpanded((prev) => new Set([...prev].filter((e) => !isWithinFolder(e, item))));
-			void getHomeFolder(chatId).then(setHomeState);
+			refreshHome();
 		}
 		await refreshTree();
-		showToast(`Deleted “${itemName(item)}”.`);
+		if (action.current()) showToast(`Deleted “${itemName(item)}”.`);
 	};
-	const askDelete = (item: string) => {
-		if (item.endsWith(".md")) return setDialog({ kind: "delete", item, contents: null });
-		void folderContents(item).then((contents) => setDialog({ kind: "delete", item, contents })).catch((e) => showToast(message(e)));
+	const askDelete = async (item: string, action: ReturnType<typeof noteAction>) => {
+		try {
+			const contents = item.endsWith(".md") ? null : await action.request(() => folderContents(item, action.key));
+			if (action.current()) setDialog({ kind: "delete", item, contents, vaultKey: action.key });
+		} catch (e) {
+			if (action.current()) showToast(message(e));
+		}
 	};
 
 	/** A drag in the list ended on another folder. True once the list shows
 	 *  the move; false (with the reason shown) when it was refused. */
 	const onDragMove = (from: string, to: string): Promise<boolean> =>
-		doMove(from, to).then(
+		doMove(from, to, currentVaultKeyRef.current).then(
 			() => true,
 			(e) => {
 				showToast(message(e));
@@ -501,63 +926,69 @@ export function NotesDrawer({ chatId, topicChatIds, onClose, landInEditor = fals
 			},
 		);
 
-	const doSplit = async (choices: Array<{ index: number; title: string }>) => {
-		const d = docRef.current;
-		if (!d) return;
-		guardConflict();
-		await flush();
-		const res = await splitNote(d.path, choices, chatId);
-		setDoc(null);
-		setOpenPath(res.path);
-		setExpanded((prev) => new Set([...prev, folderOf(res.path)]));
+	// Split, merge and undo can replace the open document. A late response
+	// must leave a newer selection or newly typed text alone.
+	const reloadAfterChange = async (path: string, current: () => boolean, before: OpenDoc | null) => {
 		await refreshTree();
-		await loadNote(res.path);
-		showToast(`Split into ${res.children.length} new note${res.children.length === 1 ? "" : "s"}.`, res.opId, d.path);
+		if (!current() || docRef.current?.id !== before?.id || dirtyRef.current) return;
+		setOpenPath(path);
+		await loadNote(path);
 	};
 
-	const doMerge = async (path?: string) => {
-		const target = path ?? docRef.current?.path;
-		if (!target) return;
-		try {
-			guardConflict();
-			await flush();
-			const res = await mergeNote(target);
-			setDoc(null);
-			setOpenPath(res.path);
-			await refreshTree();
-			await loadNote(res.path);
-			showToast(`Merged “${noteName(target)}” into “${noteName(res.path)}”.`, res.opId, target);
-		} catch (e) {
-			showToast(message(e));
+	const doSplit = async (choices: Array<{ index: number; title: string }>, expectedVaultKey?: string | null) => {
+		const d = docRef.current;
+		if (!d) return;
+		const action = noteAction(expectedVaultKey === undefined ? d.vaultKey : expectedVaultKey);
+		await action.saveFirst(d);
+		const res = await action.request(() => splitNote(d.path, choices, action.lesson, action.key));
+		if (!action.current()) return;
+		setExpanded(prev => new Set([...prev, folderOf(res.path)]));
+		await reloadAfterChange(res.path, action.current, d);
+		if (action.current()) {
+			showToast(`Split into ${res.children.length} new note${res.children.length === 1 ? "" : "s"}.`, res.opId, d.path, action.key);
 		}
 	};
 
-	const doExtract = async (title: string, start: number, end: number) => {
+	const doMerge = async (path?: string, expectedVaultKey?: string | null) => {
+		const d = docRef.current;
+		const target = path ?? d?.path;
+		if (!target) return;
+		const action = noteAction(expectedVaultKey === undefined && target === d?.path ? d.vaultKey : expectedVaultKey);
+		try {
+			await action.saveFirst();
+			const res = await action.request(() => mergeNote(target, action.key));
+			await reloadAfterChange(res.path, action.current, d);
+			if (action.current()) {
+				showToast(`Merged “${noteName(target)}” into “${noteName(res.path)}”.`, res.opId, target, action.key);
+			}
+		} catch (e) {
+			if (action.current()) showToast(message(e));
+		}
+	};
+
+	const doExtract = async (title: string, start: number, end: number, expectedVaultKey?: string | null) => {
 		const d = docRef.current;
 		if (!d) return;
-		guardConflict();
-		await flush();
-		const res = await extractSelection(d.path, start, end, title, chatId);
-		await refreshTree();
-		await loadNote(d.path);
-		showToast(`Moved the selection to “${title}”.`, res.opId, d.path);
+		const action = noteAction(expectedVaultKey === undefined ? d.vaultKey : expectedVaultKey);
+		await action.saveFirst(d);
+		const res = await action.request(() => extractSelection(d.path, start, end, title, action.lesson, action.key));
+		await reloadAfterChange(d.path, action.current, d);
+		if (action.current()) showToast(`Moved the selection to “${title}”.`, res.opId, d.path, action.key);
 	};
 
 	const undo = async () => {
 		if (!toast?.opId) return;
 		const { opId, reopen } = toast;
+		const action = noteAction(toast.vaultKey);
+		const before = docRef.current;
 		setToast(null);
 		try {
-			await flush();
-			await undoNotes(opId);
-			await refreshTree();
-			if (reopen) {
-				setDoc(null);
-				setOpenPath(reopen);
-				await loadNote(reopen);
-			}
+			await action.saveFirst();
+			await action.request(() => undoNotes(opId, action.key));
+			if (reopen) await reloadAfterChange(reopen, action.current, before);
+			else await refreshTree();
 		} catch (e) {
-			showToast(message(e));
+			if (action.current()) showToast(message(e));
 		}
 	};
 
@@ -576,10 +1007,21 @@ export function NotesDrawer({ chatId, topicChatIds, onClose, landInEditor = fals
 	const onPasteImage = async (file: File): Promise<string | null> => {
 		const d = docRef.current;
 		if (!d) return null;
+		const sentDocId = d.id;
+		const sentVaultKey = d.vaultKey;
+		if (!vaultKeyMatches(sentVaultKey)) {
+			markVaultMismatch();
+			showToast("Your vault changed. Reload this note before adding images.");
+			return null;
+		}
 		try {
-			const r = await uploadImage(d.path, file);
+			const r = await uploadImage(d.path, file, sentVaultKey);
 			return r.embed;
 		} catch (e) {
+			if (isVaultChangedError(e)) {
+				if (docRef.current?.id === sentDocId) markVaultMismatch();
+				void refreshTree();
+			}
 			showToast(message(e));
 			return null;
 		}
@@ -588,60 +1030,100 @@ export function NotesDrawer({ chatId, topicChatIds, onClose, landInEditor = fals
 	// ─── New note ───────────────────────────────────────────────────────────
 	const defaultFolder = selectedFolder ?? homeFolder;
 	const startNewNote = () => {
-		setNewBox({ title: "", folder: defaultFolder, error: null });
+		setNewBox({
+			id: ++newBoxSeq.current,
+			title: "",
+			folder: defaultFolder,
+			touchedFolder: false,
+			error: null,
+			vaultKey: currentVaultKeyRef.current,
+			chatId: chatIdRef.current,
+		});
 	};
 
 	const submitNewNote = async (folderOverride?: string) => {
 		if (!newBox) return;
-		const title = newBox.title.trim();
+		const box = newBox;
+		const action = noteAction(box.vaultKey, box.chatId);
+		const closeForm = () => setNewBox(cur => cur?.id === box.id ? null : cur);
+		const opHomeGen = homeGen.current;
+		const title = box.title.trim();
 		const problem = nameProblem(title);
-		if (problem) return setNewBox({ ...newBox, error: problem });
-		const folder = folderOverride ?? newBox.folder;
-		if (folder === null) return setNewBox({ ...newBox, error: "Pick a folder, or put it in the Inbox." });
+		if (problem) return setNewBox({ ...box, error: problem });
+		const folder = folderOverride ?? box.folder;
+		if (folder === null) return setNewBox({ ...box, error: "Pick a folder, or put it in the Inbox." });
+		const shouldSetHome = resolvedHomeGen.current === opHomeGen && homeFolderRef.current === null && folder !== INBOX_FOLDER;
 		try {
-			await flush();
-			const res = await createNote(folder, title, chatId);
-			if (!homeFolder && folder !== INBOX_FOLDER) {
-				await setHomeFolder(chatId, folder);
-				setHomeState(folder);
+			await action.saveFirst();
+			if (homeGen.current !== opHomeGen) return closeForm();
+			const res = await action.request(() => createNote(folder, title, action.lesson, action.key));
+			if (!action.current()) return;
+			if (shouldSetHome && homeFolderRef.current === null && homeGen.current === opHomeGen) {
+				await action.request(() => setHomeFolder(action.lesson, folder, action.key));
+				if (action.current() && homeGen.current === opHomeGen) {
+					homeFolderRef.current = folder;
+					setHomeState(folder);
+				}
 			}
-			setNewBox(null);
+			closeForm();
 			await refreshTree();
-			await openNote(res.path);
+			if (!action.current() || !await openNote(res.path) || !action.current()) return;
 			setMode("edit");
 			setTimeout(() => editorRef.current?.focus(), 50);
 		} catch (e) {
-			setNewBox({ ...newBox, error: message(e) });
+			if (!action.current() || isVaultChangedError(e)) {
+				closeForm();
+				showToast("Your vault changed. Open New note again.");
+				return;
+			}
+			setNewBox(cur => cur?.id === box.id ? { ...cur, error: message(e) } : cur);
 		}
 	};
 
 	// ─── Menus ──────────────────────────────────────────────────────────────
 	const menuFor = (t: RowTarget): TreeMenuItem[] => {
+		const menu = noteAction();
+		const vaultKey = menu.key;
+		// Row menus can outlive their tree. Ignore a click from a prior vault.
+		const choose = (run: () => void) => () => { if (menu.current()) run(); };
 		if (t.kind === "note") {
 			const n = t.note;
 			const items: TreeMenuItem[] = [
-				{ label: "Open", onSelect: () => void openNote(n.path) },
-				{ label: "Move to…", onSelect: () => setDialog({ kind: "move", item: n.path }) },
+				{ label: "Open", onSelect: choose(() => void openNote(n.path)) },
+				{ label: "Move to…", onSelect: choose(() => setDialog({ kind: "move", item: n.path, vaultKey })) },
 			];
-			if (n.sections > 0) items.push({ label: "Split note…", onSelect: () => void openNote(n.path).then(() => setDialog({ kind: "split", checked: [] })) });
-			if (n.parent) items.push({ label: "Merge into parent", onSelect: () => void doMerge(n.path) });
-			items.push({ label: "Open in Obsidian", onSelect: () => openInObsidian(`${NOTES_FOLDER}/${n.path}`) });
-			items.push({ label: "Delete", danger: true, onSelect: () => askDelete(n.path) });
+			if (n.sections > 0) items.push({
+				label: "Split note…",
+				onSelect: choose(() => void openNote(n.path).then(opened => {
+					if (opened && menu.current()) setDialog({ kind: "split", checked: [], vaultKey });
+				})),
+			});
+			if (n.parent) items.push({ label: "Merge into parent", onSelect: choose(() => void doMerge(n.path, vaultKey)) });
+			items.push({ label: "Open in Obsidian", onSelect: choose(() => openInObsidian(`${NOTES_FOLDER}/${n.path}`)) });
+			items.push({ label: "Delete", danger: true, onSelect: choose(() => void askDelete(n.path, menu)) });
 			return items;
 		}
 		const f = t.folder;
 		return [
-			// Owner's wording: no "here"; the folder you held says where.
-			{ label: "New note", onSelect: () => setNewBox({ title: "", folder: f.path, error: null }) },
-			{ label: "New folder", onSelect: () => setDialog({ kind: "folder", parent: f.path }) },
-			{ label: "Move to…", onSelect: () => setDialog({ kind: "move", item: f.path }) },
+			{ label: "New note", onSelect: choose(() => setNewBox({
+				id: ++newBoxSeq.current, title: "", folder: f.path, touchedFolder: true, error: null, vaultKey, chatId: menu.lesson,
+			})) },
+			{ label: "New folder", onSelect: choose(() => setDialog({ kind: "folder", parent: f.path, vaultKey })) },
+			{ label: "Move to…", onSelect: choose(() => setDialog({ kind: "move", item: f.path, vaultKey })) },
 			{
 				label: homeFolder === f.path ? "This session's home folder" : "Make this the session's home folder",
-				onSelect: () => {
-					void setHomeFolder(chatId, f.path).then(() => setHomeState(f.path)).catch((e) => showToast(message(e)));
-				},
+				onSelect: choose(() => {
+					const gen = ++homeGen.current;
+					void menu.request(() => setHomeFolder(menu.lesson, f.path, vaultKey))
+						.then(() => {
+							if (!menu.current() || homeGen.current !== gen) return;
+							homeFolderRef.current = f.path;
+							setHomeState(f.path);
+						})
+						.catch(e => { if (menu.current()) showToast(message(e)); });
+				}),
 			},
-			{ label: "Delete", danger: true, onSelect: () => askDelete(f.path) },
+			{ label: "Delete", danger: true, onSelect: choose(() => void askDelete(f.path, menu)) },
 		];
 	};
 
@@ -662,18 +1144,33 @@ export function NotesDrawer({ chatId, topicChatIds, onClose, landInEditor = fals
 
 	// ─── Derived view ───────────────────────────────────────────────────────
 	const fullTree = useMemo(() => buildTree(folders, notes), [folders, notes]);
-	// FORK (multi-session topics): include notes edited across any session in the active Topic.
-	const isTopicScope = Boolean(topicChatIds && topicChatIds.length > 0);
+	// FORK (multi-session topics): include notes edited across any valid session in the active Topic.
+	const validTopicPeerIds = useMemo(
+		() => (topicChatIds ?? []).filter((id) => typeof id === "string" && /^[A-Za-z0-9_-]+$/.test(id)),
+		[topicChatIds],
+	);
+	const isTopicScope = validTopicPeerIds.length > 0;
 	const scopeIds = useMemo(
-		() => new Set(topicChatIds && topicChatIds.length > 0 ? topicChatIds : [chatId]),
-		[topicChatIds, chatId],
+		() => new Set(isTopicScope ? [chatId, ...validTopicPeerIds] : [chatId]),
+		[isTopicScope, validTopicPeerIds, chatId],
+	);
+	const scopedNotes = useMemo(
+		() => notes.filter((n) => n.sessions.some((id) => scopeIds.has(id))),
+		[notes, scopeIds],
 	);
 	const sessionTree = useMemo(
 		() => filterTree(fullTree, (n) => n.sessions.some((id) => scopeIds.has(id))),
 		[fullTree, scopeIds],
 	);
 	const q = query.trim().toLowerCase();
-	const results = useMemo(() => (q ? notes.filter((n) => n.name.toLowerCase().includes(q) || n.path.toLowerCase().includes(q)) : undefined), [notes, q]);
+	const searchableNotes = view === "session" ? scopedNotes : notes;
+	const results = useMemo(
+		() => (q ? searchableNotes.filter((n) => n.name.toLowerCase().includes(q) || n.path.toLowerCase().includes(q)) : undefined),
+		[searchableNotes, q],
+	);
+	const searchLabel = view === "session" ? (isTopicScope ? "Search notes in this topic" : "Search notes in this session") : "Search notes in all topics";
+	const resultsHeading = view === "session" ? (isTopicScope ? "Results in this topic" : "Results in this session") : "Results in all topics";
+	const emptySearchText = view === "session" ? (isTopicScope ? "No notes match in this topic." : "No notes match in this session.") : "No notes match.";
 	const shownTree = view === "session" ? sessionTree : fullTree;
 	const verdict = useMemo(() => (doc ? longNoteVerdict(doc.body) : null), [doc]);
 	const sections = useMemo(() => (doc ? parseSections(doc.body).sections.length : 0), [doc]);
@@ -706,8 +1203,22 @@ export function NotesDrawer({ chatId, topicChatIds, onClose, landInEditor = fals
 		window.addEventListener("pointerup", up);
 	};
 
-	const close = () => {
-		void flush();
+	const close = async () => {
+		await flush();
+		if (dirtyRef.current) {
+			showNoteOnPhone();
+			showToast("Your draft is still open. Resolve the save notice before closing Notes.");
+			return;
+		}
+		onClose();
+	};
+	useImperativeHandle(closeRef, () => close);
+
+	const discardAndClose = () => {
+		if (saveTimer.current) clearTimeout(saveTimer.current);
+		loadGen.current++;
+		docRef.current = null;
+		dirtyRef.current = false;
 		onClose();
 	};
 
@@ -770,7 +1281,7 @@ export function NotesDrawer({ chatId, topicChatIds, onClose, landInEditor = fals
 					data-phone="notes-list-action"
 					title="New folder"
 					disabled={!status?.configured}
-					onClick={() => setDialog({ kind: "folder", parent: selectedFolder ?? "" })}
+					onClick={() => setDialog({ kind: "folder", parent: selectedFolder ?? "", vaultKey: currentVaultKeyRef.current })}
 					className="shrink-0 rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
 				>
 					<FolderPlusIcon className="size-3.5" />
@@ -795,6 +1306,15 @@ export function NotesDrawer({ chatId, topicChatIds, onClose, landInEditor = fals
 				</button>
 			</header>
 
+			{needsSetup && doc && (vaultMismatch || conflict || saveState === "error" || saveState === "dirty") && (
+				<div role="alert" data-testid="notes-disconnected-draft" className="mx-3 mt-3 shrink-0 rounded-lg border border-border bg-card p-3 text-xs">
+					Reconnect the original vault to save this draft, or copy the text before discarding it.
+					<pre className="my-2 max-h-32 select-text overflow-auto whitespace-pre-wrap break-words font-prose">{doc.body}</pre>
+					<button type="button" className="underline underline-offset-2" onClick={discardAndClose}>
+						Discard draft and close
+					</button>
+				</div>
+			)}
 			{needsSetup && onServer ? (
 				<div className="flex flex-col items-start gap-3 p-4 text-sm" data-testid="notes-connect-obsidian">
 					<div>
@@ -835,6 +1355,13 @@ export function NotesDrawer({ chatId, topicChatIds, onClose, landInEditor = fals
 							{status.pending ? ` (${status.pending} note${status.pending === 1 ? "" : "s"} waiting)` : ""}.
 						</div>
 					)}
+					{status && (status.unknownPending ?? 0) > 0 && (
+						<div role="status" data-testid="notes-unknown-pending" className="mx-3 mt-3 rounded-lg border border-border bg-card px-3 py-2 text-xs text-muted-foreground">
+							{status.unknownPending === 1
+								? "1 saved offline edit couldn’t be matched to a vault and was kept on disk without changing your notes."
+								: `${status.unknownPending} saved offline edits couldn’t be matched to a vault and were kept on disk without changing your notes.`}
+						</div>
+					)}
 
 					{/* PHONE: the list half and the note half are grouped so a phone can
 					    show one at a time. display:contents keeps the desktop layout
@@ -869,7 +1396,7 @@ export function NotesDrawer({ chatId, topicChatIds, onClose, landInEditor = fals
 					</div>
 
 					<label data-phone="notes-filter" className="relative mx-3 mt-2 block shrink-0">
-							<span className="sr-only">Search notes</span>
+							<span className="sr-only">{searchLabel}</span>
 						<SearchIcon className="pointer-events-none absolute left-1.5 top-1/2 size-3 -translate-y-1/2 text-muted-foreground/70" aria-hidden />
 						<input
 							value={query}
@@ -896,7 +1423,7 @@ export function NotesDrawer({ chatId, topicChatIds, onClose, landInEditor = fals
 							className="flex items-center gap-1 text-[11px] uppercase tracking-widest text-muted-foreground transition-colors hover:text-foreground"
 						>
 							<ChevronRightIcon className={cn("size-3 transition-transform", treeShown && "rotate-90")} aria-hidden />
-							{q ? "Results" : view === "session" ? (isTopicScope ? "Notes from this topic" : "Notes from this session") : "Topics"}
+							{q ? resultsHeading : view === "session" ? (isTopicScope ? "Notes from this topic" : "Notes from this session") : "Topics"}
 						</button>
 						<div className="flex-1" />
 						{treeShown && !q && view === "all" && (
@@ -915,6 +1442,7 @@ export function NotesDrawer({ chatId, topicChatIds, onClose, landInEditor = fals
 						<>
 							<div data-phone="notes-tree" className="mx-2 mt-1 shrink-0 overflow-y-auto" style={{ height: treeHeight }}>
 								<NotesTreeView
+									key={JSON.stringify([chatId, status && vaultScope(status)])}
 									root={shownTree}
 									flat={results}
 									openPath={openPath}
@@ -937,6 +1465,7 @@ export function NotesDrawer({ chatId, topicChatIds, onClose, landInEditor = fals
 									}}
 									onMove={onDragMove}
 									menuFor={menuFor}
+									emptySearchText={emptySearchText}
 								/>
 							</div>
 							<div
@@ -968,11 +1497,29 @@ export function NotesDrawer({ chatId, topicChatIds, onClose, landInEditor = fals
 						onOpenLink={onOpenLink}
 						onPasteImage={onPasteImage}
 						onSelection={setSelection}
-						onMoveSection={(i) => setDialog({ kind: "split", checked: [i] })}
-						onMenu={(x, y) => setNoteMenu({ x, y })}
+						onMoveSection={(i) => setDialog({ kind: "split", checked: [i], vaultKey: docRef.current?.vaultKey })}
+						onMenu={(x, y) => {
+							const cur = docRef.current;
+							if (cur) setNoteMenu({ x, y, docId: cur.id, path: cur.path, vaultKey: cur.vaultKey });
+						}}
 					/>
 
-					{doc && conflict && (
+					{doc && vaultMismatch && (
+						<div role="alert" data-testid="notes-vault-changed" className="mx-3 mb-2 shrink-0 rounded-lg border border-border bg-card px-3 py-2 text-xs text-muted-foreground">
+							Your vault changed while you had unsaved edits. Your draft was kept here and wasn’t saved to the new vault.
+							<div className="mt-1.5 flex gap-3">
+								<button
+									type="button"
+									className="text-foreground underline"
+									onClick={() => void loadNote(doc.path)}
+								>
+									Discard draft and reload
+								</button>
+							</div>
+						</div>
+					)}
+
+					{doc && !vaultMismatch && conflict && (
 						<div role="alert" className="mx-3 mb-2 shrink-0 rounded-lg border border-border bg-card px-3 py-2 text-xs text-muted-foreground">
 							This note changed in Obsidian while you were typing here.
 							<div className="mt-1.5 flex gap-3">
@@ -980,8 +1527,16 @@ export function NotesDrawer({ chatId, topicChatIds, onClose, landInEditor = fals
 									type="button"
 									className="text-foreground underline"
 									onClick={() => {
+										if (saveTimer.current) {
+											clearTimeout(saveTimer.current);
+											saveTimer.current = null;
+										}
 										dirtyRef.current = false;
-										setDoc({ ...doc, body: conflict.body, hash: conflict.hash });
+										editGen.current++;
+										const next: OpenDoc = { ...doc, id: ++docSeq.current, body: conflict.body, hash: conflict.hash };
+										docRef.current = next;
+										setDoc(next);
+										conflictRef.current = null;
 										setConflict(null);
 										setSaveState("saved");
 									}}
@@ -992,8 +1547,9 @@ export function NotesDrawer({ chatId, topicChatIds, onClose, landInEditor = fals
 									type="button"
 									className="text-foreground underline"
 									onClick={() => {
-										setDoc({ ...doc, hash: conflict.hash });
-										docRef.current = { ...doc, hash: conflict.hash };
+										const next: OpenDoc = { ...doc, id: ++docSeq.current, hash: conflict.hash };
+										docRef.current = next;
+										setDoc(next);
 										setConflict(null);
 										conflictRef.current = null;
 										dirtyRef.current = true;
@@ -1010,7 +1566,7 @@ export function NotesDrawer({ chatId, topicChatIds, onClose, landInEditor = fals
 						<div className="mx-3 mb-2 flex shrink-0 items-center gap-2 rounded-lg border border-border bg-card px-3 py-1.5 text-xs text-muted-foreground">
 							<ScissorsIcon className="size-3.5 shrink-0" aria-hidden />
 							<span className="flex-1">This note is getting long. Split it?</span>
-							<button type="button" className="text-foreground underline" onClick={() => setDialog({ kind: "split", checked: [] })}>
+							<button type="button" className="text-foreground underline" onClick={() => setDialog({ kind: "split", checked: [], vaultKey: doc.vaultKey })}>
 								Split…
 							</button>
 							<button type="button" className="hover:text-foreground" onClick={() => setDismissed((d) => [...d, doc.path])}>
@@ -1043,25 +1599,53 @@ export function NotesDrawer({ chatId, topicChatIds, onClose, landInEditor = fals
 				</>
 			)}
 
-			{noteMenu && doc && (
+			{noteMenu && doc && noteMenu.docId === doc.id && (
 				<NoteMenu
 					x={noteMenu.x}
 					y={noteMenu.y}
 					onClose={() => setNoteMenu(null)}
 					items={[
-						{ label: "Move to…", onSelect: () => setDialog({ kind: "move", item: doc.path }) },
-						...(sections > 0 ? [{ label: "Split note…", onSelect: () => setDialog({ kind: "split", checked: [] }) }] : []),
-						...(mode === "edit" && selection.end > selection.start
-							? [{ label: "Extract selection to new note…", onSelect: () => setDialog({ kind: "extract", start: selection.start, end: selection.end }) }]
+						{
+							label: "Move to…",
+							onSelect: () => {
+								if (vaultKeyMatches(noteMenu.vaultKey)) setDialog({ kind: "move", item: noteMenu.path, vaultKey: noteMenu.vaultKey });
+							},
+						},
+						...(sections > 0
+							? [
+									{
+										label: "Split note…",
+										onSelect: () => {
+											if (vaultKeyMatches(noteMenu.vaultKey)) setDialog({ kind: "split", checked: [], vaultKey: noteMenu.vaultKey });
+										},
+									},
+								]
 							: []),
-						...(doc.parent ? [{ label: "Merge into parent", onSelect: () => void doMerge() }] : []),
-						{ label: "Open in Obsidian", onSelect: () => openInObsidian(`${NOTES_FOLDER}/${doc.path}`) },
+						...(mode === "edit" && selection.end > selection.start
+							? [
+									{
+										label: "Extract selection to new note…",
+										onSelect: () => {
+											if (vaultKeyMatches(noteMenu.vaultKey)) {
+												setDialog({ kind: "extract", start: selection.start, end: selection.end, vaultKey: noteMenu.vaultKey });
+											}
+										},
+									},
+								]
+							: []),
+						...(doc.parent ? [{ label: "Merge into parent", onSelect: () => void doMerge(noteMenu.path, noteMenu.vaultKey) }] : []),
+						{ label: "Open in Obsidian", onSelect: () => openInObsidian(`${NOTES_FOLDER}/${noteMenu.path}`) },
 					]}
 				/>
 			)}
 
 			{dialog?.kind === "move" && (
-				<MoveDialog item={dialog.item} folders={folders} onClose={() => setDialog(null)} onMove={(to) => doMove(dialog.item, to)} />
+				<MoveDialog
+					item={dialog.item}
+					folders={folders}
+					onClose={() => setDialog(null)}
+					onMove={(to) => doMove(dialog.item, to, dialog.vaultKey)}
+				/>
 			)}
 			{dialog?.kind === "split" && doc && (
 				<SplitDialog
@@ -1070,11 +1654,16 @@ export function NotesDrawer({ chatId, topicChatIds, onClose, landInEditor = fals
 					allNotePaths={paths}
 					initialChecked={dialog.checked.length ? dialog.checked : parseSections(doc.body).sections.map((_, i) => i)}
 					onClose={() => setDialog(null)}
-					onSplit={doSplit}
+					onSplit={(choices) => doSplit(choices, dialog.vaultKey)}
 				/>
 			)}
 			{dialog?.kind === "delete" && (
-				<DeleteDialog name={itemName(dialog.item)} contents={dialog.contents} onClose={() => setDialog(null)} onDelete={() => doDelete(dialog.item)} />
+				<DeleteDialog
+					name={itemName(dialog.item)}
+					contents={dialog.contents}
+					onClose={() => setDialog(null)}
+					onDelete={() => doDelete(dialog.item, dialog.vaultKey)}
+				/>
 			)}
 			{dialog?.kind === "folder" && (
 				<NameDialog
@@ -1083,8 +1672,10 @@ export function NotesDrawer({ chatId, topicChatIds, onClose, landInEditor = fals
 					confirmLabel="Create folder"
 					onClose={() => setDialog(null)}
 					onConfirm={async (name) => {
-						const res = await createFolder(dialog.parent, name);
-						setExpanded((prev) => new Set([...prev, dialog.parent, res.path].filter(Boolean)));
+						const action = noteAction(dialog.vaultKey);
+						const res = await action.request(() => createFolder(dialog.parent, name, action.key));
+						if (!action.current()) return;
+						setExpanded(prev => new Set([...prev, dialog.parent, res.path].filter(Boolean)));
 						setSelectedFolder(res.path);
 						await refreshTree();
 					}}
@@ -1096,7 +1687,7 @@ export function NotesDrawer({ chatId, topicChatIds, onClose, landInEditor = fals
 					description={`The selected text moves into a new note in ${folderOf(doc.path) || "LearnHarness"}/. No link is left behind.`}
 					confirmLabel="Extract"
 					onClose={() => setDialog(null)}
-					onConfirm={(name) => doExtract(name, dialog.start, dialog.end)}
+					onConfirm={(name) => doExtract(name, dialog.start, dialog.end, dialog.vaultKey)}
 				/>
 			)}
 		</aside>
@@ -1177,7 +1768,7 @@ function NoteArea({
 			<div className="min-h-0 flex-1 overflow-y-auto">
 				{mode === "edit" ? (
 					<NoteEditor
-						docKey={doc.path}
+						docKey={doc.vaultKey ? `${doc.vaultKey}\0${doc.path}` : doc.path}
 						value={doc.body}
 						notePaths={paths}
 						selfPath={doc.path}
@@ -1188,7 +1779,13 @@ function NoteArea({
 						handleRef={editorRef}
 					/>
 				) : (
-					<NoteReadView path={doc.path} body={doc.body} onOpenLink={onOpenLink} onMoveSection={onMoveSection} />
+					<NoteReadView
+						key={doc.vaultKey ? `${doc.vaultKey}\0${doc.path}` : doc.path}
+						path={doc.path}
+						body={doc.body}
+						onOpenLink={onOpenLink}
+						onMoveSection={onMoveSection}
+					/>
 				)}
 			</div>
 		</div>
@@ -1248,14 +1845,15 @@ function NewNoteBox({
 	onCancel,
 	onSubmit,
 }: {
-	box: { title: string; folder: string | null; error: string | null };
+	box: NewBoxState;
 	folders: readonly string[];
 	homeFolder: string | null;
-	onChange: (b: { title: string; folder: string | null; error: string | null }) => void;
+	onChange: (b: NewBoxState) => void;
 	onCancel: () => void;
 	onSubmit: (folderOverride?: string) => void;
 }) {
-	const [picking, setPicking] = useState(box.folder === null);
+	const [manualPicking, setManualPicking] = useState(false);
+	const picking = manualPicking || box.folder === null;
 	const options = useMemo(() => ["", ...folders.filter((f) => f !== INBOX_FOLDER)], [folders]);
 	return (
 		<div className="mx-3 mt-3 shrink-0 rounded-lg border border-border bg-card p-2.5 text-xs">
@@ -1282,7 +1880,7 @@ function NewNoteBox({
 					<select
 						aria-label="Folder for the new note"
 						value={box.folder ?? ""}
-						onChange={(e) => onChange({ ...box, folder: e.target.value, error: null })}
+						onChange={(e) => onChange({ ...box, folder: e.target.value, touchedFolder: true, error: null })}
 						className="h-6 min-w-0 flex-1 rounded-sm border border-border bg-background px-1 text-xs text-foreground outline-none"
 					>
 						{box.folder === null && <option value="">Choose a folder…</option>}
@@ -1298,7 +1896,7 @@ function NewNoteBox({
 							{box.folder ? `${box.folder}/` : "LearnHarness/"}
 							{box.folder !== null && box.folder === homeFolder ? " (session home)" : ""}
 						</span>
-						<button type="button" className="shrink-0 underline" onClick={() => setPicking(true)}>
+						<button type="button" className="shrink-0 underline" onClick={() => setManualPicking(true)}>
 							Change
 						</button>
 					</>
@@ -1306,7 +1904,7 @@ function NewNoteBox({
 			</div>
 			{box.error && <p role="alert" className="mt-1.5 text-destructive">{box.error}</p>}
 			<div className="mt-2 flex items-center justify-end gap-1.5">
-				{!homeFolder && (
+				{homeFolder === null && (
 					<button type="button" onClick={() => onSubmit(INBOX_FOLDER)} className="mr-auto rounded-md px-2 py-1 text-muted-foreground underline hover:text-foreground">
 						Skip: put it in the Inbox
 					</button>

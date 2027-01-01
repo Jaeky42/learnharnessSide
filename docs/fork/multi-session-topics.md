@@ -1,45 +1,55 @@
-# Multi-session topics: big connected topic maps, unit handoffs, and mid-lesson splits
+# Multi-session topics
 
-Large subjects can span multiple focused teaching sessions under one shared **Topic folder** instead of accumulating 4–5 compactions inside a single heavy session.
+The topic folder holds a map of connected lessons. Each lesson has its own transcript, teaching plan and checks. This keeps a long subject in focused sittings and gives the next teacher the relevant context without another assessment.
 
-## How it works now
+## Starting and continuing
 
-### 1. Two ways a Multi-Session Topic starts (Unified Approach A + B)
+Choose **Multi-session** above the Teach composer on Home or New session. The teacher can also propose a topic after the initial probe. The teacher draws the broad map with `topic_plan_init`, proposes the current lesson with `plan_init` and asks for confirmation. Practice sessions stay separate.
 
-- **Upfront Multi-Session Topic (Approach A):**
-  - On the home screen (`components/home.tsx`) and `/chat/new` (`components/new-session.tsx`), a **`Multi-session`** toggle pill sits above the Teach composer (`components/composer-actions.tsx`).
-  - During a regular teaching session's initial planning turn (right after `probe_done`), the teacher can also upgrade a broad subject into a Multi-Session Topic when the material exceeds a single focused sitting.
-  - The teacher calls `topic_plan_init` (`src/agent/tools/topic.ts`) once to author a **Master Topic Map** — a Mermaid `graph TD` dependency DAG of session-sized units — alongside `plan_init` for Unit 1's focused session plan, then asks the learner to confirm.
-- **Organic Mid-Lesson Split (Approach B):**
-  - When any teaching session reaches **2 or more compactions** (`compactionCountOf(messages) >= 2`) with `upcoming` plan nodes still left, a quiet dismissible banner appears above the composer offering **`Split remaining plan into next session →`**.
-  - Inside `PlanPopup` (`components/plan-block.tsx`) on the **`This session`** view, **`Split remaining into next session`** is also available manually whenever carvable remaining plan nodes exist — including on older heavy sessions created before Multi-Session Topics existed.
-  - Splitting a standalone session upgrades it into a 2-unit Topic folder (`Part 1` → `Part 2`); splitting a session already inside a Topic inserts `<unit>-part-<k>` into the Topic DAG and rewires downstream prerequisite edges (`insertSplitContinuationUnit` in `src/core/topic.ts`).
+**Continue** resumes the active unfinished lesson, including a pending question. After completion it recommends a ready direct successor, then another ready branch. The completion card shows the reason and other ready choices. A topic is complete when every required unit is complete. A teacher can preview what would become ready after the current lesson.
 
-### 2. The two-level DAG map (`This session | Full topic`)
+| Action | Effect |
+| --- | --- |
+| Browse with the arrows or select a map node | Preview the unit, status and missing prerequisites. No session is created. |
+| Open lesson | Open the existing attempt without starting a teacher turn. If it was deleted, refresh the choice before starting over. |
+| Start lesson or Start early | Resolve the unit against the latest map. A new planned unit skips probing and asks for confirmation of its own lesson plan. Early entry shows missing prerequisites. |
+| Continue in a new lesson | Carry the remaining confirmed plan to the first ready step. The original lesson stays readable. |
 
-- `PlanPopup` (`components/plan-block.tsx`) reuses `PlanDiagram`, Dagre layout, wheel/button zoom, and mobile two-finger pinch-zoom (`usePinchZoom`) for both levels:
-  - **`This session`:** the current unit's 5–15 reasoning-step `PlanTree`.
-  - **`Full topic`:** the Master Topic Map connecting all units across the topic as a dependency DAG (`visited` for completed units, yellow glow `current` for the active unit, `upcoming` for unstarted units).
-- Tapping a unit box on **`Full topic`** jumps straight to that unit's session when it already exists, or launches that unit's session via `POST /api/chats/[id]/topic-advance` (`mode: "unit"`). Dragging past the tap slop (`6 px` mouse/finger, `12 px` stylus/Apple Pencil) pans without misfiring a unit click.
-- Inside a Topic session, a compact strip beneath `TopBar` shows `<Topic> · Unit k of N` with **`← Prev`** and **`Next →`** navigation.
+A Start click carries a single-use in-memory token through navigation. The prompt stays out of the URL. Reloading, reopening a link or blocking tab storage cannot generate another turn. The server checks the exact initial messages, current assignment, ownership and turn state again before accepting the first submission. A late reply cannot redirect a learner who has left the page.
 
-### 3. Session `N` → Session `N+1` continuity, Side Tutor, Notes Drawer, and Cloud Sync v3
+## What counts as progress
 
-- **Unextracted tail flush:** Advancing or splitting fires `flushTailExtraction` (`src/server/topic-service.ts`) asynchronously whenever `uncoveredTokens > 0` (even below the standard `4,096`-token periodic threshold) so Session `N`'s closing definitions merge into the global Knowledge Graph without blocking navigation.
-- **Pedagogical Handoff Brief:** `buildPedagogicalHandoffBrief` (`src/core/topic.ts`) compiles a bounded brief (~2.5k tokens max) from completed unit landmarks, the latest compaction summary, recent post-cut teacher definitions/notation, and graded check outcomes (`questionCallsOf` strengths vs. misses / `"I don't know"`).
-- **Skipping cold `probe`:**
-  - **New planned unit (`mode: "unit"`):** Seeds a completed `probe_done` carrying the Handoff Brief (`buildTopicSeedMessages`), skipping cold probing and opening directly in **`plan`** confirmation for the new unit.
-  - **Mid-lesson split (`mode: "split"`):** Trims Session `N`'s `tree` to its covered nodes (`keptTree`), seeds Session `N+1` with `probe_done` **plus** `plan_init` + `plan-block` for `remainingTree`, and instructs the teacher to resume directly in **`teach`** on the first remaining node without re-asking to confirm the already-approved plan.
-- **Side Tutor continuity:** `sideChatLessonDocument` (`src/core/side-chat.ts`) prepends `### Earlier sessions in this topic` from `record.topicLink.handoffBrief` — retained even after Session `N+1` itself compacts — while keeping compaction answer keys and private Obsidian Notes out.
-- **Ordered sidebar & shared `"This topic"` Notes Drawer:**
-  - Topic folder sessions sort in `1..N` topological unit order (`src/core/session-folders.ts`).
-  - All sessions in a Topic share one Obsidian Notes `homeFolder` (`<vault>/LearnHarness/<Topic>/`) and widen the Notes Drawer scope button from `"This session"` to **`"This topic"`** (`components/notes/notes-drawer.tsx`). Notes in `<vault>/LearnHarness/` and `data/notes` remain strictly private and hard-blocked from all AI tools (`src/agent/tools/fs-shared.ts`).
-- **Cloud Sync Protocol v3 & official `main` compatibility:**
-  - Topic DAG metadata lives on `SourceFolder.topic` (`f|<folderId>` map items) and per-session links live on `ChatRecord.topicLink` (`CURRENT_CHAT_VERSION = 2`, `SourceOrganization.version = 1`, `SYNC_PROTOCOL_VERSION = 3`).
-  - Seeded messages use strictly upstream-valid `LhMessage` shapes (zero custom non-upstream `customType` markers), so opening `%APPDATA%\LearnHarness` in official `main` LearnHarness renders every Multi-Session Topic cleanly as a normal folder of teaching sessions.
-- **Phone layout (`< 640 px`, browser only, `app/phone.css`):**
-  - `TopBar` adds zero extra chips (`Plan` remains icon-only and opens the two-level `PlanPopup`).
-  - `PlanPopup` hides desktop-only status/scroll hints, enlarges the `This session | Full topic` tabs and `Split remaining` / zoom buttons to finger targets, and hides the 2-compaction split banner whenever the soft keyboard is up (`body[data-lh-keyboard-up] [data-phone="split-banner"]`).
+`deriveTopicProgress` matches each native or plugin question to its occurrence and result. A prediction provides context. A teaching check or explanation requires an answer and subsequent learner-facing feedback. An answerable question blocks splitting and completion. Dismissed, cancelled or failed checks earn no credit. A miss can be covered after feedback and still need review. The app can verify that feedback followed an answer. The teacher is responsible for its quality.
+
+Only a successful `topic_unit_complete` result in the assigned lesson counts as a new completion. The tool can see feedback from the current turn. The result has to persist before another reader gets credit. Changing the plan recomputes coverage by step ID, so genuinely new requirements reopen the lesson. Topic revisions retain started and completed unit IDs. Diagram highlighting still uses the existing position calculation.
+
+## Splitting a lesson
+
+Use **This session** in the plan menu to preview the next step and remaining count. After two recorded compactions a dismissible suggestion also appears when eligible. Manual splitting works with providers that report no compactions. The lesson must be idle and locally writable, have covered material and a dependency-safe remainder, and have no open question. The menu gives a reason when blocked.
+
+A standalone split creates a two-part topic. Further splits insert numbered continuations in the same branch and redirect downstream dependencies. If the learner made a prediction that still needs discussion, the next teacher can follow up on it. An unanswered question reopened in an earlier part stays there. The server saves and verifies the complete destination, links the map, then shortens the source last. Separate files still leave a crash window for duplicate steps or an extra chat. There is no recovery workflow.
+
+## Who sees the handoff
+
+- **Learner and Side Tutor** share up to three short bullets (1,200 characters). Expand **From the previous lessons** to read the recap. Ordinary assessments retain their original card. A lesson opened early refreshes from prerequisites before its first real turn. That turn fixes the recap in the conversation.
+- **Teacher** receives a separate runtime instruction capped at 6,000 characters. It includes relevant goals, checked steps, unresolved misses, terminology, evidence sources and the next action. Direct prerequisites at a join share the budget. A split and the next planned unit both follow verified predecessor links, including after compaction. A later successful check with feedback clears a miss for the same step and check type. A coding pass leaves an earlier missed quiz on the review list.
+- **Private content** stays out of handoffs. The app derives them locally without an extra model request. It excludes raw compaction prose, hidden answers, unrelated branches and Notes. Browser, Tutor, teacher and summarizer projections omit unverified excerpts from older synthetic seeds. Viewing them leaves stored history intact.
+
+## Map, device layout and Notes
+
+The strip shows the current unit number in dependency order. **Full topic** opens a list on phones and a graph on larger screens. Switch from the list to the map to see the active branch. Arrow keys move among nodes, Enter previews a selection and the action button opens or starts it. Dragging beyond 6 px (12 px with a pen) pans. Phone controls have 44 CSS pixel targets, and the suggestion hides while the software keyboard is up. Touch tablets retain the graph. Narrow Electron windows retain the desktop layout.
+
+**This topic** filters the Notes tree and search results to live linked sessions. The first linked home can supply the default. Otherwise the app chooses a distinct local folder once a vault is available. Existing files, per-session choices and explicit clears take priority. See [Notes](notes.md#multi-session-topics) for vault changes and offline edits.
+
+## Storage, sync and cost
+
+The app keeps chat format 2, source organization format 1 and [Cloud Sync protocol 3](cloud-sync.md#multi-session-topics). The graph lives in `SourceFolder.topic`, links in `ChatRecord.topicLink`. Standard synthetic tool pairs and a plan marker let upstream readers display ordinary teaching sessions. A scoped `GET /api/chats/[id]/topic` returns the folder, verified lesson IDs, statuses and unavailable units. A read never rewrites the shared graph.
+
+The server caches compact learning records by file stamp, separately from chat summaries. The cache holds at most 256 entries, 2 MiB total and 32 KiB per entry. A changed plan, local write, deletion or sync replacement invalidates stale evidence. Launch reuses the source chat, and an enabled graph extractor can process uncovered material asynchronously. See [performance](performance.md#multi-session-topics).
+
+## Checks and limits
+
+The `tests/topic-*.test.ts` and `.tsx` suites cover evidence, split boundaries, handoffs, tool execution, view resolution, Notes, sync, navigation and layout. Exercise a real device for Safari keyboard movement, iPad Pencil handling and the desktop app. A live teaching run is useful for judging lesson sizing, the quality of feedback and the wording of the recap.
 
 ### The owner's decisions and approved words
 
@@ -50,21 +60,3 @@ Large subjects can span multiple focused teaching sessions under one shared **To
 5. **Session `N+1` startup phase:** Option 1 — skip cold probing: open in `plan` confirmation for a new planned Unit (A), and resume directly in `teach` with the carried-over remaining nodes for a mid-lesson split (B).
 6. **Storage, sync, main-branch compatibility & Notes Drawer:** Option 1 (*"ok, let’s do that"*) — store Topic metadata on `SourceFolder` + `ChatRecord` (keeping Cloud Sync Protocol v3 and 100% official `main`-branch session compatibility), order Topic folders `1..N` in the sidebar, and share one private `"This topic"` Obsidian Notes folder across all sessions in the topic.
 7. **Phone layout:** *"i approve, make sure to not forget the phone layout when designing new toggles etc"*.
-
-### Rulings, limits and open items
-
-- **Rulings made while building, for the owner to review:**
-  - Handoff brief character cap (`10,000` characters, ~2,500 tokens) in `buildPedagogicalHandoffBrief` so Session `N+1` opens immediately (`< 100 ms`) with zero extra blocking LLM summarization call at click time.
-  - Tap-vs-pan pointer slop in `PlanPopup` (`6 px` for mouse/touch, `12 px` for `pointerType === "pen"` matching iPad Apple Pencil slop) before `setPointerCapture`.
-  - Auto-hiding `[data-phone="split-banner"]` while `body[data-lh-keyboard-up]` is active on a phone so typing keeps maximum vertical room.
-- **What only the owner's devices or a real model run can confirm:**
-  - How naturally the live teaching model sizes upfront Topic units vs. per-session `plan_init` trees across different subjects, and the feel of tapping unit boxes inside `PlanPopup` on a physical iPhone and iPad with Apple Pencil.
-
-### Code and tests
-
-- Core contracts & pure engine: `src/core/contracts/topic.ts`, `src/core/topic.ts`, `src/core/source-organization.ts`, `src/core/session-folders.ts`, `src/core/side-chat.ts`, `src/core/sync/maps.ts`.
-- Store & sync guard: `src/store/chats.ts`, `src/server/sync/guarded-stores.ts`.
-- Agent tools & prompt: `src/agent/tools/topic.ts`, `src/agent/tools.ts`, `src/agent/teacher-agent.ts`, `src/agent/prompts/teacher/10-planning.md`.
-- Server coordinator & routes: `src/server/topic-service.ts`, `src/server/chat-handler.ts`, `src/server/side-chat.ts`, `app/api/chats/route.ts`, `app/api/chats/[id]/topic-advance/route.ts`.
-- UI & phone styles: `components/composer-actions.tsx`, `components/home.tsx`, `components/new-session.tsx`, `components/start-session.ts`, `components/plan-block.tsx`, `components/chat.tsx`, `components/notes/notes-drawer.tsx`, `components/sidebar-folders.tsx`, `components/sidebar.tsx`, `app/phone.css`.
-- Tests: `tests/topic-core.test.ts`, `tests/topic-sync-and-compat.test.ts`, `tests/topic-advance-and-tools.test.ts`, `tests/topic-ui.test.tsx`.

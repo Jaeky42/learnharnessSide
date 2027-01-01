@@ -94,6 +94,20 @@ The learner's own notes beside the lesson, stored as Markdown in their Obsidian 
   - On the cloud server the route then tells the sync manager (`notesChangedHere`), so its safety check doesn't take a clear-out made in the drawer for the notes going missing. See "Keeping sync safe" in `docs/fork/server.md`.
 - **Agent file tools:** `privateNotesRoots()` in `src/agent/tools/fs-shared.ts` re-reads `<data>/notes/settings.json` on every resolution or walk (agents never import the notes store). Paths are compared case-insensitively, by both their named and canonical (real) path. `resolveSourcePath` refuses with a specific message, and walks skip the folder.
 
+## Multi-session topics
+
+**This topic** uses the current topic’s linked sessions for both browsing and search. Private note text stays out of teacher and Tutor requests. Automatic home selection reads folder names and local metadata only. It can use the first linked lesson’s home or create a distinct folder with a stable suffix when names collide. Root, explicit overrides, cleared homes and intentional folder deletion all take precedence.
+
+Defaults are local to the topic and vault. The desktop uses the resolved vault directory and the server uses the remote Obsidian vault ID because two remote vaults can share a local mirror. A server without a verified ID waits for the connection to be identified. An automatic home is rechecked against the current lesson link. A held or releasing session’s synced home stays untouched.
+
+Only the existing relative session home travels over protocol 3. A path from an older installation or another device has no vault ID. The app remembers the vault where it first observes that path and records replacements there, preserving other vaults’ local overrides. The original remote vault cannot be inferred from a path alone.
+
+The drawer checks the home response’s opaque `X-LH-Vault-Key` against the folder list before offering a default. A change of topic membership refreshes the home. Switching vaults cancels a drag and closes forms tied to the old vault. Saves, attachments and folder actions carry the identity of the vault that supplied the document or form. An edit made while a move finishes follows the note to its new path.
+
+If a vault change prevents a save, the drawer keeps the draft open. Switch back to the original vault to save it, or choose **Discard draft and reload**. The close button, Notes chip and keyboard shortcut all wait for a save. After a disconnect the setup screen keeps the draft visible for copying and offers **Discard draft and close**. These controls protect a draft while the drawer is open. They do not preserve unsaved text across a page reload.
+
+Pending edits flush only to their originating vault. Older unmarked edits can be attributed to a reachable, direct desktop path from the old configuration if no conflicting vault history exists. A missing path, symlink or uncertain identity leaves those files on disk and shows a warning. Tests cover these cases in `tests/topic-notes-vaults.test.ts` and `tests/topic-notes.test.tsx`.
+
 ## On a phone
 
 - **Notes drawer:** slides in from the right and fills the screen.

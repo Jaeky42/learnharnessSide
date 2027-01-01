@@ -75,3 +75,55 @@ test("a late POST acknowledgement never overwrites a more recent event-driven hi
 		}
 	}
 });
+
+// FORK (multi-session topics): the topic endpoint can finish before or after
+// an earlier directory GET. Preserve unrelated changes in that GET too.
+test("a settled lesson reopens the sidebar count across overlapping directory reads", async () => {
+	const dom = parseHTML("<html><body><div id='root'></div></body></html>");
+	const folder = (done: boolean) => ({
+		id: "topic", name: "Calculus", parentId: null, createdAt: "now",
+		topic: { unitSessions: { b: "chat_b" }, completedUnitIds: done ? ["b"] : [] },
+	});
+	const snapshot = (name: string) => Response.json({
+		organization: { version: 1, placements: {}, folders: [folder(true), { id: "other", name }] }, sources: [],
+	});
+	let directory = deferred<Response>();
+	let scoped = deferred<Response>();
+	const values = { React, window: dom.window, document: dom.document, IS_REACT_ACT_ENVIRONMENT: true,
+		fetch: async (url: string) => url === "/api/chats/chat_b/topic" ? scoped.promise : directory.promise,
+	};
+	const saved = new Map(Object.keys(values).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+	Object.assign(globalThis, values);
+	const { createRoot } = await import("react-dom/client");
+	const root = createRoot(dom.document.querySelector("#root")!);
+	const callbacks = new Map<string, (data: string) => void>();
+	const connect = (): NotifySource => ({ onOpen() {}, close() {}, onEvent(name, cb) { callbacks.set(name, cb); } });
+	let latest: SourceDirectory | undefined;
+	function Probe() {
+		latest = useSourceDirectory(true).directory;
+		return null;
+	}
+	const event = (name: string) => act(async () => { callbacks.get(name)!(JSON.stringify({ chatId: "chat_b" })); });
+	try {
+		directory.resolve(snapshot("Initial"));
+		await act(async () => { root.render(<ServerEventsProvider connect={connect}><Probe /></ServerEventsProvider>); });
+		for (const first of ["directory", "topic"]) {
+			directory = deferred<Response>();
+			scoped = deferred<Response>();
+			await event("sources-changed");
+			await event("turn-settled");
+			const settleTopic = () => act(async () => { scoped.resolve(Response.json({ folder: folder(false) })); });
+			const settleDirectory = () => act(async () => { directory.resolve(snapshot(first)); });
+			if (first === "directory") { await settleDirectory(); await settleTopic(); }
+			else { await settleTopic(); await settleDirectory(); }
+			assert.deepEqual(latest?.organization.folders[0]?.topic?.completedUnitIds, []);
+			assert.equal(latest?.organization.folders[1]?.name, first);
+		}
+	} finally {
+		await act(async () => root.unmount());
+		for (const [key, descriptor] of saved) {
+			if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+			else Reflect.deleteProperty(globalThis, key);
+		}
+	}
+});

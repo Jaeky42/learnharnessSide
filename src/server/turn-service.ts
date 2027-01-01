@@ -16,7 +16,6 @@
  */
 
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { ToolResultMessage } from "@earendil-works/pi-ai";
 import type { LhMessage } from "../core/native-messages.ts";
 import { newMessageId } from "../core/native-messages.ts";
 import { QUESTION_TOOLS } from "../core/pending.ts";
@@ -32,6 +31,22 @@ export class TurnPersistenceError extends Error {
 		super("The reply could not be saved.", { cause });
 		this.name = "TurnPersistenceError";
 	}
+}
+
+// FORK (multi-session topics): use the same message rules for the completion
+// check inside a teaching turn and for its eventual canonical save.
+export function recordedTurnMessages(messages: readonly AgentMessage[]): LhMessage[] {
+	const stamped: LhMessage[] = [];
+	for (const m of messages) {
+		const message = m as LhMessage;
+		if (
+			message.role === "toolResult" &&
+			(QUESTION_TOOLS as readonly string[]).includes(message.toolName) &&
+			!message.isError
+		) continue;
+		stamped.push(message.id ? message : ({ ...message, id: newMessageId() } as LhMessage));
+	}
+	return stamped;
 }
 
 /**
@@ -67,19 +82,7 @@ export function persistTurn(
 	try {
 		const record = chatStore.getChat(chatId);
 		if (!record) throw new Error(`Chat not found: ${chatId}`);
-		const stamped: LhMessage[] = [];
-		for (const m of turnMessages.slice(baseCount)) {
-			const message = m as LhMessage;
-			// The placeholder question result: loop device, never a record fact.
-			if (
-				(message as { role?: string }).role === "toolResult" &&
-				(QUESTION_TOOLS as readonly string[]).includes((message as ToolResultMessage).toolName) &&
-				!(message as ToolResultMessage).isError
-			) {
-				continue;
-			}
-			stamped.push(message.id ? message : ({ ...message, id: newMessageId() } as LhMessage));
-		}
+		const stamped = recordedTurnMessages(turnMessages.slice(baseCount));
 		const tree = record.tree;
 		const blocks = planBlocksFor(record.messages, stamped, tree, [
 			...record.messages,

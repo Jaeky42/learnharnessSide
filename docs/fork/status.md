@@ -8,6 +8,10 @@ Kept current: a ship adds one row here and one entry in `history/ship-log.md`. T
 - On `claude/pensive-goldberg-7dty2m` at `c5e49c8a`, [live run 172](https://github.com/Jaeky42/learnharnessSide/actions/runs/53083047542) published `:dev` and `dev-c5e49c8`. Both accounts run the published image. After the VPS migration, correcting GitHub's SSH address and pinned host key restored [deployment from GitHub](https://github.com/Jaeky42/learnharnessSide/actions/runs/53083047542/attempts/3). The HTTPS login page returned 200.
 - Cloud Sync stays on protocol **3**. Chat records remain format 2, source organization format 1 and Flashcards format 1. Keep the server and PC on the same protocol.
 
+## Local work awaiting release
+
+The [multi-session update](multi-session-topics.md) on `fix/mobile-attachments` changes progress, handoffs, lesson navigation, splitting, sync conflict handling, private Notes and the cost of opening long topics. It keeps protocol 3. The published versions below are unchanged.
+
 ## What shipped
 
 Newest first. "Not recorded": the docs give none. The voice rows marked "the server's branch only" are history: their code reached `side-tutor` with the 0.8.0 round's ship, and the Windows app still has no talk control.

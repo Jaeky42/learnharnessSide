@@ -34,7 +34,7 @@ import { fileAccessPolicy } from "./file-access.ts";
 import { collectToolCallIds } from "./pi/call-ids.ts";
 import { providerEventNote } from "../agent/provider-events.ts";
 import { effectiveSettings, stores } from "./stores.ts";
-import { heldElsewhereResponse } from "./sync/engine.ts";
+import { heldElsewhereResponse, holdsSession, releasingSession } from "./sync/engine.ts";
 import { getPluginAgentContributions, getPluginHost } from "./plugins.ts";
 import { preparePluginQuestionSubmission, reconcilePluginQuestionCompatibility, type QuestionTypeResolver } from "./plugin-questions.ts";
 import { searchAvailable, searchProvider } from "./search.ts";
@@ -86,6 +86,9 @@ import {
 } from "../core/input-events.ts";
 import { serverModeEnabled } from "./server-auth.ts"; // FORK (voice)
 import { emptySourceOrganization } from "../core/source-organization.ts"; // FORK (multi-session topics)
+import { isCurrentTopicAttempt, publicTopicRecord } from "./topic-context.ts"; // FORK (multi-session topics)
+import { topicModelHistory } from "./topic-projection.ts"; // FORK (multi-session topics)
+import { topicSeedId } from "../core/topic-navigation.ts"; // FORK (multi-session topics)
 import { buildTopicRuntimeInstruction, createTopicToolCoordinator } from "./topic-service.ts"; // FORK (multi-session topics)
 import { steerDelivered } from "../core/contracts.ts";
 import type {CallUsage} from "../core/contracts.ts";
@@ -297,7 +300,12 @@ export async function handleChatRequest(
 		throw err;
 	}
 	// FORK (voice): the voice view's per-turn flag, honoured on the server's site only.
-	return handleChatInput(chatId, input, buildAgent, sideContext, { voiceNote: voiceTurnRequested(body.input) && serverModeEnabled() });
+	// FORK (multi-session topics): submission precondition only, never part of the saved learner message.
+	const seed = (body.input as { topicSeed?: unknown }).topicSeed;
+	return handleChatInput(chatId, input, buildAgent, sideContext, {
+		voiceNote: voiceTurnRequested(body.input) && serverModeEnabled(),
+		...(input.type === "text" && typeof seed === "string" ? { topicSeed: seed } : {}),
+	});
 }
 
 /**
@@ -310,19 +318,27 @@ export async function handleChatInput(
 	input: TurnInput,
 	buildAgent?: (opts: AgentBuildOptions & { teaching: boolean }) => TeachingAgent,
 	sideContext: Pick<SideChatService, "snapshot"> = sideChats,
-	turn: { voiceNote?: boolean } = {}, // FORK (voice): the voice view's per-turn flag
+	turn: { voiceNote?: boolean; topicSeed?: string } = {}, // FORK (voice, multi-session topics)
 ): Promise<Response> {
 	// FORK (cloud sync): a session another device holds is
 	// read-only here. Refused first: before the plugin question reconcile
 	// (which can write the record), compaction, or any write or model call.
 	const heldElsewhere = heldElsewhereResponse(chatId);
 	if (heldElsewhere) return heldElsewhere;
+	// FORK (multi-session topics): the release PUT already has its snapshot.
+	if (releasingSession(chatId)) return Response.json({ error: "This session is moving to another device." }, { status: 409 });
 	await reconcilePluginQuestionCompatibility(stores.chatStore, chatId);
 	const initialRecord = stores.chatStore.getChat(chatId);
 	if (!initialRecord) {
 		return Response.json({ error: "Unknown chat" }, { status: 404 });
 	}
 	let record = initialRecord;
+	// FORK (multi-session topics): a second tab or a sync round can finish the
+	// first turn during preflight. Check again at the final admission seam.
+	const startIsCurrent = () => turn.topicSeed === undefined ||
+		(!!record.topicLink?.spawnMode && !isTurnRunning(chatId) && topicSeedId(record.messages) === turn.topicSeed &&
+			isCurrentTopicAttempt(record));
+	if (!startIsCurrent()) return Response.json({ error: "This lesson has started or changed. Reopen it from the topic." }, { status: 409 });
 
 	const capturedSession = { createdAt: record.createdAt, kind: record.kind };
 	const freshSubmission = input.type === "text" || input.type === "thinking" || input.type === "answer" || input.type === "plugin-question-answer" || input.type === "plugin-problem-submission";
@@ -575,7 +591,10 @@ export async function handleChatInput(
 	// may intervene before the save-only write or beginTurn/write below.
 	const staleSubmission = () => Response.json({ code: "submission-stale", error: "The submission target or selected model changed. Your input has been kept." }, { status: 412 });
 	const submissionIsCurrent = (checkModel = true) => {
+		// FORK (multi-session topics): ownership can change during preflight or grading.
+		if (!holdsSession(chatId) || releasingSession(chatId)) return false;
 		if (!freshSubmission) return true;
+		if (!startIsCurrent()) return false; // FORK (multi-session topics)
 		if (record.createdAt !== capturedSession.createdAt || record.kind !== capturedSession.kind || nativePoseAdmission(record)) return false;
 		try {
 			if (checkModel) {
@@ -738,12 +757,17 @@ export async function handleChatInput(
 	// Only the learner/automatic input is write-ahead. Raw exchanges are
 	// already durable in sideChats; their delivery entries join the SDK
 	// request at its preparation boundary, and publish only if admitted.
-	const merged = [...record.messages, ...appends];
+	// FORK (multi-session topics): freeze the refreshed recap on an untouched
+	// lesson's first send. Started lessons keep their original transcript.
+	const startingTopic = input.type === "text" && record.topicLink?.spawnMode && topicSeedId(record.messages);
+	const prefix = startingTopic ? publicTopicRecord(record).messages : record.messages;
+	const merged = [...prefix, ...appends];
 	// Retry preserves every persisted attempt. Pi needs a non-assistant
 	// tail to start continue(), so its temporary history omits the trailing
 	// failures only. Count that SAME temporary prefix at settlement, or the
 	// retained failures would make persistTurn skip genuinely new output.
-	const agentMessages = input.type === "retry" ? merged.filter((m) => !retryOmissions.has(m.id)) : merged;
+	const replay = input.type === "retry" ? merged.filter((m) => !retryOmissions.has(m.id)) : merged;
+	const agentMessages = topicModelHistory(replay).messages; // FORK (multi-session topics)
 	const stagedAutomatic = isSubscriptionProvider(conversation.provider) && input.type === "steers";
 	let persistBaseCount = stagedAutomatic ? record.messages.length : agentMessages.length;
 	try {

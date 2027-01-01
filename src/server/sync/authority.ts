@@ -86,6 +86,16 @@ export function isAuthorityState(value: unknown): value is AuthorityState {
 		!!v.sessions && typeof v.sessions === "object" && !!v.seen && typeof v.seen === "object";
 }
 
+// FORK (multi-session topics): confirmed deletions are exclusively authority tombstones.
+export function deletedSessionIds(state: AuthorityState | null): Set<string> {
+	const deleted = new Set<string>();
+	if (!state) return deleted;
+	for (const [id, entry] of Object.entries(state.sessions)) {
+		if (Number.isFinite(entry?.deletedAt) && entry.stamp === null && entry.digest === null) deleted.add(id);
+	}
+	return deleted;
+}
+
 export interface AuthorityDeps {
 	files: SessionFiles;
 	state: StateFile<AuthorityState>;
@@ -119,6 +129,8 @@ export interface AuthorityReply {
 }
 
 export interface Authority {
+	/** FORK (multi-session topics): read only confirmed deletions, without scanning files. */
+	deletedSessionIds(): ReadonlySet<string>;
 	/** Has any desktop ever synced with this server? */
 	active(): boolean;
 	/** May THIS server change the session (is it the cloud's own)? */
@@ -288,6 +300,7 @@ export function createAuthority(deps: AuthorityDeps): Authority {
 
 	return {
 		active: () => deps.state.exists(),
+		deletedSessionIds: () => deletedSessionIds(deps.state.read()),
 
 		held() {
 			const state = deps.state.read();

@@ -24,7 +24,7 @@ import { parseProbeDoneInput, type ProbeDoneResult } from "@/src/core";
  * Native disclosure state is local to this mounted card, not persisted.
  * Refusals, malformed calls and the writing fallback remain visible/plain.
  */
-export function ProbeDoneCard({ part }: { part: { input?: unknown; output?: unknown; state?: unknown } }) {
+export function ProbeDoneCard({ part }: { part: { input?: unknown; output?: unknown; state?: unknown; topicRecap?: unknown } }) {
 	const output = part.output as ProbeDoneResult | undefined;
 	const state = typeof part.state === "string" ? part.state : "";
 
@@ -41,6 +41,22 @@ export function ProbeDoneCard({ part }: { part: { input?: unknown; output?: unkn
 	// branch below still reads output.error.
 	const assessment = input?.assessment;
 	const strands = assessment && Array.isArray(assessment.strands) ? assessment.strands : null;
+
+	// FORK (multi-session topics): an inherited recap is not another probe.
+	if (part.topicRecap && strands) {
+		return (
+			<details data-testid="topic-recap" className="group overflow-hidden rounded-xl border bg-card/60">
+				<TranscriptSummary className="gap-2 rounded-xl p-3 font-medium hover:bg-accent/40 group-open:rounded-b-none group-open:border-b">
+					<ClipboardCheckIcon className="size-3.5 shrink-0 text-primary" />
+					<span className="mr-auto">From the previous lessons</span>
+					<TranscriptChevron />
+				</TranscriptSummary>
+				<div className="space-y-2 px-3 py-2 text-sm">
+					{strands.map((strand, index) => <ToolContentResponse key={index}>{strand.assessment}</ToolContentResponse>)}
+				</div>
+			</details>
+		);
+	}
 
 	const heading = <>
 		<ClipboardCheckIcon className="size-3.5 text-primary" />

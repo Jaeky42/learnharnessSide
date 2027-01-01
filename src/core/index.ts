@@ -166,3 +166,5 @@ export * from "./voice/no-interrupt.ts";
 export * from "./voice/interpret.ts";
 // FORK (multi-session topics): pure topic DAG, unit statuses, handoff brief, and seed message engine.
 export * from "./topic.ts";
+export * from "./topic-navigation.ts";
+export * from "./topic-progress.ts";

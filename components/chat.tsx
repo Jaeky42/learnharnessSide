@@ -74,13 +74,12 @@ import {
 	DISCLOSURE_KINDS,
 	DISCLOSURES,
 	// FORK (multi-session topics)
-	adjacentTopicUnits,
 	compactionCountOf,
 	deriveTopicUnitStatuses,
 	isTopicSeedMessage,
-	placementOf,
-	splitRemainingPlanTree,
-	subscribe,
+	topicNavigation,
+	topicSeedId,
+	topicSplitPreview,
 	type ChatInput,
 	type ChatTopicLink,
 	type LhMessage,
@@ -89,12 +88,15 @@ import {
 	type ModelSlotName,
 	type PlanTree,
 	type PluginTranscriptEntry,
-	type SourceOrganization,
 	type TopicAdvanceRequest,
 	type TopicAdvanceResponse,
 	type TopicPlanToolDetails,
 	type TopicUnitCompleteDetails,
 } from "@/src/core";
+// FORK (multi-session topics)
+import { takeTopicOpening, topicDestination } from "./topic-opening";
+import { useTopicView } from "./topic-view";
+import { TopicBar, TopicNextAction } from "./topic-controls";
 import { PlanBlock, PlanPopup, SessionPlanPopup, latestTree, type TopicMapPopupConfig } from "@/components/plan-block";
 import { PlanMarginalia, planExists } from "@/components/plan-window";
 import { useSessionPlanOpening } from "./session-plan-opening";
@@ -913,7 +915,7 @@ export function Chat({
 			}, attempt.accepted, undefined, attempt.refused);
 		});
 	};
-	const prepareText = (supplied?: string, openingAccepted?: () => void, beforePost?: (captured: string) => boolean, captureImages?: CaptureClipboardSubmission) => {
+	const prepareText = (supplied?: string, openingAccepted?: () => void, beforePost?: (captured: string) => boolean, captureImages?: CaptureClipboardSubmission, topicSeed?: string) => {
 		const target = textTarget();
 		if (!target || pendingRef.current || pluginOwnsDock || activeProblemRef.current || compacting) return Promise.resolve(false);
 		if (!busyRef.current && zeroKeys) { setSetupOpen(true); return Promise.resolve(false); }
@@ -929,7 +931,12 @@ export function Chat({
 			if (prepared.type !== "text") return false;
 			if (!prepared.content.text.trim() && !prepared.content.images.length) throw new Error("Message text or images are required. Your input has been kept.");
 			if (beforePost && !beforePost(captured)) { attempt.cancel(); return false; }
-			const input = { type: "text" as const, text: prepared.content.text, ...(prepared.content.images.length ? { images: prepared.content.images.map(image => ({ ...image })) } : {}) };
+			// FORK (multi-session topics): never turn a stale opening into a steer.
+			if (topicSeed && (busyRef.current || topicSeedId(submissionLive.current.nativeMessages) !== topicSeed)) {
+				attempt.cancel();
+				return false;
+			}
+			const input = { type: "text" as const, text: prepared.content.text, ...(topicSeed ? { topicSeed } : {}), ...(prepared.content.images.length ? { images: prepared.content.images.map(image => ({ ...image })) } : {}) };
 			if (clipboard?.files.length && input.images) assertClipboardSubmissionFits(chatId, input);
 			draftRef.current = captured;
 			const clearText = () => {
@@ -1008,6 +1015,19 @@ export function Chat({
 			() => !sentInitial.current && submissionMounted.current && submissionLive.current.surfaceTarget === surfaceTarget && !!findSurfaceBoundary(surfaceTarget),
 			() => {
 				sentInitial.current = true;
+				// FORK (multi-session topics): a synthetic seed alone doesn't start a turn.
+				// Only the explicit click in this tab carries a one-use opening.
+				if (initialTopicLink?.spawnMode || initialMessages.some(isTopicSeedMessage)) {
+					const prompt = takeTopicOpening(chatId, window.location.search);
+					const seed = topicSeedId(initialMessages);
+					if (prompt && seed && !initiallyInFlight) {
+						const url = new URL(window.location.href);
+						url.searchParams.delete("topicStart");
+						window.history.replaceState(window.history.state, "", url);
+						void prepareText(prompt, undefined, undefined, undefined, seed);
+					}
+					return;
+				}
 				const entry = readOpeningPromptEntry(chatId);
 				const imageDraft = entry?.imageDraft;
 				const missingImages = !imageDraft && !!entry?.imageCount;
@@ -1030,7 +1050,7 @@ export function Chat({
 				deliverOpeningPrompt(prompt, { imageDraft, captureImages: openingImages ? () => openingImages : undefined });
 			},
 		);
-	}, [chatId, initialPrompt, initialMessages, initiallyInFlight, surfaceTarget, deliverOpeningPrompt, applyText, composerClipboard]);
+	}, [chatId, initialPrompt, initialMessages, initiallyInFlight, surfaceTarget, deliverOpeningPrompt, applyText, composerClipboard, initialTopicLink, prepareText]);
 
 	useEffect(() => {
 		if (!hasConfirmedConversation) return;
@@ -1426,6 +1446,11 @@ export function Chat({
 	// The notes drawer (private notes in the learner's Obsidian vault — never
 	// seen by any agent): the top-bar Notes chip and Ctrl+Shift+N toggle it.
 	const [notesOpen, setNotesOpen] = useNotesDrawerOpen();
+	const closeNotes = useRef<(() => void) | null>(null);
+	const toggleNotes = useCallback(() => {
+		if (closeNotes.current) closeNotes.current();
+		else setNotesOpen(true);
+	}, [setNotesOpen]);
 	const [notesByKey, setNotesByKey] = useState(false);
 	// FORK (voice): the voice view (docs/fork/plans/voice-session-plan.md, Phase 1).
 	// Only its talk control can open it, and the control shows only on the
@@ -1438,11 +1463,11 @@ export function Chat({
 		const toggle = () => {
 			if (voiceOpenRef.current) return; // FORK (voice): not under the voice view
 			setNotesByKey(true);
-			setNotesOpen((v) => !v);
+			toggleNotes();
 		};
 		window.addEventListener(kbdEventForChat("toggle-notes"), toggle);
 		return () => window.removeEventListener(kbdEventForChat("toggle-notes"), toggle);
-	}, [setNotesOpen]);
+	}, [toggleNotes]);
 
 	// The session's live plan (drives the top-bar chip; FORK (multi-session topics):
 	// prefers recordTree when a mid-lesson split trimmed record.tree and bumped its version).
@@ -1468,90 +1493,28 @@ export function Chat({
 		}
 		return null;
 	}, [messages]);
-	const topicCompleteCount = useMemo(() => {
-		let count = 0;
-		for (const m of messages) {
-			for (const part of m.parts) {
-				if (part.type === "tool-topic_unit_complete" && part.state === "output-available") count++;
-			}
-		}
-		return count;
-	}, [messages]);
-	const hasTopicSeed = useMemo(
-		() =>
-			nativeMessages.some(
-				(m) =>
-					m.role === "assistant" &&
-					(m as { provider?: string; model?: string }).provider === "synthetic" &&
-					(m as { model?: string }).model === "topic-handoff",
-			),
-		[nativeMessages],
-	);
-	const topicFolderHint = recordTopicLink?.folderId ?? latestTopicInit?.folderId ?? null;
-	const shouldLoadTopicOrg = Boolean(topicFolderHint || hasTopicSeed);
-	const shouldLoadTopicOrgRef = useRef(shouldLoadTopicOrg);
-	shouldLoadTopicOrgRef.current = shouldLoadTopicOrg;
-	const [topicOrganization, setTopicOrganization] = useState<SourceOrganization | null>(null);
-	const topicOrgReqRef = useRef(0);
-	const fetchTopicOrganization = useCallback(async () => {
-		const ticket = ++topicOrgReqRef.current;
-		try {
-			const res = await fetch("/api/graph/sources", { cache: "no-store" });
-			if (!res.ok) return;
-			const body = (await res.json()) as { organization?: SourceOrganization };
-			if (ticket === topicOrgReqRef.current && body.organization && Array.isArray(body.organization.folders)) {
-				setTopicOrganization((prev) => (prev && sameJsonValue(prev, body.organization) ? prev : body.organization!));
-			}
-		} catch {
-			/* transient read failure preserves last good Topic organization */
-		}
-	}, []);
-	useEffect(() => {
-		if (!shouldLoadTopicOrg) return;
-		void fetchTopicOrganization();
-	}, [shouldLoadTopicOrg, topicFolderHint, topicCompleteCount, fetchTopicOrganization]);
-	useServerEvent("sources-changed", () => {
-		if (shouldLoadTopicOrgRef.current) void fetchTopicOrganization();
-	});
-	useServerResync(() => {
-		if (shouldLoadTopicOrgRef.current) void fetchTopicOrganization();
-	});
-	useEffect(() => {
-		if (!shouldLoadTopicOrg) return;
-		return subscribe((ev) => {
-			if (ev.type === "sources-changed") void fetchTopicOrganization();
-		});
-	}, [shouldLoadTopicOrg, fetchTopicOrganization]);
-
-	const topicFolder = useMemo(() => {
-		if (!topicOrganization) return null;
-		if (topicFolderHint) {
-			const exact = topicOrganization.folders.find((f) => f.id === topicFolderHint && f.topic !== undefined);
-			if (exact) return exact;
-		}
-		const placedId = placementOf(topicOrganization, chatId)?.folderId ?? null;
-		if (placedId) {
-			const placed = topicOrganization.folders.find((f) => f.id === placedId && f.topic !== undefined);
-			if (placed) return placed;
-		}
-		return topicOrganization.folders.find((f) => f.topic !== undefined && Object.values(f.topic.unitSessions).includes(chatId)) ?? null;
-	}, [topicOrganization, topicFolderHint, chatId]);
+	const topicFolderHint = recordTopicLink?.folderId ?? latestTopicInit?.folderId;
+	const topicView = useTopicView(chatId, !!topicFolderHint || isTopicSeedMessage(nativeMessages[0] ?? {}));
+	const topicFolder = topicView?.folder;
 	const topicMeta = topicFolder?.topic ?? null;
 	const topicStatuses = useMemo(() => (topicMeta ? deriveTopicUnitStatuses(topicMeta, chatId) : null), [topicMeta, chatId]);
 	const activeUnitId = recordTopicLink?.unitId ?? topicStatuses?.currentUnitId ?? latestTopicInit?.activeUnitId ?? null;
-	const adjacentUnits = useMemo(
-		() => (topicMeta && activeUnitId ? adjacentTopicUnits(topicMeta, activeUnitId) : null),
-		[topicMeta, activeUnitId],
+	const navigation = useMemo(
+		() => topicMeta ? topicNavigation(topicMeta, activeUnitId, topicView?.states, topicView?.unavailable) : undefined,
+		[topicMeta, activeUnitId, topicView],
 	);
 	const compactionCount = useMemo(() => compactionCountOf(nativeMessages), [nativeMessages]);
-	const canSplitRemaining = useMemo(
-		() => Boolean(kind !== "practice" && splitRemainingPlanTree(planTree ?? recordTree, nativeMessages)),
-		[kind, planTree, recordTree, nativeMessages],
+	const splitPreview = useMemo(
+		() => kind === "practice" || !planTree || planTree.nodes.length < 2 || busy || compacting
+			? null : topicSplitPreview(planTree, nativeMessages),
+		[kind, planTree, nativeMessages, busy, compacting],
 	);
-	const topicChatIds = useMemo(
-		() => (topicMeta ? Array.from(new Set([chatId, ...Object.values(topicMeta.unitSessions)])) : undefined),
-		[topicMeta, chatId],
-	);
+	const remaining = splitPreview?.split?.remainingTree.nodes;
+	const canSplitRemaining = !!remaining;
+	const splitLabel = remaining ? `Continue in a new lesson from ${remaining[0]!.title} · ${remaining.length} step${remaining.length === 1 ? "" : "s"}` : undefined;
+	const splitReason = kind !== "practice" && (planTree?.nodes.length ?? 0) > 1
+		? busy || compacting ? "Wait for this turn to finish." : splitPreview?.reason : undefined;
+	const topicChatIds = topicView?.linkedChatIds;
 
 	// Real plan presence — gates the marginalia's clickable flank and the session Plan opening.
 	const hasSessionPlan = useMemo(() => planExists(messages, recordTree), [messages, recordTree]);
@@ -1561,7 +1524,9 @@ export function Chat({
 	// FORK (multi-session topics): which tab PlanPopup opens on ("session" | "topic").
 	const [planInitialTab, setPlanInitialTab] = useState<"session" | "topic">("session");
 	const [planTabRequest, setPlanTabRequest] = useState(0);
-	const openPlanTab = useCallback((tab: "session" | "topic") => {
+	const [selectedUnitId, setSelectedUnitId] = useState<string | null>(null);
+	const openPlanTab = useCallback((tab: "session" | "topic", unitId: string | null = null) => {
+		setSelectedUnitId(unitId);
 		setPlanInitialTab(tab);
 		setPlanTabRequest((n) => n + 1);
 		openPlan();
@@ -1614,9 +1579,12 @@ export function Chat({
 	const [splittingTopic, setSplittingTopic] = useState(false);
 	const [topicAdvanceError, setTopicAdvanceError] = useState<string | null>(null);
 	const advancingTopicRef = useRef(false);
+	const continueCheckRef = useRef<(() => void) | null>(null);
 	const advancingTopic = advancingUnitId !== null || splittingTopic;
 	const handleTopicAdvance = useCallback(async (req: TopicAdvanceRequest) => {
-		if (advancingTopicRef.current) return;
+		if (advancingTopicRef.current || !surfaceTarget || busyRef.current) return;
+		const stillHere = () => submissionMounted.current && submissionLive.current.surfaceTarget === surfaceTarget &&
+			!!findSurfaceBoundary(surfaceTarget) && window.location.pathname === `/chat/${encodeURIComponent(chatId)}`;
 		advancingTopicRef.current = true;
 		setTopicAdvanceError(null);
 		if (req.mode === "unit") setAdvancingUnitId(req.unitId);
@@ -1628,31 +1596,33 @@ export function Chat({
 				body: JSON.stringify(req),
 			});
 			const body = (await res.json().catch(() => ({}))) as Partial<TopicAdvanceResponse> & { error?: unknown };
+			if (!stillHere()) return;
 			if (!res.ok || typeof body.chatId !== "string") {
 				throw new Error(typeof body.error === "string" ? body.error : `Could not open next session (${res.status}).`);
 			}
-			if (body.openingPrompt && !body.existing) {
-				stashOpeningPrompt(body.chatId, body.openingPrompt);
-			}
 			closePlan();
-			router.push(`/chat/${body.chatId}`);
+			if (body.chatId === chatId) {
+				const seed = topicSeedId(submissionLive.current.nativeMessages);
+				if (body.openingPrompt && seed) void prepareText(body.openingPrompt, undefined, undefined, undefined, seed);
+				else if (req.mode === "unit" && req.intent !== "open" && continueCheckRef.current) continueCheckRef.current();
+				else void scrollContextRef.current?.scrollToBottom();
+			} else {
+				router.push(topicDestination(body.chatId, body.openingPrompt));
+			}
 		} catch (err) {
+			if (!stillHere()) return;
 			setTopicAdvanceError(err instanceof Error ? err.message : "Could not open next session.");
 		} finally {
 			advancingTopicRef.current = false;
 			setAdvancingUnitId(null);
 			setSplittingTopic(false);
 		}
-	}, [chatId, router, closePlan]);
-	const openOrAdvanceUnit = useCallback((unitId: string, existingChatId?: string) => {
-		const knownChatId = existingChatId ?? topicMeta?.unitSessions[unitId];
-		if (knownChatId) {
-			closePlan();
-			if (knownChatId !== chatId) router.push(`/chat/${knownChatId}`);
-			return;
-		}
-		void handleTopicAdvance({ mode: "unit", unitId });
-	}, [topicMeta, chatId, router, handleTopicAdvance, closePlan]);
+	}, [chatId, router, closePlan, surfaceTarget, prepareText]);
+	// All actions resolve the unit against the latest map. Historical cards may
+	// have been created before a lesson was removed or another device synced.
+	const openOrAdvanceUnit = useCallback((unitId: string, intent?: "open") => {
+		void handleTopicAdvance({ mode: "unit", unitId, intent });
+	}, [handleTopicAdvance]);
 
 	const topicPopupConfig = useMemo<TopicMapPopupConfig | undefined>(() => {
 		if (!topicFolder || !topicMeta || !topicStatuses) return undefined;
@@ -1662,10 +1632,13 @@ export function Chat({
 			currentUnitId: activeUnitId,
 			statusOf: topicStatuses.statusOf,
 			unitSessions: topicMeta.unitSessions,
-			onSelectUnit: (unitId) => openOrAdvanceUnit(unitId),
+			onSelectUnit: openOrAdvanceUnit,
 			advancingUnitId,
+			selectedUnitId,
+			navigation,
+			busy: advancingTopic || busy || compacting,
 		};
-	}, [topicFolder, topicMeta, topicStatuses, activeUnitId, openOrAdvanceUnit, advancingUnitId]);
+	}, [topicFolder, topicMeta, topicStatuses, activeUnitId, openOrAdvanceUnit, advancingUnitId, selectedUnitId, navigation, advancingTopic, busy, compacting]);
 
 	const splitDismissKey = `${chatId}:${compactionCount}`;
 	const [dismissedSplitKeys, setDismissedSplitKeys] = useState<ReadonlySet<string>>(() => new Set());
@@ -2296,37 +2269,10 @@ export function Chat({
 						{details.summary && (
 							<p className="mt-2 lh-prose text-sm text-foreground">{details.summary}</p>
 						)}
-						<div className="mt-3 flex flex-wrap items-center gap-2">
-							{details.nextUnits.length > 0 ? (
-								details.nextUnits.map((u) => {
-									const targetChatId = u.chatId ?? topicMeta?.unitSessions[u.unitId];
-									return (
-										<button
-											key={u.unitId}
-											type="button"
-											data-testid={`topic-continue-${u.unitId}`}
-											disabled={advancingTopic}
-											onClick={() => openOrAdvanceUnit(u.unitId, targetChatId)}
-											className="cursor-pointer rounded-lg bg-primary px-3 py-1.5 font-ui text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:cursor-default disabled:opacity-40"
-										>
-											Continue to next session: {u.title} →
-										</button>
-									);
-								})
-							) : (
-								<span className="rounded-full border border-border bg-accent px-2.5 py-1 font-ui text-xs font-medium text-foreground">
-									Topic complete!
-								</span>
-							)}
-							<button
-								type="button"
-								data-testid="topic-complete-open-map"
-								onClick={() => openPlanTab("topic")}
-								className="cursor-pointer rounded-lg border border-border bg-background px-3 py-1.5 font-ui text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-							>
-								Open full topic map
-							</button>
-						</div>
+						{navigation && details.folderId === topicFolder?.id && (
+							<TopicNextAction navigation={navigation} disabled={busy || compacting || advancingTopic}
+								onAdvance={openOrAdvanceUnit} onBrowse={id => openPlanTab("topic", id)} />
+						)}
 					</div>,
 					"block",
 					"plan",
@@ -2684,7 +2630,7 @@ export function Chat({
 						onClick={(e) => {
 							blurAfterPointerClick(e);
 							setNotesByKey(false);
-							setNotesOpen((v) => !v);
+							toggleNotes();
 						}}
 						className={`lh-no-drag flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-medium uppercase tracking-wide transition-colors hover:border-border hover:text-foreground ${notesOpen ? "border-border bg-accent text-foreground" : "border-border/80 text-muted-foreground"}`}
 					>
@@ -2720,48 +2666,9 @@ export function Chat({
 					<PluginSessionTopBarActions readContext={actionContext} captureContext={captureActionContext} refreshRef={refreshPluginActions} />
 				</TopBar>
 				{/* FORK (multi-session topics): compact Topic unit breadcrumb strip below TopBar. */}
-				{topicFolder && topicMeta && adjacentUnits && (
-					<div
-						data-testid="topic-unit-bar"
-						data-phone="topic-strip"
-						className="flex items-center gap-2 border-b border-border/60 bg-card/40 px-3 py-1 text-xs text-muted-foreground"
-					>
-						<button
-							type="button"
-							data-testid="topic-unit-bar-map"
-							onClick={() => openPlanTab("topic")}
-							className="flex min-w-0 cursor-pointer items-center gap-1.5 rounded-sm px-1.5 py-0.5 text-left transition-colors hover:bg-accent hover:text-foreground"
-						>
-							<WaypointsIcon className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
-							<span className="min-w-0 truncate">
-								{topicFolder.name} · Unit {adjacentUnits.index} of {adjacentUnits.total}
-							</span>
-						</button>
-						<div className="ml-auto flex shrink-0 items-center gap-1">
-							<button
-								type="button"
-								data-testid="topic-unit-prev"
-								disabled={!adjacentUnits.prev || advancingTopic}
-								onClick={() => {
-									if (adjacentUnits.prev) openOrAdvanceUnit(adjacentUnits.prev.unitId, adjacentUnits.prev.chatId);
-								}}
-								className="cursor-pointer rounded-sm px-2 py-0.5 font-ui text-xs transition-colors hover:bg-accent hover:text-foreground disabled:cursor-default disabled:opacity-40"
-							>
-								← Prev
-							</button>
-							<button
-								type="button"
-								data-testid="topic-unit-next"
-								disabled={!adjacentUnits.next || advancingTopic}
-								onClick={() => {
-									if (adjacentUnits.next) openOrAdvanceUnit(adjacentUnits.next.unitId, adjacentUnits.next.chatId);
-								}}
-								className="cursor-pointer rounded-sm px-2 py-0.5 font-ui text-xs transition-colors hover:bg-accent hover:text-foreground disabled:cursor-default disabled:opacity-40"
-							>
-								Next →
-							</button>
-						</div>
-					</div>
+				{topicFolder && navigation && (
+					<TopicBar navigation={navigation} title={topicFolder.name} disabled={busy || compacting || advancingTopic}
+						isSeed={!!topicSeedId(nativeMessages)} onAdvance={openOrAdvanceUnit} onBrowse={id => openPlanTab("topic", id)} />
 				)}
 				{topicAdvanceError && (
 					<div role="alert" data-testid="topic-advance-error" className="flex items-center justify-between gap-2 border-b border-destructive/40 bg-destructive/10 px-3 py-1.5 text-xs text-destructive">
@@ -2801,6 +2708,7 @@ export function Chat({
 				{/* FORK (seamless sessions): the message box is never hidden. */}
 				<div>
 				<DockOverlay
+					continueCheckRef={continueCheckRef}
 					statsPortalHostRef={sessionFindScopeRef}
 					viewReader={inputViewReader}
 					viewTargets={surfaceTarget ? { text: textTarget()!, answer: builtinTarget, thinking: thinkingTarget(), pluginQuestion: pluginQuestionTarget(), pluginProblem: pluginProblemTarget() } : undefined}
@@ -2873,14 +2781,14 @@ export function Chat({
 									onClick={() => void handleTopicAdvance({ mode: "split" })}
 									className="cursor-pointer rounded-md bg-accent px-2.5 py-1 text-foreground transition-colors hover:bg-accent/80 disabled:cursor-default disabled:opacity-40"
 								>
-									{splittingTopic ? "Splitting…" : "Split remaining plan into next session →"}
+									{splittingTopic ? "Splitting…" : splitLabel}
 								</button>
 								<button
 									type="button"
 									data-testid="topic-split-banner-dismiss"
 									aria-label="Dismiss split suggestion"
 									onClick={() => dismissSplitBanner(splitDismissKey)}
-									className="ml-auto cursor-pointer rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+									className="ml-auto inline-flex cursor-pointer items-center justify-center rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
 								>
 									<XIcon className="size-3.5" />
 								</button>
@@ -2983,6 +2891,8 @@ export function Chat({
 						topic={topicPopupConfig}
 						initialView={planInitialTab}
 						viewRequest={planTabRequest}
+						splitLabel={splitLabel}
+						splitReason={splitReason}
 						onSplitRemaining={canSplitRemaining ? () => void handleTopicAdvance({ mode: "split" }) : undefined}
 						splitting={splittingTopic}
 					/>
@@ -2995,6 +2905,8 @@ export function Chat({
 						topic={topicPopupConfig}
 						initialView={planInitialTab}
 						viewRequest={planTabRequest}
+						splitLabel={splitLabel}
+						splitReason={splitReason}
 						onSplitRemaining={canSplitRemaining ? () => void handleTopicAdvance({ mode: "split" }) : undefined}
 						splitting={splittingTopic}
 					/>)}
@@ -3023,7 +2935,10 @@ export function Chat({
 			<RightPanelRegion regionRef={rightPanelRef} />
 			{/* The notes drawer: a full-height sibling of the session column, like
 			    the left sidebar. Teaching AND practice sessions (owner ruling). */}
-			{notesOpen && <NotesDrawer key={chatId} chatId={chatId} topicChatIds={topicChatIds} onClose={() => setNotesOpen(false)} landInEditor={notesByKey} />}
+			{notesOpen && (
+				<NotesDrawer key={chatId} chatId={chatId} topicId={topicFolder?.id} topicChatIds={topicChatIds}
+					closeRef={closeNotes} onClose={() => setNotesOpen(false)} landInEditor={notesByKey} />
+			)}
 		</div>
 		{/* FORK (voice): the voice view over the lesson screen; mounted only while open.
 		    An answer by tap takes the text view's own answer path. */}
@@ -3213,6 +3128,7 @@ function TranscriptElementReporter({ onElement }: { onElement: (element: HTMLEle
 /** Host-only composition/test seam; never part of the plugin SDK. */
 export function DockOverlay({
 	viewReader, viewTargets, unavailableOccurrence, statsPortalHostRef,
+	continueCheckRef,
 	pending,
 	onPrepareBuiltin, onBuiltinPendingInput, onPrepareThinking, pendingThinkingInput, onPreparePluginQuestion, preparing, preparationStatus,
 	answerImageDraft, practiceDraftKey,
@@ -3251,6 +3167,8 @@ export function DockOverlay({
 	unavailableOccurrence?: import("@/src/core").PluginSubmissionOccurrence;
 	/** The local session body, outside the transcript's clipping container. */
 	statsPortalHostRef?: React.RefObject<HTMLElement | null>;
+	/** FORK (multi-session topics): resume a waiting check via the standard reveal. */
+	continueCheckRef?: React.RefObject<(() => void) | null>;
 	pending: ReturnType<typeof pendingQuestionOf>;
 	onPrepareBuiltin: PrepareBuiltinSubmission;
 	answerImageDraft?: ClipboardImageDraft;
@@ -3833,6 +3751,16 @@ export function DockOverlay({
 	const expandAndReveal = () => openDock(true);
 	const expandAndRevealRef = useRef(expandAndReveal);
 	expandAndRevealRef.current = expandAndReveal;
+	useLayoutEffect(() => {
+		if (!continueCheckRef || (!pending && !pluginQuestion && !unreadablePlugin)) return;
+		const reveal = () => {
+			void finishDictation().then(() => {
+				if (continueCheckRef.current === reveal) expandAndRevealRef.current();
+			}, () => {});
+		};
+		continueCheckRef.current = reveal;
+		return () => { continueCheckRef.current = null; };
+	}, [continueCheckRef, pending, pluginQuestion, unreadablePlugin]);
 	// ENTER OPENS THE WAITING CHECK (owner, keyboard round 2026-10-06):
 	// while a question waits with the dock CLOSED — behind its reveal
 	// invitation or collapsed by scroll — Enter is never dead. Any live

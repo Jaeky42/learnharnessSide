@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { createPortal, flushSync } from "react-dom";
-import { MaximizeIcon, MinusIcon, PlusIcon, ScissorsIcon } from "lucide-react"; // FORK (multi-session topics)
+import { CrosshairIcon, MaximizeIcon, MinusIcon, PlusIcon, ScissorsIcon } from "lucide-react"; // FORK (multi-session topics)
 import { cn } from "@/lib/utils";
 import { fitGraphView, fitZoomFor, zoomedGraphView, type Viewport } from "@/components/pan-zoom";
 import { usePinchZoom } from "@/components/phone/use-pinch-zoom";
@@ -18,8 +18,19 @@ import {
 	type LayoutNode,
 	type PlanLayout,
 } from "@/components/plan-layout";
-import type { PlanBlockData, PlanNodeStatus, PlanTree, PluginSurfaceTarget } from "@/src/core";
+import type { PlanBlockData, PlanNodeStatus, PlanTree, PluginSurfaceTarget, topicNavigation } from "@/src/core";
 import { derivedNodeStatus, derivePlanStatuses } from "@/src/core";
+import { useIsPhone } from "@/components/phone/use-phone";
+import {
+	arrowTargetUnitId,
+	branchFocusView,
+	resolveTopicNavigation,
+	TopicChoicesList,
+	topicChoiceAction,
+	topicNodeAriaLabel,
+	TopicUnitPreview,
+	TopicViewBar,
+} from "@/components/topic-choices";
 import { Hint } from "@/components/ui/hint";
 import { useAppearance } from "@/components/settings/appearance";
 import { InteractionLayerOwner } from "./interaction-layers";
@@ -325,6 +336,10 @@ export function PlanDiagram({
 	nodeLink,
 	onNodeClick,
 	onTopicNodeClick,
+	onTopicNodeKeyDown,
+	topicNodeLabel,
+	selectedNodeId,
+	focusableNodeId,
 	disabledNodeIds,
 }: {
 	/** usePlanLayout's result for these same nodes + edges. */
@@ -360,6 +375,10 @@ export function PlanDiagram({
 	onNodeClick?: (href: string, event: React.MouseEvent<Element>) => void;
 	// FORK (multi-session topics): interactive unit nodes in the full-topic DAG tab.
 	onTopicNodeClick?: (nodeId: string) => void;
+	onTopicNodeKeyDown?: (nodeId: string, event: React.KeyboardEvent<SVGGElement>) => void;
+	topicNodeLabel?: (nodeId: string) => string;
+	selectedNodeId?: string | null;
+	focusableNodeId?: string | null;
 	disabledNodeIds?: ReadonlySet<string>;
 }) {
 	// Pad only the full-extent render — the plan window's override viewBox is
@@ -472,27 +491,35 @@ export function PlanDiagram({
 				const y0 = (h - lines.length * layout.lineH) / 2 + layout.lineH / 2;
 				const link = nodeLink?.(n.id);
 				const isDisabled = Boolean(!link && onTopicNodeClick && disabledNodeIds?.has(n.id));
+				const isSelected = Boolean(onTopicNodeClick && selectedNodeId !== undefined && selectedNodeId === n.id);
+				const nodeAriaLabel = topicNodeLabel?.(n.id) ?? n.title;
+				const rovingTabIndex = focusableNodeId !== undefined ? (focusableNodeId === n.id ? 0 : -1) : 0;
 				const clickableProps = !link && onTopicNodeClick
 					? isDisabled
 						? {
 								role: "button" as const,
 								"aria-disabled": true,
-								"aria-label": n.title,
+								"aria-pressed": selectedNodeId !== undefined ? isSelected : undefined,
+								"aria-label": nodeAriaLabel,
 								className: "cursor-default opacity-60",
 							}
 						: {
 								"data-plan-clickable": "true",
 								role: "button" as const,
-								tabIndex: 0,
-								"aria-label": n.title,
-								className: "cursor-pointer",
+								tabIndex: rovingTabIndex,
+								"aria-pressed": selectedNodeId !== undefined ? isSelected : undefined,
+								"aria-label": nodeAriaLabel,
+								className: "cursor-pointer outline-none focus-visible:[&>rect:first-of-type]:stroke-ring focus-visible:[&>rect:first-of-type]:stroke-2",
 								onClick: (e: React.MouseEvent<SVGGElement>) => {
 									e.stopPropagation();
 									onTopicNodeClick(n.id);
 								},
 								onKeyDown: (e: React.KeyboardEvent<SVGGElement>) => {
+									onTopicNodeKeyDown?.(n.id, e);
+									if (e.defaultPrevented) return;
 									if (e.key === "Enter" || e.key === " ") {
 										e.preventDefault();
+										e.stopPropagation();
 										onTopicNodeClick(n.id);
 									}
 								},
@@ -504,6 +531,7 @@ export function PlanDiagram({
 						transform={`translate(${layout.x.get(n.id) ?? 0}, ${layout.y.get(n.id) ?? 0})`}
 						data-testid={`plan-node-${n.id}`}
 						data-status={status}
+						data-selected={isSelected ? "true" : undefined}
 						{...clickableProps}
 					>
 						{/* Rectangular — no corner rounding (owner). */}
@@ -513,6 +541,16 @@ export function PlanDiagram({
 							className={cn(monochrome ? MONO_BOX : BOX[status], link && "transition-colors group-hover/plan-node:fill-accent group-focus-visible/plan-node:stroke-ring group-focus-visible/plan-node:stroke-2")}
 							strokeWidth={STROKE_W}
 						/>
+						{isSelected && (
+							<rect
+								x={-3}
+								y={-3}
+								width={w + 6}
+								height={h + 6}
+								className="pointer-events-none fill-none stroke-primary"
+								strokeWidth={2}
+							/>
+						)}
 						{glow && (
 							// The current node's highlight: faint yellow, blurred so it
 							// bleeds over the edges — static, no pulse (owner, round 6).
@@ -630,8 +668,11 @@ export interface TopicMapPopupConfig {
 	currentUnitId: string | null;
 	statusOf: (unitId: string) => PlanNodeStatus;
 	unitSessions: Readonly<Record<string, string>>;
-	onSelectUnit: (unitId: string) => void;
+	onSelectUnit: (unitId: string, intent?: "open") => void;
 	advancingUnitId?: string | null;
+	navigation?: ReturnType<typeof topicNavigation>;
+	selectedUnitId?: string | null;
+	busy?: boolean;
 }
 
 /**
@@ -657,6 +698,8 @@ interface PlanPopupProps {
 	initialView?: "session" | "topic";
 	viewRequest?: number;
 	onSplitRemaining?: () => void;
+	splitLabel?: string;
+	splitReason?: string;
 	splitting?: boolean;
 }
 
@@ -705,11 +748,15 @@ export function PlanPopup({
 	initialView,
 	viewRequest,
 	onSplitRemaining,
+	splitLabel,
+	splitReason,
 	splitting = false,
 }: PlanPopupProps & {
 	dock?: DockablePageWidget;
 	onDockChange?(docked: boolean): void;
 }) {
+	const isPhone = useIsPhone();
+	const splitReasonId = useId();
 	const tree = useMemo(() => {
 		const latest = latestTree(messages);
 		if (treeOverride && (!latest || treeOverride.version > latest.version)) return treeOverride;
@@ -721,11 +768,51 @@ export function PlanPopup({
 	);
 	const statusOf = (id: string): PlanNodeStatus => (statuses ? derivedNodeStatus(statuses, id) : "upcoming");
 
-	// FORK (multi-session topics): two-level switcher ("This session" | "Full topic").
+	// FORK (multi-session topics): two-level switcher ("This session" | "Full topic")
+	// plus phone-first unit list / graphical map toggle using topicNavigation.
 	const [activeTab, setActiveTab] = useState<"session" | "topic">(
 		() => initialView ?? (tree ? "session" : topic ? "topic" : "session"),
 	);
+	const [topicSurfaceOverride, setTopicSurfaceOverride] = useState<"list" | "map" | null>(null);
 	const isTopicTab = activeTab === "topic" && Boolean(topic);
+	const topicSurface: "list" | "map" = topicSurfaceOverride ?? (isPhone ? "list" : "map");
+	const isTopicListVisible = isTopicTab && topicSurface === "list";
+
+	const navigation = useMemo(
+		() => (topic ? resolveTopicNavigation(topic) : null),
+		[topic],
+	);
+	const choicesById = useMemo(
+		() => new Map(navigation?.choices.map((choice) => [choice.unitId, choice]) ?? []),
+		[navigation],
+	);
+	const defaultTopicUnitId =
+		topic?.selectedUnitId ??
+		navigation?.active?.unitId ??
+		navigation?.recommended?.unitId ??
+		navigation?.choices[0]?.unitId ??
+		null;
+	const [selectedUnitId, setSelectedUnitId] = useState<string | null>(defaultTopicUnitId);
+	const [focusUnitId, setFocusUnitId] = useState<string | null>(defaultTopicUnitId);
+	const lastExternalSelectedRef = useRef<string | null | undefined>(topic?.selectedUnitId);
+
+	useEffect(() => {
+		if (topic?.selectedUnitId === lastExternalSelectedRef.current) return;
+		lastExternalSelectedRef.current = topic?.selectedUnitId;
+		if (topic?.selectedUnitId === undefined) return;
+		const next = topic.selectedUnitId ?? navigation?.active?.unitId ?? navigation?.recommended?.unitId ?? navigation?.choices[0]?.unitId ?? null;
+		setSelectedUnitId(next);
+		setFocusUnitId(next);
+	}, [topic?.selectedUnitId, navigation]);
+
+	const resolvedSelectedUnitId = useMemo(() => {
+		if (!navigation || navigation.choices.length === 0) return null;
+		if (selectedUnitId && choicesById.has(selectedUnitId)) return selectedUnitId;
+		return navigation.active?.unitId ?? navigation.recommended?.unitId ?? navigation.choices[0]?.unitId ?? null;
+	}, [navigation, selectedUnitId, choicesById]);
+	const selectedChoice = resolvedSelectedUnitId ? choicesById.get(resolvedSelectedUnitId) ?? null : null;
+	const isTopicBusy = Boolean(topic?.busy || topic?.advancingUnitId);
+
 	const shownTree = isTopicTab && topic ? topic.tree : tree;
 	const shownStatusOf = isTopicTab && topic ? topic.statusOf : statusOf;
 	const shownGlowId = isTopicTab && topic ? topic.currentUnitId : (statuses?.current ?? null);
@@ -748,12 +835,16 @@ export function PlanPopup({
 	const viewportRef = useRef<HTMLDivElement>(null);
 	const [size, setSize] = useState({ w: 0, h: 0 });
 	useEffect(() => {
+		if (isTopicListVisible) return;
 		const el = viewportRef.current;
-		if (!el || typeof ResizeObserver === "undefined") return;
-		const ro = new ResizeObserver(() => setSize({ w: el.clientWidth, h: el.clientHeight }));
+		if (!el) return;
+		const measure = () => setSize({ w: el.clientWidth || 0, h: el.clientHeight || 0 });
+		measure();
+		if (typeof ResizeObserver === "undefined") return;
+		const ro = new ResizeObserver(measure);
 		ro.observe(el);
 		return () => ro.disconnect();
-	}, []);
+	}, [isTopicListVisible]);
 
 	// ONE layout for both the fit math and the drawing — measured once, so
 	// the zoom-to-fit frames exactly the boxes on screen.
@@ -766,7 +857,8 @@ export function PlanPopup({
 		() => (shownTree ? { w: layout.width + 2 * POPUP_PAD, h: layout.height + 2 * POPUP_PAD } : { w: 0, h: 0 }),
 		[shownTree, layout],
 	);
-	const footerReserve = activeTab === "session" && onSplitRemaining ? 48 : 0;
+	const showSplitControl = activeTab === "session" && Boolean(onSplitRemaining || splitReason);
+	const footerReserve = showSplitControl ? (splitReason || splitLabel ? 64 : 48) : 0;
 	const fitSize = useMemo(
 		() => (footerReserve > 0 && size.w && size.h ? { w: size.w, h: Math.max(40, size.h - footerReserve) } : size),
 		[size, footerReserve],
@@ -782,24 +874,48 @@ export function PlanPopup({
 	// top-left zoom:1 state (owner, plan-graph round 4).
 	const [settled, setSettled] = useState(false);
 
+	// FORK (multi-session topics): Tab belongs to the app's field shortcuts.
+	// Put focus on the selected node when a learner opens the interactive map.
+	useEffect(() => {
+		if (!isTopicTab || isTopicListVisible || !settled || rootRef.current?.closest("[hidden]")) return;
+		viewportRef.current?.querySelector<SVGGElement>('[data-plan-clickable="true"][tabindex="0"]')?.focus?.({ preventScroll: true });
+	}, [isTopicTab, isTopicListVisible, settled, viewRequest]);
+
 	const switchTab = (next: "session" | "topic") => {
 		if (next === activeTab) return;
 		userAdjustedRef.current = false;
 		setSettled(false);
 		setActiveTab(next);
 	};
+	const switchTopicSurface = (next: "list" | "map") => {
+		if (next === topicSurface) return;
+		if (next === "map") {
+			userAdjustedRef.current = false;
+			setSettled(false);
+			setFocusUnitId(resolvedSelectedUnitId ?? topic?.currentUnitId ?? navigation?.recommended?.unitId ?? null);
+		}
+		setTopicSurfaceOverride(next);
+	};
 	const lastViewRequest = useRef(viewRequest);
 	useEffect(() => {
 		if (viewRequest === undefined || viewRequest === lastViewRequest.current) return;
 		lastViewRequest.current = viewRequest;
 		if (initialView) switchTab(initialView);
-	}, [viewRequest, initialView]);
+		if (initialView === "topic") {
+			setTopicSurfaceOverride(null);
+			userAdjustedRef.current = false;
+			setSettled(false);
+			const nextSelected = topic?.selectedUnitId ?? navigation?.active?.unitId ?? navigation?.recommended?.unitId ?? navigation?.choices[0]?.unitId ?? null;
+			setSelectedUnitId(nextSelected);
+			setFocusUnitId(nextSelected);
+		}
+	}, [viewRequest, initialView, topic?.selectedUnitId, navigation]);
 
 	useEffect(() => {
 		if (atFloor) userAdjustedRef.current = false;
 	}, [atFloor]);
 	useEffect(() => {
-		if (!fitSize.w || !fitSize.h) return;
+		if (isTopicListVisible || !fitSize.w || !fitSize.h) return;
 		const previous = laidOutSize.current;
 		laidOutSize.current = fitSize;
 		if (userAdjustedRef.current) {
@@ -809,16 +925,21 @@ export function PlanPopup({
 			if (dx || dy) setView(view => ({ ...view, x: view.x + dx, y: view.y + dy }));
 			return;
 		}
-		setView(fitGraphView(box, fitSize, fitZoom));
+		setView(
+			isTopicTab
+				? branchFocusView(layout, box, fitSize, fitZoom, focusUnitId, POPUP_PAD)
+				: fitGraphView(box, fitSize, fitZoom),
+		);
 		// Enable the transition only AFTER the fit has painted: flipping
 		// settled in the SAME commit lets the browser animate from the
 		// initial top-left zoom:1 state — the fly-in the owner keeps
 		// seeing (round 4's gate wasn't enough; round 7 fix).
 		const raf = requestAnimationFrame(() => setSettled(true));
 		return () => cancelAnimationFrame(raf);
-	}, [fitZoom, fitSize, box]);
+	}, [isTopicListVisible, isTopicTab, layout, fitZoom, fitSize, box, focusUnitId]);
 
 	useEffect(() => {
+		if (isTopicListVisible) return;
 		// Listen on this frame to include the sibling corner X, without
 		// receiving wheel from other covers or portals.
 		const frame = rootRef.current;
@@ -836,7 +957,7 @@ export function PlanPopup({
 		};
 		frame.addEventListener("wheel", onWheel, { passive: false });
 		return () => frame.removeEventListener("wheel", onWheel);
-	}, [fitZoom, box, size]);
+	}, [isTopicListVisible, fitZoom, box, size]);
 
 	// Smooth zoom: the transform eases between states (CSS retargets from the
 	// current computed value, so chained wheel ticks stay fluid). Panning is
@@ -942,6 +1063,13 @@ export function PlanPopup({
 		if (!fitSize.w || !fitSize.h) return;
 		setView(fitGraphView(box, fitSize, fitZoom));
 	};
+	const focusActiveBranch = () => {
+		const target = topic?.currentUnitId ?? navigation?.recommended?.unitId ?? resolvedSelectedUnitId;
+		if (!target || !fitSize.w || !fitSize.h) return;
+		userAdjustedRef.current = false;
+		setFocusUnitId(target);
+		setView(branchFocusView(layout, box, fitSize, fitZoom, target, POPUP_PAD));
+	};
 
 	const disabledTopicNodeIds = useMemo(
 		() => (isTopicTab && topic?.advancingUnitId ? new Set(topic.tree.nodes.map((n) => n.id)) : undefined),
@@ -951,9 +1079,54 @@ export function PlanPopup({
 		? (unitId: string) => {
 				if (Date.now() < suppressClickUntilRef.current) return;
 				if (topic.advancingUnitId) return;
-				topic.onSelectUnit(unitId);
+				setSelectedUnitId(unitId);
 			}
 		: undefined;
+	const handleTopicNodeKeyDown = isTopicTab && topic && shownTree
+		? (unitId: string, e: React.KeyboardEvent<SVGGElement>) => {
+				if (e.key === "Enter" || e.key === " ") {
+					e.preventDefault();
+					e.stopPropagation();
+					if (!isTopicBusy && !e.repeat) {
+						setSelectedUnitId(unitId);
+						// Enter selects a preview. A second explicit press activates
+						// its named action, even with the app's global Tab shortcut.
+						requestAnimationFrame(() => rootRef.current?.querySelector<HTMLButtonElement>('[data-testid="topic-preview-action"]')?.focus?.({ preventScroll: true }));
+					}
+					return;
+				}
+				if (e.key !== "ArrowUp" && e.key !== "ArrowDown" && e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+				e.preventDefault();
+				e.stopPropagation();
+				if (topic.advancingUnitId) return;
+				const orderedIds = navigation?.choices.map((c) => c.unitId);
+				const targetId = arrowTargetUnitId(shownTree.nodes, layout, unitId, e.key, orderedIds);
+				if (!targetId || targetId === unitId) return;
+				setSelectedUnitId(targetId);
+				userAdjustedRef.current = false;
+				setFocusUnitId(targetId);
+				const targetEl = [...(viewportRef.current?.querySelectorAll<SVGGElement>('[data-plan-clickable="true"]') ?? [])]
+					.find((el) => el.getAttribute("data-testid") === `plan-node-${targetId}`);
+				targetEl?.focus?.({ preventScroll: true });
+			}
+		: undefined;
+	const topicNodeLabel = isTopicTab && topic
+		? (unitId: string) => {
+				const choice = choicesById.get(unitId);
+				if (!choice) return topic.tree.nodes.find((n) => n.id === unitId)?.title ?? unitId;
+				return topicNodeAriaLabel(choice, topic.currentUnitId, resolvedSelectedUnitId === unitId);
+			}
+		: undefined;
+	const handleActivateTopicUnit = (unitId: string) => {
+		if (!topic || isTopicBusy) return;
+		const choice = choicesById.get(unitId);
+		if (!choice || choice.unavailable) return;
+		topic.onSelectUnit(unitId, topicChoiceAction(choice, topic.currentUnitId).kind === "open" ? "open" : undefined);
+	};
+	const completedTopicCount = navigation ? navigation.choices.filter((c) => c.state === "complete").length : 0;
+	const canTriggerSplit = Boolean(onSplitRemaining) && !splitReason;
+	const splitDisabled = !canTriggerSplit || splitting;
+	const defaultSplitLabel = <>Split remaining<span data-phone="hide"> into next session</span></>;
 
 	const markerId = useId().replace(/[^a-zA-Z0-9-]/g, "");
 
@@ -968,7 +1141,7 @@ export function PlanPopup({
 					<span data-phone="plan-popup-title" className="min-w-0 truncate text-sm font-medium">{isTopicTab ? topic.title : "The plan"}</span>
 					<span data-phone="hide" className="text-xs text-muted-foreground">
 						{isTopicTab
-							? (topic.advancingUnitId ? "opening session…" : "tap any unit to open or start that session")
+							? (topic.advancingUnitId ? "opening session…" : "select a unit to preview status and next action")
 							: "live — statuses derive from your check outcomes"}
 					</span>
 					<div
@@ -1003,111 +1176,181 @@ export function PlanPopup({
 					</div>
 				</div>
 			)}
-			<div
-				ref={viewportRef}
-				data-testid="plan-popup-viewport"
-				data-plan-viewport=""
-				className={cn(
-					"relative min-h-0 flex-1 touch-none overflow-hidden select-none",
-					atFloor ? "cursor-default" : "cursor-grab",
-				)}
-				onPointerDown={startDrag}
-				onPointerMove={moveDrag}
-				onPointerUp={endDrag}
-				onPointerCancel={endDrag}
-			>
-				{shownTree ? (
-					<>
-						<div
-							className="absolute top-0 left-0 origin-top-left"
-							style={{
-								transform: `translate(${view.x}px, ${view.y}px) scale(${view.zoom})`,
-								// Hidden until the first fit has APPLIED — the fit runs in an
-								// effect (after paint), so an opacity-gated chart can never flash
-								// at the initial top-left zoom:1 state (same fix as the mermaid
-								// overlay; transition-gating alone didn't hide the fly-in the
-								// owner kept seeing in rounds 4–7).
-								opacity: settled ? 1 : 0,
-								transition:
-									panning || !settled
-										? "none"
-										: "transform 180ms ease-out, opacity 160ms ease-out",
-							}}
-						>
-							<PlanDiagram
-								layout={plan.layout}
-								nodes={shownTree.nodes}
-								edges={shownTree.edges}
-								statusOf={shownStatusOf}
-								glowId={shownGlowId}
-								markerId={markerId}
-								pad={POPUP_PAD}
-								nodeLink={isTopicTab ? undefined : nodeLink}
-								onNodeClick={isTopicTab ? undefined : clickNode}
-								naturalSize
-								onTopicNodeClick={handleTopicNodeClick}
-								disabledNodeIds={disabledTopicNodeIds}
-							/>
-						</div>
-						<PlanLayoutProbe probe={plan.probe} />
-						<div data-phone="plan-popup-foot" className="pointer-events-none absolute inset-x-2 bottom-2 flex flex-wrap items-end justify-between gap-2">
-							{activeTab === "session" && onSplitRemaining ? (
-								<button
-									type="button"
-									data-testid="plan-split-remaining"
-									disabled={splitting}
-									onClick={onSplitRemaining}
-									className="pointer-events-auto flex min-w-0 cursor-pointer items-center gap-1.5 rounded-md border border-border/70 bg-card/85 px-2.5 py-1 font-ui text-xs text-foreground backdrop-blur transition-colors hover:bg-accent disabled:cursor-default disabled:opacity-40"
+			{isTopicTab && navigation && (
+				<TopicViewBar
+					surface={topicSurface}
+					completedCount={completedTopicCount}
+					totalCount={navigation.choices.length}
+					topicComplete={navigation.complete}
+					busy={isTopicBusy}
+					onChangeSurface={switchTopicSurface}
+				/>
+			)}
+			{isTopicListVisible && navigation && topic ? (
+				<TopicChoicesList
+					navigation={navigation}
+					activeUnitId={topic.currentUnitId}
+					selectedUnitId={resolvedSelectedUnitId}
+					busy={topic.busy}
+					advancingUnitId={topic.advancingUnitId}
+					onSelectPreview={setSelectedUnitId}
+					onAction={handleActivateTopicUnit}
+				/>
+			) : (
+				<>
+					<div
+						ref={viewportRef}
+						data-testid="plan-popup-viewport"
+						data-plan-viewport=""
+						className={cn(
+							"relative min-h-0 flex-1 touch-none overflow-hidden select-none",
+							atFloor ? "cursor-default" : "cursor-grab",
+						)}
+						onPointerDown={startDrag}
+						onPointerMove={moveDrag}
+						onPointerUp={endDrag}
+						onPointerCancel={endDrag}
+					>
+						{shownTree ? (
+							<>
+								<div
+									className="absolute top-0 left-0 origin-top-left"
+									style={{
+										transform: `translate(${view.x}px, ${view.y}px) scale(${view.zoom})`,
+										// Hidden until the first fit has APPLIED — the fit runs in an
+										// effect (after paint), so an opacity-gated chart can never flash
+										// at the initial top-left zoom:1 state (same fix as the mermaid
+										// overlay; transition-gating alone didn't hide the fly-in the
+										// owner kept seeing in rounds 4–7).
+										opacity: settled ? 1 : 0,
+										transition:
+											panning || !settled
+												? "none"
+												: "transform 180ms ease-out, opacity 160ms ease-out",
+									}}
 								>
-									<ScissorsIcon className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
-									<span className="truncate">
-										{splitting ? "Splitting…" : <>Split remaining<span data-phone="hide"> into next session</span></>}
-									</span>
-								</button>
-							) : (
-								<span data-phone="hide" className="min-w-0 text-xs text-muted-foreground/60">Drag to pan · scroll to zoom</span>
-							)}
-							<div className="ml-auto flex max-w-full flex-wrap justify-end gap-1">
-								<Hint label="Zoom out" side="bottom">
-									<button
-										type="button"
-										aria-label="Zoom out"
-										onClick={() => stepZoom(1 / 1.25)}
-										className="pointer-events-auto flex size-7 items-center justify-center rounded-md border border-border/70 bg-card/80 text-muted-foreground backdrop-blur transition-colors hover:bg-accent hover:text-foreground"
-									>
-										<MinusIcon className="size-3.5" />
-									</button>
-								</Hint>
-								<Hint label="Fit plan to screen" side="bottom">
-									<button
-										type="button"
-										aria-label="Fit plan to screen"
-										onClick={fitView}
-										data-testid="plan-popup-fit"
-										className="pointer-events-auto flex size-7 items-center justify-center rounded-md border border-border/70 bg-card/80 text-muted-foreground backdrop-blur transition-colors hover:bg-accent hover:text-foreground"
-									>
-										<MaximizeIcon className="size-3.5" />
-									</button>
-								</Hint>
-								<Hint label="Zoom in" side="bottom">
-									<button
-										type="button"
-										aria-label="Zoom in"
-										onClick={() => stepZoom(1.25)}
-										className="pointer-events-auto flex size-7 items-center justify-center rounded-md border border-border/70 bg-card/80 text-muted-foreground backdrop-blur transition-colors hover:bg-accent hover:text-foreground"
-									>
-										<PlusIcon className="size-3.5" />
-									</button>
-								</Hint>
+									<PlanDiagram
+										layout={plan.layout}
+										nodes={shownTree.nodes}
+										edges={shownTree.edges}
+										statusOf={shownStatusOf}
+										glowId={shownGlowId}
+										markerId={markerId}
+										pad={POPUP_PAD}
+										nodeLink={isTopicTab ? undefined : nodeLink}
+										onNodeClick={isTopicTab ? undefined : clickNode}
+										naturalSize
+										onTopicNodeClick={handleTopicNodeClick}
+										onTopicNodeKeyDown={handleTopicNodeKeyDown}
+										topicNodeLabel={topicNodeLabel}
+										selectedNodeId={isTopicTab ? resolvedSelectedUnitId : undefined}
+										focusableNodeId={isTopicTab ? (resolvedSelectedUnitId ?? shownGlowId ?? shownTree.nodes[0]?.id ?? null) : undefined}
+										disabledNodeIds={disabledTopicNodeIds}
+									/>
+								</div>
+								<PlanLayoutProbe probe={plan.probe} />
+								<div data-phone="plan-popup-foot" className="pointer-events-none absolute inset-x-2 bottom-2 flex flex-wrap items-end justify-between gap-2">
+									{showSplitControl ? (
+										<div className="pointer-events-auto flex min-w-0 max-w-full flex-col items-start gap-1">
+											<button
+												type="button"
+												data-testid="plan-split-remaining"
+												disabled={splitDisabled}
+												aria-disabled={splitDisabled || undefined}
+												aria-describedby={splitReason ? splitReasonId : undefined}
+												onClick={() => {
+													if (!splitDisabled) onSplitRemaining?.();
+												}}
+												className="flex min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-md border border-border/70 bg-card/85 px-2.5 py-1.5 text-left font-ui text-xs text-foreground backdrop-blur transition-colors hover:bg-accent disabled:cursor-default disabled:opacity-55"
+											>
+												<ScissorsIcon className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+												<span className={splitLabel ? "min-w-0 whitespace-normal break-words leading-tight" : "truncate"}>
+													{splitting ? "Splitting…" : (splitLabel ?? defaultSplitLabel)}
+												</span>
+											</button>
+											{splitReason && (
+												<span
+													id={splitReasonId}
+													data-testid="plan-split-reason"
+													className="max-w-full rounded bg-card/90 px-1.5 py-0.5 text-xs text-muted-foreground break-words backdrop-blur"
+												>
+													{splitReason}
+												</span>
+											)}
+										</div>
+									) : (
+										<span data-phone="hide" className="min-w-0 text-xs text-muted-foreground/60">
+											{isTopicTab ? "Arrow keys or tap to preview · drag to pan · scroll to zoom" : "Drag to pan · scroll to zoom"}
+										</span>
+									)}
+									<div className="ml-auto flex max-w-full flex-wrap justify-end gap-1">
+										{isTopicTab && (
+											<Hint label="Center active branch" side="bottom">
+												<button
+													type="button"
+													aria-label="Center active branch"
+													onClick={focusActiveBranch}
+													data-testid="plan-popup-focus-active"
+													className="pointer-events-auto flex size-7 items-center justify-center rounded-md border border-border/70 bg-card/80 text-muted-foreground backdrop-blur transition-colors hover:bg-accent hover:text-foreground"
+												>
+													<CrosshairIcon className="size-3.5" />
+												</button>
+											</Hint>
+										)}
+										<Hint label="Zoom out" side="bottom">
+											<button
+												type="button"
+												aria-label="Zoom out"
+												onClick={() => stepZoom(1 / 1.25)}
+												className="pointer-events-auto flex size-7 items-center justify-center rounded-md border border-border/70 bg-card/80 text-muted-foreground backdrop-blur transition-colors hover:bg-accent hover:text-foreground"
+											>
+												<MinusIcon className="size-3.5" />
+											</button>
+										</Hint>
+										<Hint label="Fit plan to screen" side="bottom">
+											<button
+												type="button"
+												aria-label="Fit plan to screen"
+												onClick={fitView}
+												data-testid="plan-popup-fit"
+												className="pointer-events-auto flex size-7 items-center justify-center rounded-md border border-border/70 bg-card/80 text-muted-foreground backdrop-blur transition-colors hover:bg-accent hover:text-foreground"
+											>
+												<MaximizeIcon className="size-3.5" />
+											</button>
+										</Hint>
+										<Hint label="Zoom in" side="bottom">
+											<button
+												type="button"
+												aria-label="Zoom in"
+												onClick={() => stepZoom(1.25)}
+												className="pointer-events-auto flex size-7 items-center justify-center rounded-md border border-border/70 bg-card/80 text-muted-foreground backdrop-blur transition-colors hover:bg-accent hover:text-foreground"
+											>
+												<PlusIcon className="size-3.5" />
+											</button>
+										</Hint>
+									</div>
+								</div>
+							</>
+						) : (
+							<div className="flex h-full items-center justify-center text-sm text-muted-foreground">
+								No plan in this session yet.
 							</div>
-						</div>
-					</>
-				) : (
-					<div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-						No plan in this session yet.
+						)}
 					</div>
-				)}
-			</div>
+					{isTopicTab && topic && navigation && selectedChoice && (
+						<TopicUnitPreview
+							choice={selectedChoice}
+							activeUnitId={topic.currentUnitId}
+							isCurrent={selectedChoice.unitId === (navigation.active?.unitId ?? topic.currentUnitId)}
+							isRecommended={selectedChoice.unitId === navigation.recommended?.unitId}
+							reason={selectedChoice.unitId === navigation.recommended?.unitId ? navigation.reason : undefined}
+							busy={topic.busy}
+							advancingUnitId={topic.advancingUnitId}
+							onAction={handleActivateTopicUnit}
+						/>
+					)}
+				</>
+			)}
 		</PageSurfaceFrame>
 		</InteractionLayerOwner.Provider>
 	);

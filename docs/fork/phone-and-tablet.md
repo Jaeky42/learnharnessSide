@@ -1,5 +1,7 @@
 # Phone and tablet: layouts, touch and typing, the home-screen app
 
+The [multi-session map](multi-session-topics.md) opens as a list below 640 px in a browser. `app/phone.css` keeps the unit counter visible and sets 44 px touch targets. `app/topic-touch.css` keeps those targets on wider touch browsers with the desktop graph. Both exclude Electron. The keyboard hides the split suggestion while the manual action remains in the plan menu.
+
 ## When it applies, and tablets
 
 - Screens narrower than **640 px, in a browser only**. The desktop app never shows the phone layout (its window can't go below 640 px, and the rules also exclude the Electron shell, so UI zoom can't trigger it).

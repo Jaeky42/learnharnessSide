@@ -120,6 +120,7 @@ import "./sync/local-work.ts";
 import "./sync/autostart.ts";
 export { cloudStatusResponse, cloudActionResponse } from "./sync/cloud-http.ts";
 // FORK (multi-session topics): topic coordinator, runtime instructions, and unit/split session advancement.
+export { readChatTopic } from "./topic-context.ts";
 export {
 	advanceTopicSession,
 	TopicAdvanceError,

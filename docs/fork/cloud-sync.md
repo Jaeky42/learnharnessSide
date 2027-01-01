@@ -65,10 +65,20 @@ Graph extraction, research, compaction and visuals run on **whichever device hol
 | `themes/<id>.json` (imported themes; never the built-in ones) | Whole file per theme | Item by item, one theme each, latest change wins; removing one removes it on both ("Appearance is per device" below) |
 | `core-plugin-data/flashcards/flashcards.json` (Flashcards' library; since Flashcards sync) | Whole-file rewrite by the plugin | Item by item, latest change wins per item; schedules never travel and are worked out again from the combined reviews (see "Flashcards sync" below) |
 | The other plugins' data, which plugins are on, Flashcards' model choice and its uploaded files' text | Per device | Never synced |
-| `notes/settings.json` (vault path), `notes/pending/` | Per device | Never synced |
+| `notes/settings.json`, `notes/pending/`, `notes/session-vaults.json`, `notes/topics/` | Per device | Vault identity, offline drafts and local topic defaults stay on the device |
 | `obsidian-sync.json` (the server's Obsidian sync record) | Per device | Never synced |
 | `auth.json`, subscription credentials, model caches, `model-catalog.json` (upstream's saved remote model catalog, "Refresh model catalog" in Settings → Agent) | Per device | Never synced |
 | `sync/` (sync's own state on each side) | Per device | Never synced |
+
+### Multi-session topics
+
+Protocol 3 keeps the topic name, unit graph and stored assignments in the existing folder item. A successful completion travels with the lesson’s transcript. Each reader derives the effective assignments and counts from the current graph and matching session links. A rename can win the folder update while the lesson keeps its progress. A sidebar move alone never changes membership.
+
+For duplicate attempts, prefer a lesson with work over an untouched seed, then the mapped attempt, then the earliest creation time and chat ID. Keep both transcripts readable and count the unit once. Compatible older completion flags still count unless newer evidence reopens the lesson. An unreadable lesson stays unavailable. It cannot unlock dependents or be replaced just because its file is inaccessible.
+
+Local deletion detaches the deleted attempt after a successful unlink. During the server’s map exchange, confirmed session tombstones remove stale assignments and their completion flags from the winning folder value while preserving the edit’s timestamp. A later restart begins unassessed. Starting, splitting, editing or deleting a lesson must respect ownership and a release already in progress.
+
+Offline devices can create separate attempts. Incompatible edits to the graph still follow the folder’s last-writer rule. Display reads do not reconcile files on disk. See [multi-session topics](multi-session-topics.md) and the paired cases in `tests/topic-sync-deletion.test.ts`.
 
 ### Graph sync
 

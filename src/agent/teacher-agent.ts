@@ -41,7 +41,7 @@ import type { PluginToolContext } from "../core/plugins.ts";
 import { toLlmMessages, nativeInputCause, PRACTICE_PROBLEM_TOOL } from "../core/native-messages.ts";
 import type { ChatGPTRequestCycle } from "./chatgpt-request-cycle.ts";
 import { usageWasAdmitted } from "./subscription-request-cycle.ts";
-import { PluginQuestionLedger, type NativePluginQuestionContribution } from "./plugin-question-tools.ts";
+import { PluginQuestionLedger, pluginQuestionLedgerFor, type NativePluginQuestionContribution } from "./plugin-question-tools.ts";
 
 /**
  * The two teaching-side agents (docs/archive/probe-teach-split.md): the PROBER and
@@ -505,10 +505,34 @@ export function createTeacherAgent(
 	ctx?: TeacherToolContext,
 	opts: AgentBuildOptions = {},
 ) {
-	const tools = opts.tools ?? (ctx ? createTeacherTools(ctx, opts.toolToggles) : bareQuestionTools());
-	return baseAgentOptions("teacher", opts, Object.values(tools), ctx
+	// FORK (multi-session topics): feedback is in the live loop before the
+	// handler persists the turn. Only the current run can supply that suffix.
+	// Exclude synthetic leading system messages so prefix aligns with non-system history.
+	const isNonSystem = (message: AgentMessage) => (message as { role?: string }).role !== "system";
+	const prefix = (opts.messages ?? []).filter(isNonSystem).length;
+	const topic = ctx?.topic;
+	const toolContext = ctx && topic ? {
+		...ctx,
+		topic: {
+			initOrUpdateTopicPlan: topic.initOrUpdateTopicPlan,
+			completeCurrentUnit: (input: Parameters<typeof topic.completeCurrentUnit>[0]) => {
+				const rawTurnMessages = agent.state.messages.filter(isNonSystem).slice(prefix);
+				const ledger = pluginQuestionLedgerFor(agent);
+				const turnMessages = ledger ? ledger.settled(rawTurnMessages, rawTurnMessages) : rawTurnMessages;
+				const activePluginQuestionTools = ledger ? ledger.tools.map((tool) => tool.name) : undefined;
+				return topic.completeCurrentUnit({
+					...input,
+					turnMessages,
+					...(activePluginQuestionTools?.length ? { activePluginQuestionTools } : {}),
+				});
+			},
+		},
+	} : ctx;
+	const tools = opts.tools ?? (toolContext ? createTeacherTools(toolContext, opts.toolToggles) : bareQuestionTools());
+	const agent: Agent = baseAgentOptions("teacher", opts, Object.values(tools), ctx
 		? nodeId => ctx.chatStore.getChat(ctx.chatId)?.tree?.nodes.some(node => node.id === nodeId) ?? false
 		: undefined);
+	return agent;
 }
 
 /** The bare teach question set (tests, bare agents): quiz with the shared

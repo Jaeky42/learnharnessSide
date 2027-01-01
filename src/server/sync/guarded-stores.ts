@@ -15,6 +15,8 @@
 
 import type { ChatStore, JobStore } from "../../core/ports.ts";
 import { HELD_ELSEWHERE_MESSAGE } from "../../core/sync/sessions.ts";
+// FORK (multi-session topics)
+import { buildTopicLearningCacheEntry } from "../../core/topic-view.ts";
 
 function dropped(what: string, chatId: string): void {
 	console.warn(`[LearnHarness] sync: ${what} for a session another device holds was not saved (${chatId}).`);
@@ -32,6 +34,8 @@ export function guardChatStore(inner: ChatStore, holds: (chatId: string) => bool
 	};
 	return {
 		createChat: (title, kind) => inner.createChat(title, kind),
+		// FORK (multi-session topics): like createChat, allocates a fresh local ID.
+		createTopicChat: inner.createTopicChat && ((title, seed) => inner.createTopicChat!(title, seed)),
 		getChat: (id) => inner.getChat(id),
 		saveAntigravityResume(id, reference) {
 			// Native ACP resume barriers must fail closed when the lease is not held,
@@ -39,7 +43,7 @@ export function guardChatStore(inner: ChatStore, holds: (chatId: string) => bool
 			if (held("a native resume reference", id)) throw new Error(HELD_ELSEWHERE_MESSAGE);
 			inner.saveAntigravityResume(id, reference);
 		},
-		listChats: (projectMessages) => inner.listChats(projectMessages),
+		listChats: (projectMessages, excludeId) => inner.listChats(projectMessages, excludeId),
 		saveMessages(id, messages, options) {
 			if (held("a transcript", id)) {
 				if (options?.nativeSettlement) throw new Error(HELD_ELSEWHERE_MESSAGE);
@@ -85,6 +89,12 @@ export function guardChatStore(inner: ChatStore, holds: (chatId: string) => bool
 			inner.saveSideAntigravityResume(id, thread, expected, reference, messages);
 		},
 		saveTopicLink(id, topicLink) { if (!held("a topic link", id)) inner.saveTopicLink?.(id, topicLink); },
+		// FORK (multi-session topics): read-only internal learning entry always passes.
+		getTopicLearningEntry(id, carriedPlan) {
+			if (inner.getTopicLearningEntry) return inner.getTopicLearningEntry(id, carriedPlan);
+			const record = inner.getChat(id);
+			return record ? buildTopicLearningCacheEntry(carriedPlan ? { ...record, tree: carriedPlan } : record) : null;
+		},
 	};
 }
 

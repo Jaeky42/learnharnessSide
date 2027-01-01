@@ -1,0 +1,15 @@
+/* FORK (multi-session topics): keep desktop map layout on touch tablets.
+   The phone has its own compact strip and list in phone.css. */
+@media (any-pointer: coarse) and (min-width: 640px) {
+	html:not(.lh-electron) :is(
+		[data-phone="topic-strip"],
+		[data-phone="topic-view-bar"],
+		[data-phone="topic-preview"],
+		[data-phone="plan-popup-tabs"],
+		[data-phone="plan-popup-foot"],
+		[data-phone="topic-next-actions"]
+	) button {
+		min-height: 2.75rem;
+		min-width: 2.75rem;
+	}
+}

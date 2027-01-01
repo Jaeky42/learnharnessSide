@@ -47,6 +47,7 @@ import {
 } from "../core/index.ts";
 import { emit } from "../core/events.ts";
 import type { ChatStore } from "../core/ports.ts";
+import { topicModelHistory } from "./topic-projection.ts"; // FORK (multi-session topics)
 import type { PiEngine } from "../agent/models.ts";
 import { runSubagent } from "../agent/subagents/pi-run.ts";
 import { ANTIGRAVITY_PROVIDER } from "../agent/antigravity/constants.ts";
@@ -192,7 +193,9 @@ async function compact(deps: CompactionDeps, chatId: string): Promise<void> {
 	if (isTurnRunning(chatId)) return;
 	const record = deps.chatStore.getChat(chatId);
 	if (!record) return;
-	const messages = record.messages;
+	// FORK (multi-session topics): redact before serialization, including on
+	// chained compaction. Only the new marker is appended to stored history.
+	const { messages, summaryPrefix } = topicModelHistory(record.messages);
 	const model = deps.includeReasoning ? deps.engine.model : undefined;
 	const tokensBefore = projectedContextTokens(deps.projectMessages?.(record) ?? messages, deps.systemPromptTokens, model);
 	if (tokensBefore <= deps.thresholdTokens) return; // settled beneath while we waited
@@ -260,7 +263,7 @@ async function compact(deps: CompactionDeps, chatId: string): Promise<void> {
 			model: deps.modelId,
 			at: new Date().toISOString(),
 		};
-		const marker = newCompactionMarker(trimmed, details);
+		const marker = newCompactionMarker(summaryPrefix + trimmed, details);
 		// Re-read: the learner may skip or toggle while the summary runs.
 		// The marker goes where the summarized chat ended, so the result
 		// matches compacting first and acting after (#518).

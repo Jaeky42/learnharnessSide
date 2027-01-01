@@ -1,13 +1,14 @@
 /**
  * FORK (multi-session topics): server-side Topic coordinator, non-blocking tail
- * extraction flush, unit/split session handoff service, shared private Obsidian
- * Notes home-folder wiring, and dynamic per-turn runtime prompt context.
+ * extraction flush, unit/split session handoff service, and shared private
+ * Obsidian Notes home-folder wiring.
  */
 
 import type { ExtractionPipeline } from "../agent/subagents/extraction.ts";
 import type { TopicToolCoordinator } from "../agent/tools/topic.ts";
 import type {
 	ChatRecord,
+	ChatTopicLink,
 	PlanTree,
 	TopicAdvanceRequest,
 	TopicAdvanceResponse,
@@ -15,31 +16,38 @@ import type {
 	TopicPlanToolDetails,
 	TopicUnitCompleteDetails,
 } from "../core/contracts.ts";
-import { derivedNodeStatus, derivePlanStatusesLh } from "../core/contracts/plan.ts";
+import { buildTopicLearningRecord } from "../core/topic-learning.ts";
+import { SEND_TO_USER_TOOL, type LhMessage } from "../core/native-messages.ts";
+import { readPluginQuestionMessageAnnotation } from "../core/plugin-questions.ts";
 import { coverageOf } from "../core/coverage.ts";
-import { hasUnresolvedQuestion } from "../core/native-messages.ts";
-import { isValidName } from "../core/notes.ts";
-import { phaseAt3Lh } from "../core/phases.ts";
 import { createTree } from "../core/plan-tree.ts";
-import type { ChatStore, GraphStore, SettingsStore, SourceOrganizationStore } from "../core/ports.ts";
+import type { ChatStore, GraphStore, SettingsStore, SourceOrganizationStore, TopicChatSeed } from "../core/ports.ts";
 import { ModelsNotConfiguredError, ProviderKeyMissingError } from "../core/settings.ts";
 import { extractionEnabled, resolveSettings } from "../core/settings-resolution.ts";
-import { placementOf, type SourceOrganization } from "../core/source-organization.ts";
+import { placementOf, type SourceFolder } from "../core/source-organization.ts";
+import { topicSeedId, type TopicView } from "../core/topic-navigation.ts";
+import { deriveTopicProgress } from "../core/topic-progress.ts";
 import {
-	adjacentTopicUnits,
-	buildPedagogicalHandoffBrief,
 	buildTopicSeedMessages,
-	deriveTopicUnitStatuses,
 	insertSplitContinuationUnit,
 	nextReadyTopicUnits,
-	splitRemainingPlanTree,
 	topologicalUnitOrder,
+	topicSplitPreview,
 	unitOrderMap,
 } from "../core/topic.ts";
-import { NotesError, notesStore, type NotesStore } from "../store/notes.ts";
+import { notesStore } from "../store/notes.ts";
 import { extraction as defaultExtraction } from "./chat-handler.ts";
+import { compactionInFlight } from "./compaction.ts";
 import { stores } from "./stores.ts";
+import { holdsSession as defaultHoldsSession, releasingSession as defaultReleasingSession } from "./sync/engine.ts";
+import { topicHandoff } from "./topic-context.ts";
+import { ensureTopicNotesHome, type TopicNotesPort } from "./topic-notes.ts";
+import { resolveTopicEvidence, resolveTopicView } from "./topic-view.ts";
 import { isTurnRunning as defaultIsTurnRunning } from "./turn-liveness.ts";
+import { recordedTurnMessages } from "./turn-service.ts";
+
+export { buildTopicRuntimeInstruction } from "./topic-context.ts";
+export type { TopicNotesPort } from "./topic-notes.ts";
 
 export class TopicAdvanceError extends Error {
 	readonly status: 400 | 404 | 409;
@@ -51,8 +59,6 @@ export class TopicAdvanceError extends Error {
 	}
 }
 
-export type TopicNotesPort = Pick<NotesStore, "getHome" | "setHome" | "tree" | "createFolder">;
-
 export interface TopicServiceDeps {
 	chatStore?: ChatStore;
 	sourceOrganizationStore?: SourceOrganizationStore;
@@ -60,6 +66,8 @@ export interface TopicServiceDeps {
 	settingsStore?: SettingsStore;
 	notes?: TopicNotesPort;
 	isTurnRunning?: (chatId: string) => boolean;
+	holdsSession?: (chatId: string) => boolean;
+	releasingSession?: (chatId: string) => boolean;
 	extraction?: ExtractionPipeline;
 	allowTailExtractionInTest?: boolean;
 }
@@ -73,77 +81,120 @@ function makeFolderId(existing: ReadonlyArray<{ id: string }>): string {
 	return id;
 }
 
-function sanitizeTopicNotesFolderName(title: string): string {
-	const cleaned = title
-		.replace(/[\\/:*?"<>|#^[\]\u0000-\u001f]+/g, " ")
-		.replace(/\s+/g, " ")
-		.trim()
-		.replace(/^\.+/, "")
-		.replace(/[. ]+$/, "")
-		.slice(0, 120)
-		.replace(/[. ]+$/, "")
-		.trim();
-	return cleaned && isValidName(cleaned) ? cleaned : "Topic Notes";
-}
-
-function ensureSharedTopicNotesHome(chatId: string, topicTitle: string, notes: TopicNotesPort): string | null {
-	try {
-		const existing = notes.getHome(chatId);
-		if (existing) return existing;
-		const st = notes.tree().status;
-		if (!st.configured || !st.available) return null;
-		const safeFolderName = sanitizeTopicNotesFolderName(topicTitle);
-		try {
-			notes.createFolder("", safeFolderName);
-		} catch (err) {
-			if (!(err instanceof NotesError && err.status === 409)) throw err;
-		}
-		notes.setHome(chatId, safeFolderName);
-		return safeFolderName;
-	} catch {
-		return null;
-	}
-}
-
-function propagateTopicNotesHome(
-	sourceChatId: string,
-	nextChatId: string,
-	topicTitle: string,
-	notes: TopicNotesPort,
-): void {
-	try {
-		const home = notes.getHome(sourceChatId) ?? ensureSharedTopicNotesHome(sourceChatId, topicTitle, notes);
-		if (home) notes.setHome(nextChatId, home);
-	} catch {
-		// Best-effort: never fail session advancement if vault is unreachable.
-	}
-}
-
-function inheritChatSettings(
-	chatStore: ChatStore,
+function resolveInheritedSettings(
 	settingsStore: SettingsStore,
-	targetChatId: string,
 	sourceRecord: ChatRecord,
-): void {
+): ChatRecord["settings"] {
 	if (sourceRecord.settings) {
-		chatStore.saveSettings(targetChatId, structuredClone(sourceRecord.settings));
-		return;
+		return structuredClone(sourceRecord.settings);
 	}
 	const strong = settingsStore.readSettings()?.models?.strong;
 	if (strong?.model) {
-		chatStore.saveSettings(targetChatId, {
+		return {
 			model: { provider: strong.model.provider, id: strong.model.id },
 			thinkingLevel: strong.thinkingLevel,
-		});
+		};
 	}
+	return undefined;
+}
+
+function sameSettings(a: ChatRecord["settings"], b: ChatRecord["settings"]): boolean {
+	if (!a && !b) return true;
+	if (!a || !b) return false;
+	return (
+		a.model?.provider === b.model?.provider &&
+		a.model?.id === b.model?.id &&
+		a.thinkingLevel === b.thinkingLevel
+	);
+}
+
+function samePlanTree(a: PlanTree | undefined, b: PlanTree): boolean {
+	if (!a || a.version !== b.version) return false;
+	if (a.nodes.length !== b.nodes.length || a.edges.length !== b.edges.length) return false;
+	for (let i = 0; i < b.nodes.length; i++) {
+		const an = a.nodes[i]!;
+		const bn = b.nodes[i]!;
+		if (an.id !== bn.id || an.title !== bn.title || an.summary !== bn.summary) return false;
+	}
+	for (let i = 0; i < b.edges.length; i++) {
+		const ae = a.edges[i]!;
+		const be = b.edges[i]!;
+		if (ae.from !== be.from || ae.to !== be.to) return false;
+	}
+	return true;
+}
+
+function createDestinationChat(chatStore: ChatStore, title: string, expected: TopicChatSeed): ChatRecord {
+	let chatId: string;
+	if (chatStore.createTopicChat) {
+		chatId = chatStore.createTopicChat(title, structuredClone(expected)).id;
+	} else {
+		// Older adapters commit each field separately. Verify before linking either way.
+		chatId = chatStore.createChat(title).id;
+		if (expected.settings) chatStore.saveSettings(chatId, structuredClone(expected.settings));
+		chatStore.saveMessages(chatId, expected.messages);
+		if (expected.tree) chatStore.saveTree(chatId, expected.tree);
+		chatStore.saveTopicLink?.(chatId, expected.topicLink);
+	}
+	const dest = chatStore.getChat(chatId);
+	if (!dest) {
+		throw new Error(`Destination session "${chatId}" could not be verified after creation.`);
+	}
+	if (!sameSettings(dest.settings, expected.settings)) {
+		throw new Error(`Destination session "${chatId}" settings did not match after save.`);
+	}
+	if (topicSeedId(dest.messages) === undefined || dest.messages.length !== expected.messages.length) {
+		throw new Error(`Destination session "${chatId}" synthetic seed messages did not verify.`);
+	}
+	if (expected.tree && !samePlanTree(dest.tree, expected.tree)) {
+		throw new Error(`Destination session "${chatId}" plan tree did not match after save.`);
+	}
+	const link = dest.topicLink;
+	const exp = expected.topicLink;
+	if (
+		!link ||
+		link.folderId !== exp.folderId ||
+		link.unitId !== exp.unitId ||
+		link.order !== exp.order ||
+		link.spawnMode !== exp.spawnMode ||
+		link.previousChatId !== exp.previousChatId ||
+		link.handoffBrief !== exp.handoffBrief
+	) {
+		throw new Error(`Destination session "${chatId}" topic link did not match after save.`);
+	}
+	return dest;
+}
+
+function hasCompatibleTopicLink(record: ChatRecord, folderId: string, unitId: string): boolean {
+	return (
+		record.kind !== "practice" &&
+		record.topicLink?.folderId === folderId &&
+		record.topicLink?.unitId === unitId
+	);
+}
+
+function unitOpeningPrompt(
+	unitOrder: number,
+	unitTitle: string,
+	existing?: ChatRecord,
+): string {
+	if (existing?.topicLink?.spawnMode === "split" && existing.tree?.nodes[0]) {
+		return `Continue teaching directly from the carried-over plan, starting with "${existing.tree.nodes[0].title}".`;
+	}
+	return `Let's plan and begin Unit ${unitOrder}: ${unitTitle}.`;
 }
 
 /**
  * Non-blocking tail extraction flush on unit/split session transition:
  * mirrors `triggerExtraction` in `turn-service.ts`, except triggers whenever
  * `uncoveredTokens > 0` (so `< 4,096` tail prose still enters the knowledge map).
+ * Pass `knownRecord` to avoid re-reading the source chat from disk.
  */
-export function flushTailExtraction(chatId: string, deps?: TopicServiceDeps): void {
+export function flushTailExtraction(
+	chatId: string,
+	deps?: TopicServiceDeps,
+	knownRecord?: ChatRecord,
+): void {
 	if (process.env.NODE_ENV === "test" && !deps?.allowTailExtractionInTest) return;
 	try {
 		const chatStore = deps?.chatStore ?? stores.chatStore;
@@ -151,7 +202,7 @@ export function flushTailExtraction(chatId: string, deps?: TopicServiceDeps): vo
 		const settingsStore = deps?.settingsStore ?? stores.settingsStore;
 		const effective = resolveSettings(settingsStore.readSettings());
 		if (!extractionEnabled(effective.graph)) return;
-		const record = chatStore.getChat(chatId);
+		const record = knownRecord && knownRecord.id === chatId ? knownRecord : chatStore.getChat(chatId);
 		if (!record || record.kind === "practice") return;
 		const covered = coverageOf(record.messages, graphStore.readCoverage(), chatId);
 		if (covered.uncoveredTokens <= 0) return;
@@ -176,11 +227,98 @@ export function flushTailExtraction(chatId: string, deps?: TopicServiceDeps): vo
 	}
 }
 
-export function createTopicToolCoordinator(deps?: {
-	chatStore?: ChatStore;
-	sourceOrganizationStore?: SourceOrganizationStore;
-	notes?: TopicNotesPort;
-}): TopicToolCoordinator {
+function canWriteSession(deps: TopicServiceDeps | undefined, id: string) {
+	return (deps?.holdsSession ?? defaultHoldsSession)(id) && !(deps?.releasingSession ?? defaultReleasingSession)(id);
+}
+
+// An unavailable lesson is unknown. Keep its stored flags across changes to
+// other units, but never use them to unlock prerequisites while it is missing.
+function topicForWrite(stored: TopicMeta, view: TopicView): TopicMeta {
+	const topic = structuredClone(view.folder.topic);
+	for (const id of view.unavailable) {
+		if (stored.completedUnitIds.includes(id)) topic.completedUnitIds.push(id);
+	}
+	return topic;
+}
+
+// A streamed output tool request is not evidence that the learner received
+// feedback. Require its successful result before counting it inside a turn.
+function liveEvidence(messages: Parameters<typeof recordedTurnMessages>[0]) {
+	const suffix = recordedTurnMessages(messages);
+	const delivered = new Set(suffix.flatMap(message =>
+		message.role === "toolResult" && !message.isError && message.toolName === SEND_TO_USER_TOOL ? [message.toolCallId] : []));
+	return suffix.map(message => message.role === "assistant" ? {
+		...message,
+		// Preserve content indices so canonical lhQuestions annotations remain aligned.
+		content: message.content.map(block =>
+			block.type !== "toolCall" || block.name !== SEND_TO_USER_TOOL || delivered.has(block.id)
+				? block
+				: { type: "thinking" as const, thinking: "" }),
+	} : message);
+}
+
+// A plugin question call later in the same assistant response has not run yet,
+// so canonical ledger transformation can only mark it as an attempt. Any active
+// registered plugin question call in this turn without a settled toolResult
+// blocks premature completion until it fails validation or is posed and resolved.
+function hasPendingPluginQuestionCall(
+	messages: readonly LhMessage[],
+	activePluginQuestionTools: readonly string[] | undefined,
+): boolean {
+	if (!activePluginQuestionTools || activePluginQuestionTools.length === 0) return false;
+	const activeNames = new Set(activePluginQuestionTools);
+	const toolResultsByCallId = new Map<string, Array<{ index: number; toolName: string }>>();
+	const callOwners = new Map<string, number[]>();
+	for (let i = 0; i < messages.length; i++) {
+		const message = messages[i]!;
+		if (message.role === "toolResult") {
+			const list = toolResultsByCallId.get(message.toolCallId);
+			if (list) list.push({ index: i, toolName: message.toolName });
+			else toolResultsByCallId.set(message.toolCallId, [{ index: i, toolName: message.toolName }]);
+		} else if (message.role === "assistant" && Array.isArray(message.content)) {
+			for (const block of message.content) {
+				if (block.type !== "toolCall") continue;
+				const owners = callOwners.get(block.id);
+				if (owners) owners.push(i);
+				else callOwners.set(block.id, [i]);
+			}
+		}
+	}
+	const consumed = new Set<number>();
+	for (let mi = 0; mi < messages.length; mi++) {
+		const message = messages[mi]!;
+		if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
+		if (message.stopReason === "error" || message.stopReason === "aborted" || message.stopReason === "length") continue;
+		for (let contentIndex = 0; contentIndex < message.content.length; contentIndex++) {
+			const block = message.content[contentIndex]!;
+			if (block.type !== "toolCall" || !activeNames.has(block.name)) continue;
+			const annotation = readPluginQuestionMessageAnnotation(message, contentIndex);
+			if (annotation.status !== "attempt" && annotation.status !== "absent") continue;
+			const owners = callOwners.get(block.id);
+			let nextOwner = Number.POSITIVE_INFINITY;
+			if (owners) {
+				for (const owner of owners) {
+					if (owner > mi) { nextOwner = owner; break; }
+				}
+			}
+			const entries = toolResultsByCallId.get(block.id);
+			let matched = false;
+			if (entries) {
+				for (const entry of entries) {
+					if (entry.index <= mi || entry.index >= nextOwner) continue;
+					if (consumed.has(entry.index) || entry.toolName !== block.name) continue;
+					consumed.add(entry.index);
+					matched = true;
+					break;
+				}
+			}
+			if (!matched) return true;
+		}
+	}
+	return false;
+}
+
+export function createTopicToolCoordinator(deps?: TopicServiceDeps): TopicToolCoordinator {
 	const chatStore = deps?.chatStore ?? stores.chatStore;
 	const sourceOrganizationStore = deps?.sourceOrganizationStore ?? stores.sourceOrganizationStore;
 	const notes = deps?.notes ?? notesStore;
@@ -189,10 +327,17 @@ export function createTopicToolCoordinator(deps?: {
 		initOrUpdateTopicPlan({ chatId, title, tree }: { chatId: string; title: string; tree: PlanTree }):
 			| TopicPlanToolDetails
 			| { ok: false; error: string } {
+			const trimmedTitle = title.trim();
+			if (!trimmedTitle) {
+				return { ok: false, error: "Topic title must be non-empty." };
+			}
 			const record = chatStore.getChat(chatId);
 			if (!record) return { ok: false, error: `Chat not found: ${chatId}` };
 			if (record.kind === "practice") {
 				return { ok: false, error: "Practice sessions cannot own a multi-session topic plan." };
+			}
+			if (!canWriteSession(deps, chatId)) {
+				return { ok: false, error: "This session is currently held on another device." };
 			}
 
 			const order = topologicalUnitOrder(tree);
@@ -202,35 +347,88 @@ export function createTopicToolCoordinator(deps?: {
 			const orderMap = unitOrderMap(tree);
 			const nowIso = new Date().toISOString();
 			const org = sourceOrganizationStore.read();
-			const nextOrg = structuredClone(org);
 
-			const existingFolder = record.topicLink?.folderId
-				? nextOrg.folders.find((f) => f.id === record.topicLink!.folderId)
-				: undefined;
+			if (record.topicLink?.unitId && !record.topicLink.folderId) {
+				return { ok: false, error: "This session has an incomplete topic link (missing folderId)." };
+			}
 
-			let folderId: string;
-			let activeUnitId: string;
+			if (record.topicLink?.folderId) {
+				const folderId = record.topicLink.folderId;
+				const existingRawFolder = org.folders.find((f) => f.id === folderId);
+				if (!existingRawFolder?.topic) {
+					return { ok: false, error: "Topic folder not found for this session; cannot revise topic map." };
+				}
+				const view = resolveTopicView(existingRawFolder, chatStore, record);
+				if (!view) {
+					return { ok: false, error: "Topic folder not found for this session; cannot revise topic map." };
+				}
 
-			if (existingFolder) {
-				folderId = existingFolder.id;
-				existingFolder.name = title;
+				const activeUnitId = record.topicLink.unitId;
+				if (!activeUnitId) {
+					return { ok: false, error: "This session is missing its topic unit ID and cannot revise the topic map." };
+				}
+				if (!view.folder.topic.tree.nodes.some((n) => n.id === activeUnitId)) {
+					return {
+						ok: false,
+						error: `This session's unit ID ("${activeUnitId}") is no longer in the topic map.`,
+					};
+				}
+				if (view.unavailable.includes(activeUnitId)) {
+					return { ok: false, error: `Unit "${activeUnitId}" is temporarily unavailable.` };
+				}
+				if (view.folder.topic.unitSessions[activeUnitId] !== chatId) {
+					return {
+						ok: false,
+						error: `Another session is currently assigned to unit "${activeUnitId}". Cannot revise this topic map from a stale session.`,
+					};
+				}
+
+				// Protect every unit with an assigned chat, completion evidence, or unavailable assignment.
 				const validUnitIds = new Set(tree.nodes.map((n) => n.id));
-				const prevCompleted = existingFolder.topic?.completedUnitIds ?? [];
-				const completedUnitIds = prevCompleted.filter((id) => validUnitIds.has(id));
-				const unitSessions: Record<string, string> = {};
-				for (const [uId, cId] of Object.entries(existingFolder.topic?.unitSessions ?? {})) {
-					if (validUnitIds.has(uId)) unitSessions[uId] = cId;
+				const startedIds = new Set<string>();
+				for (const node of view.folder.topic.tree.nodes) {
+					const id = node.id;
+					const hasSession = Object.hasOwn(view.folder.topic.unitSessions, id) && Boolean(view.folder.topic.unitSessions[id]);
+					const isCompleted = view.folder.topic.completedUnitIds.includes(id);
+					const isUnavailable = view.unavailable.includes(id);
+					if (hasSession || isCompleted || isUnavailable || id === activeUnitId) {
+						startedIds.add(id);
+					}
 				}
-				activeUnitId =
-					record.topicLink?.unitId && validUnitIds.has(record.topicLink.unitId)
-						? record.topicLink.unitId
-						: order[0]!;
-				for (const [uId, cId] of Object.entries(unitSessions)) {
-					if (cId === chatId && uId !== activeUnitId) delete unitSessions[uId];
+				const missingIds = [...startedIds].filter((id) => !validUnitIds.has(id));
+				if (missingIds.length > 0) {
+					return {
+						ok: false,
+						error:
+							"Cannot remove started topic units from the map. Keep these unit IDs intact " +
+							`(you may rename them or edit future unstarted units): ${missingIds.join(", ")}.`,
+					};
 				}
-				unitSessions[activeUnitId] = chatId;
+
+				// An exact title transfer is detectable even when both IDs survive.
+				// Ordinary renaming, including corrections to a title, remains legal.
+				const normalize = (name: string) => name.trim().replace(/\s+/g, " ").toLowerCase();
+				for (const prior of view.folder.topic.tree.nodes) {
+					if (!startedIds.has(prior.id)) continue;
+					const title = normalize(prior.title);
+					const renamed = tree.nodes.find(node => node.id === prior.id)!;
+					if (normalize(renamed.title) !== title && tree.nodes.some(node =>
+						node.id !== prior.id && normalize(node.title) === title &&
+						!view.folder.topic.tree.nodes.some(old => old.id === node.id && normalize(old.title) === title))) {
+						return { ok: false, error: `Keep started unit "${prior.title}" on ID "${prior.id}". Do not transfer it to another ID.` };
+					}
+				}
+				const nextTree: PlanTree = {
+					...tree,
+					version: Math.max(tree.version, view.folder.topic.tree.version + 1),
+				};
+				const { completedUnitIds, unitSessions } = topicForWrite(existingRawFolder.topic, view);
+
+				const nextOrg = structuredClone(org);
+				const existingFolder = nextOrg.folders.find((f) => f.id === folderId)!;
+				existingFolder.name = trimmedTitle;
 				existingFolder.topic = {
-					tree,
+					tree: nextTree,
 					unitSessions,
 					completedUnitIds,
 					updatedAt: nowIso,
@@ -238,35 +436,72 @@ export function createTopicToolCoordinator(deps?: {
 				nextOrg.placements[chatId] = { ...placementOf(nextOrg, chatId), folderId };
 				sourceOrganizationStore.write(nextOrg);
 
-				// Keep sibling unit sessions' topological order badges aligned after a Topic map rewrite.
+				chatStore.saveTopicLink?.(chatId, {
+					...record.topicLink,
+					folderId,
+					unitId: activeUnitId,
+					order: orderMap.get(activeUnitId) ?? 1,
+				});
+
+				// Refresh local non-held sibling order badges only; never touch remotely held siblings.
 				for (const [uId, cId] of Object.entries(unitSessions)) {
 					if (cId === chatId) continue;
+					if (!canWriteSession(deps, cId)) continue;
 					const sibling = chatStore.getChat(cId);
 					const nextOrder = orderMap.get(uId);
-					if (sibling?.topicLink && nextOrder !== undefined && sibling.topicLink.order !== nextOrder) {
+					if (
+						sibling &&
+						hasCompatibleTopicLink(sibling, folderId, uId) &&
+						sibling.topicLink &&
+						nextOrder !== undefined &&
+						sibling.topicLink.order !== nextOrder
+					) {
 						chatStore.saveTopicLink?.(cId, { ...sibling.topicLink, folderId, unitId: uId, order: nextOrder });
 					}
 				}
-			} else {
-				folderId = makeFolderId(nextOrg.folders);
-				const rawParentId = placementOf(nextOrg, chatId)?.folderId ?? null;
-				const parentId = rawParentId && nextOrg.folders.some((f) => f.id === rawParentId) ? rawParentId : null;
-				activeUnitId = order[0]!;
-				nextOrg.folders.push({
-					id: folderId,
-					name: title,
-					parentId,
-					createdAt: nowIso,
-					topic: {
-						tree,
-						unitSessions: { [activeUnitId]: chatId },
-						completedUnitIds: [],
-						updatedAt: nowIso,
-					},
-				});
-				nextOrg.placements[chatId] = { ...placementOf(nextOrg, chatId), folderId };
-				sourceOrganizationStore.write(nextOrg);
+
+				ensureTopicNotesHome(notes, existingFolder, chatId, { chatStore, knownRecord: record });
+
+				return {
+					ok: true,
+					topicTitle: trimmedTitle,
+					folderId,
+					tree: nextTree,
+					activeUnitId,
+				};
 			}
+
+			// Promotion / upfront initialization: no existing folderId or unitId on this session.
+			const claimedByExisting = org.folders.some(
+				(f) => f.topic && f.topic.tree.nodes.some((n) => f.topic!.unitSessions[n.id] === chatId),
+			);
+			if (claimedByExisting) {
+				return {
+					ok: false,
+					error: "This session is already linked to a topic folder, but its topic link is missing.",
+				};
+			}
+
+			const nextOrg = structuredClone(org);
+			const folderId = makeFolderId(nextOrg.folders);
+			const rawParentId = placementOf(nextOrg, chatId)?.folderId ?? null;
+			const parentId = rawParentId && nextOrg.folders.some((f) => f.id === rawParentId) ? rawParentId : null;
+			const activeUnitId = order[0]!;
+			const newFolder: SourceFolder = {
+				id: folderId,
+				name: trimmedTitle,
+				parentId,
+				createdAt: nowIso,
+				topic: {
+					tree,
+					unitSessions: { [activeUnitId]: chatId },
+					completedUnitIds: [],
+					updatedAt: nowIso,
+				},
+			};
+			nextOrg.folders.push(newFolder);
+			nextOrg.placements[chatId] = { ...placementOf(nextOrg, chatId), folderId };
+			sourceOrganizationStore.write(nextOrg);
 
 			chatStore.saveTopicLink?.(chatId, {
 				...record.topicLink,
@@ -275,25 +510,32 @@ export function createTopicToolCoordinator(deps?: {
 				order: orderMap.get(activeUnitId) ?? 1,
 			});
 
-			ensureSharedTopicNotesHome(chatId, title, notes);
+			ensureTopicNotesHome(notes, newFolder, chatId, { chatStore });
 
 			return {
 				ok: true,
-				topicTitle: title,
+				topicTitle: trimmedTitle,
 				folderId,
 				tree,
 				activeUnitId,
 			};
 		},
 
-		completeCurrentUnit({ chatId, summary }: { chatId: string; summary: string }):
+		completeCurrentUnit({ chatId, summary, turnMessages, activePluginQuestionTools }):
 			| TopicUnitCompleteDetails
 			| { ok: false; error: string } {
+			const trimmedSummary = summary.trim();
+			if (!trimmedSummary) {
+				return { ok: false, error: "Unit summary must be non-empty." };
+			}
 			const record = chatStore.getChat(chatId);
 			const folderId = record?.topicLink?.folderId;
 			const unitId = record?.topicLink?.unitId;
-			if (!record || !folderId || !unitId) {
+			if (!record || record.kind === "practice" || !folderId || !unitId) {
 				return { ok: false, error: "This session is not linked to an active multi-session topic unit." };
+			}
+			if (!canWriteSession(deps, chatId)) {
+				return { ok: false, error: "This session is currently held on another device." };
 			}
 
 			const org = sourceOrganizationStore.read();
@@ -301,67 +543,70 @@ export function createTopicToolCoordinator(deps?: {
 			if (!folder?.topic) {
 				return { ok: false, error: "Topic folder not found for this session." };
 			}
+			const view = resolveTopicView(folder, chatStore, record);
+			if (!view) {
+				return { ok: false, error: "Topic folder not found for this session." };
+			}
 
-			if (hasUnresolvedQuestion(record.messages)) {
+			const unitNode = view.folder.topic.tree.nodes.find((n) => n.id === unitId);
+			if (!unitNode) {
+				return { ok: false, error: `Unit "${unitId}" is no longer in the topic map.` };
+			}
+			if (view.unavailable.includes(unitId)) {
+				return { ok: false, error: `Unit "${unitId}" is temporarily unavailable.` };
+			}
+			if (view.folder.topic.unitSessions[unitId] !== chatId) {
+				return {
+					ok: false,
+					error: `This session is not the active assigned lesson for unit "${unitId}".`,
+				};
+			}
+
+			if (!record.tree || record.tree.nodes.length === 0) {
+				return {
+					ok: false,
+					error:
+						"Create this unit's lesson plan with plan_init and teach, check, and give feedback on every step before calling topic_unit_complete.",
+				};
+			}
+
+			const suffix = turnMessages?.length ? liveEvidence(turnMessages) : [];
+			const messages = suffix.length ? [...record.messages, ...suffix] : record.messages;
+			const progress = deriveTopicProgress(record.tree, messages);
+			if (progress.hasOpenQuestion || hasPendingPluginQuestionCall(suffix, activePluginQuestionTools)) {
 				return { ok: false, error: "Resolve the open question before completing this unit." };
 			}
 
-			if (record.tree) {
-				const statuses = derivePlanStatusesLh(record.tree, record.messages);
-				const hasUpcoming = record.tree.nodes.some((node) => derivedNodeStatus(statuses, node.id) === "upcoming");
-				if (hasUpcoming) {
-					return {
-						ok: false,
-						error:
-							"Upcoming nodes remain in this unit's plan. Teach and check them (or revise the unit plan with plan_init) before calling topic_unit_complete.",
-					};
-				}
+			const uncovered = record.tree.nodes.filter((node) => !progress.steps.get(node.id)?.covered);
+			if (!progress.allCovered || uncovered.length > 0) {
+				const details = uncovered.map((node) => `${node.id} (${progress.steps.get(node.id)?.state ?? "upcoming"})`);
+				return {
+					ok: false,
+					error:
+						`Cannot complete this unit yet — uncovered steps remain: ${details.join(", ")}. ` +
+						"Teach, check (predictions alone do not count), and deliver learner-facing feedback after each step's latest answer " +
+						"(or revise the unit plan with plan_init) before calling topic_unit_complete.",
+				};
 			}
 
-			const nextOrg = structuredClone(org);
-			const nextFolder = nextOrg.folders.find((f) => f.id === folderId)!;
-			const nextTopic = nextFolder.topic!;
-			if (!nextTopic.completedUnitIds.includes(unitId)) {
-				nextTopic.completedUnitIds.push(unitId);
-			}
-			nextTopic.updatedAt = new Date().toISOString();
-			sourceOrganizationStore.write(nextOrg);
-
-			const unitNode = nextTopic.tree.nodes.find((n) => n.id === unitId);
-			const nextUnits = nextReadyTopicUnits(nextTopic, unitId);
+			// Settlement saves the successful tool result on this lesson. A
+			// whole-folder write here would race independent edits and could
+			// mark a unit complete even if the turn failed to persist.
+			const nextUnits = nextReadyTopicUnits({
+				...view.folder.topic, completedUnitIds: [...view.folder.topic.completedUnitIds, unitId],
+			}, unitId).filter((u) => !view.unavailable.includes(u.unitId));
 
 			return {
 				ok: true,
 				folderId,
-				topicTitle: nextFolder.name,
+				topicTitle: folder.name,
 				completedUnitId: unitId,
-				completedUnitTitle: unitNode?.title ?? unitId,
-				summary,
+				completedUnitTitle: unitNode.title,
+				summary: trimmedSummary,
 				nextUnits,
 			};
 		},
 	};
-}
-
-function gatherOrderedSourceRecords(
-	topic: TopicMeta,
-	chatStore: ChatStore,
-	trailingRecord: ChatRecord,
-): ChatRecord[] {
-	const topo = topologicalUnitOrder(topic.tree);
-	const seen = new Set<string>();
-	const out: ChatRecord[] = [];
-	for (const uId of topo) {
-		const cId = topic.unitSessions[uId];
-		if (!cId || seen.has(cId) || cId === trailingRecord.id) continue;
-		const rec = chatStore.getChat(cId);
-		if (rec) {
-			seen.add(cId);
-			out.push(rec);
-		}
-	}
-	out.push(trailingRecord);
-	return out;
 }
 
 export function advanceTopicSession(
@@ -382,7 +627,10 @@ export function advanceTopicSession(
 			!sourceRecord ? "Session not found." : "Practice sessions do not support multi-session topic advancement.",
 		);
 	}
-	if (isTurnRunning(sourceChatId)) {
+	if (!canWriteSession(deps, sourceChatId)) {
+		throw new TopicAdvanceError(409, "This session is currently held on another device.");
+	}
+	if (isTurnRunning(sourceChatId) || compactionInFlight(sourceChatId)) {
 		throw new TopicAdvanceError(409, "Wait for the current turn to finish before advancing to the next session.");
 	}
 
@@ -393,188 +641,219 @@ export function advanceTopicSession(
 		}
 		const folderId = sourceRecord.topicLink?.folderId;
 		const org = sourceOrganizationStore.read();
-		const folder = folderId ? org.folders.find((f) => f.id === folderId) : undefined;
-		if (!folder?.topic) {
+		const rawFolder = folderId ? org.folders.find((f) => f.id === folderId) : undefined;
+		if (!rawFolder?.topic) {
 			throw new TopicAdvanceError(400, "This session is not part of a multi-session topic.");
 		}
-		const targetNode = folder.topic.tree.nodes.find((n) => n.id === unitId);
+		const context = resolveTopicEvidence(rawFolder, chatStore, sourceRecord);
+		if (!context) {
+			throw new TopicAdvanceError(400, "This session is not part of a multi-session topic.");
+		}
+
+		const { view, lessons } = context;
+		const targetNode = view.folder.topic.tree.nodes.find((n) => n.id === unitId);
 		if (!targetNode) {
 			throw new TopicAdvanceError(400, `Unknown topic unit "${unitId}".`);
 		}
+		if (view.unavailable.includes(unitId)) {
+			throw new TopicAdvanceError(409, `Unit "${targetNode.title}" is temporarily unavailable.`);
+		}
 
-		const existingChatId = folder.topic.unitSessions[unitId];
-		if (existingChatId && chatStore.getChat(existingChatId)) {
+		const orderMap = unitOrderMap(view.folder.topic.tree);
+		const unitOrder = orderMap.get(unitId) ?? 1;
+		const existingChatId = Object.hasOwn(view.folder.topic.unitSessions, unitId)
+			? view.folder.topic.unitSessions[unitId]
+			: undefined;
+
+		if (existingChatId) {
+			const existing = existingChatId === sourceChatId ? sourceRecord : chatStore.getChat(existingChatId);
+			if (!existing) {
+				throw new TopicAdvanceError(409, `Unit "${targetNode.title}" is temporarily unavailable.`);
+			}
+			if (!hasCompatibleTopicLink(existing, view.folder.id, unitId)) {
+				throw new TopicAdvanceError(
+					409,
+					`The assigned lesson for unit "${targetNode.title}" has an incompatible topic link.`,
+				);
+			}
+			const untouchedSeed = topicSeedId(existing.messages) !== undefined;
+			const openingPrompt =
+				request.intent !== "open" && untouchedSeed && canWriteSession(deps, existing.id) &&
+					!isTurnRunning(existing.id) && !compactionInFlight(existing.id)
+					? unitOpeningPrompt(unitOrder, targetNode.title, existing)
+					: undefined;
 			return {
-				chatId: existingChatId,
-				folderId: folder.id,
+				chatId: existing.id,
+				folderId: view.folder.id,
 				unitId,
 				unitTitle: targetNode.title,
 				existing: true,
+				...(openingPrompt ? { openingPrompt } : {}),
 			};
 		}
 
-		flushTailExtraction(sourceChatId, deps);
+		if (request.intent === "open") {
+			throw new TopicAdvanceError(409, "That lesson is no longer available. Choose Start lesson to begin a new attempt.");
+		}
+		const rawAssignedId = Object.hasOwn(rawFolder.topic.unitSessions, unitId)
+			? rawFolder.topic.unitSessions[unitId]
+			: undefined;
+		if (rawAssignedId) {
+			const rawTarget = rawAssignedId === sourceChatId ? sourceRecord : chatStore.getChat(rawAssignedId);
+			if (!rawTarget) {
+				throw new TopicAdvanceError(409, `Unit "${targetNode.title}" is temporarily unavailable.`);
+			}
+			if (!hasCompatibleTopicLink(rawTarget, view.folder.id, unitId)) {
+				throw new TopicAdvanceError(
+					409,
+					`The assigned lesson for unit "${targetNode.title}" has an incompatible topic link.`,
+				);
+			}
+		}
 
-		const topo = topologicalUnitOrder(folder.topic.tree);
-		const completedSet = new Set(folder.topic.completedUnitIds);
-		const nodeById = new Map(folder.topic.tree.nodes.map((n) => [n.id, n]));
-		const completedUnitTitles = topo
-			.filter((id) => completedSet.has(id))
-			.map((id) => nodeById.get(id)?.title ?? id);
-		const upcomingUnitTitles = topo
-			.filter((id) => !completedSet.has(id) && id !== unitId)
-			.map((id) => nodeById.get(id)?.title ?? id);
-		const sourceRecords = gatherOrderedSourceRecords(folder.topic, chatStore, sourceRecord);
+		if (typeof chatStore.saveTopicLink !== "function") {
+			throw new Error("ChatStore does not support saving topic links.");
+		}
 
-		const { markdownBrief, assessment } = buildPedagogicalHandoffBrief({
-			topicTitle: folder.name,
-			targetUnitTitle: targetNode.title,
-			targetMode: "unit",
-			completedUnitTitles,
-			upcomingUnitTitles,
-			sourceRecords,
-		});
+		const handoff = topicHandoff(view.folder, unitId, "unit", lessons, undefined, chatStore);
+		const expectedSettings = resolveInheritedSettings(settingsStore, sourceRecord);
+		const seedMessages = buildTopicSeedMessages({ assessment: handoff.assessment });
 
-		const orderMap = unitOrderMap(folder.topic.tree);
-		const unitOrder = orderMap.get(unitId) ?? 1;
-		const nextChat = chatStore.createChat(`${unitOrder}. ${targetNode.title}`);
-		inheritChatSettings(chatStore, settingsStore, nextChat.id, sourceRecord);
-		chatStore.saveMessages(nextChat.id, buildTopicSeedMessages({ assessment }));
-		chatStore.saveTopicLink?.(nextChat.id, {
-			folderId: folder.id,
+		const destTopicLink: ChatTopicLink = {
+			folderId: view.folder.id,
 			unitId,
 			order: unitOrder,
-			handoffBrief: markdownBrief,
+			handoffBrief: handoff.markdownBrief,
 			spawnMode: "unit",
 			previousChatId: sourceChatId,
+		};
+		const nextChat = createDestinationChat(chatStore, `${unitOrder}. ${targetNode.title}`, {
+			settings: expectedSettings,
+			messages: seedMessages,
+			topicLink: destTopicLink,
 		});
 
 		const nextOrg = structuredClone(org);
-		const nextFolder = nextOrg.folders.find((f) => f.id === folder.id)!;
-		nextFolder.topic = {
-			...nextFolder.topic!,
-			unitSessions: { ...nextFolder.topic!.unitSessions, [unitId]: nextChat.id },
-			updatedAt: new Date().toISOString(),
-		};
-		nextOrg.placements[nextChat.id] = { folderId: folder.id };
+		const nextFolder = nextOrg.folders.find((f) => f.id === view.folder.id)!;
+		const nextTopic = topicForWrite(rawFolder.topic, view);
+		nextTopic.unitSessions = { ...nextTopic.unitSessions, [unitId]: nextChat.id };
+		nextTopic.updatedAt = new Date().toISOString();
+		nextFolder.topic = nextTopic;
+		nextOrg.placements[nextChat.id] = { folderId: view.folder.id };
 		sourceOrganizationStore.write(nextOrg);
 
-		propagateTopicNotesHome(sourceChatId, nextChat.id, folder.name, notes);
+		ensureTopicNotesHome(notes, nextFolder, nextChat.id, { chatStore, knownRecord: sourceRecord });
+		flushTailExtraction(sourceChatId, deps, sourceRecord);
 
 		return {
 			chatId: nextChat.id,
-			folderId: folder.id,
+			folderId: view.folder.id,
 			unitId,
 			unitTitle: targetNode.title,
 			existing: false,
-			openingPrompt: `Let's plan and begin Unit ${unitOrder}: ${targetNode.title}.`,
+			openingPrompt: unitOpeningPrompt(unitOrder, targetNode.title),
 		};
 	}
 
 	if (request.mode === "split") {
-		const split = splitRemainingPlanTree(sourceRecord.tree, sourceRecord.messages);
-		if (!split) {
-			throw new TopicAdvanceError(400, "There are no remaining upcoming plan nodes to split into a new session.");
+		const preview = topicSplitPreview(sourceRecord.tree, sourceRecord.messages);
+		if (!preview.split) {
+			const reason = preview.reason ?? "There are no remaining upcoming plan nodes to split into a new session.";
+			throw new TopicAdvanceError(reason === "Finish this check first." ? 409 : 400, reason);
 		}
-
-		flushTailExtraction(sourceChatId, deps);
-		chatStore.saveTree(sourceChatId, split.keptTree);
-		const updatedSourceRecord: ChatRecord = { ...sourceRecord, tree: split.keptTree };
+		const split = preview.split;
 
 		const org = sourceOrganizationStore.read();
-		const nextOrg = structuredClone(org);
+		const link = sourceRecord.topicLink;
+		if (link?.unitId && !link.folderId) {
+			throw new TopicAdvanceError(409, "This session has an incomplete topic link.");
+		}
+
+		const isExistingTopic = Boolean(link?.folderId);
 		const nowIso = new Date().toISOString();
 
-		const existingFolder = sourceRecord.topicLink?.folderId
-			? nextOrg.folders.find((f) => f.id === sourceRecord.topicLink!.folderId)
-			: undefined;
-		const existingCurrentUnitId = existingFolder?.topic
-			? sourceRecord.topicLink?.unitId && existingFolder.topic.tree.nodes.some((n) => n.id === sourceRecord.topicLink!.unitId)
-				? sourceRecord.topicLink.unitId
-				: deriveTopicUnitStatuses(existingFolder.topic, sourceChatId).currentUnitId
-			: null;
+		if (typeof chatStore.saveTopicLink !== "function") {
+			throw new Error("ChatStore does not support saving topic links.");
+		}
 
+		const expectedSettings = resolveInheritedSettings(settingsStore, sourceRecord);
 		let folderId: string;
 		let topicTitle: string;
 		let newUnitId: string;
 		let newUnitTitle: string;
 		let newOrder: number;
-		let nextChatId: string;
-		let completedUnitTitles: string[];
-		let upcomingUnitTitles: string[];
-		let sourceRecords: ChatRecord[];
+		let orderMap: Map<string, number>;
+		let updatedTopic: TopicMeta;
+		let handoff: ReturnType<typeof topicHandoff>;
+		let parentIdForNewFolder: string | null = null;
+		let part1IdForStandalone: string | null = null;
 
-		if (existingFolder?.topic && existingCurrentUnitId) {
-			// Case B2: already inside an existing Topic folder.
-			folderId = existingFolder.id;
-			topicTitle = existingFolder.name;
-			const currentUnitNode = existingFolder.topic.tree.nodes.find((n) => n.id === existingCurrentUnitId)!;
+		if (isExistingTopic) {
+			// Case B2: already inside an existing Topic folder — validate effective assignment first.
+			const rawFolder = org.folders.find((f) => f.id === link!.folderId);
+			if (!rawFolder?.topic) {
+				throw new TopicAdvanceError(409, "Topic folder not found for this session.");
+			}
+			const context = resolveTopicEvidence(rawFolder, chatStore, sourceRecord);
+			if (!context) {
+				throw new TopicAdvanceError(409, "Topic folder not found for this session.");
+			}
+			const { view, lessons } = context;
+			const currentUnitId = link?.unitId;
+			if (!currentUnitId || !view.folder.topic.tree.nodes.some((n) => n.id === currentUnitId)) {
+				throw new TopicAdvanceError(409, "This session is not linked to a valid unit in the topic map.");
+			}
+			if (view.unavailable.includes(currentUnitId)) {
+				throw new TopicAdvanceError(409, "This topic unit is temporarily unavailable.");
+			}
+			if (view.folder.topic.unitSessions[currentUnitId] !== sourceChatId) {
+				throw new TopicAdvanceError(409, "Another session is currently assigned to this topic unit.");
+			}
+
+			folderId = view.folder.id;
+			topicTitle = view.folder.name;
+			const currentUnitNode = view.folder.topic.tree.nodes.find((n) => n.id === currentUnitId)!;
 			const inserted = insertSplitContinuationUnit(
-				existingFolder.topic,
-				existingCurrentUnitId,
+				topicForWrite(rawFolder.topic, view),
+				currentUnitId,
 				currentUnitNode.title,
 				"__pending__",
 				nowIso,
 			);
-			const orderMap = unitOrderMap(inserted.topic.tree);
+			orderMap = unitOrderMap(inserted.topic.tree);
 			newUnitId = inserted.newUnitId;
 			newUnitTitle = inserted.newUnitTitle;
 			newOrder = orderMap.get(newUnitId) ?? 2;
-
-			const nextChat = chatStore.createChat(`${newOrder}. ${newUnitTitle}`);
-			nextChatId = nextChat.id;
-			inheritChatSettings(chatStore, settingsStore, nextChatId, sourceRecord);
-
-			const updatedTopic: TopicMeta = {
+			updatedTopic = {
 				...inserted.topic,
 				unitSessions: {
 					...inserted.topic.unitSessions,
-					[existingCurrentUnitId]: sourceChatId,
-					[newUnitId]: nextChatId,
+					[currentUnitId]: sourceChatId,
 				},
 			};
-			existingFolder.topic = updatedTopic;
-			nextOrg.placements[sourceChatId] = { ...placementOf(nextOrg, sourceChatId), folderId };
-			nextOrg.placements[nextChatId] = { folderId };
-			sourceOrganizationStore.write(nextOrg);
 
-			// Update topological unit order stamps on existing sessions whose sequence shifted.
-			for (const [uId, cId] of Object.entries(updatedTopic.unitSessions)) {
-				if (cId === nextChatId) continue;
-				const rec = chatStore.getChat(cId);
-				const ord = orderMap.get(uId);
-				if (
-					rec &&
-					ord !== undefined &&
-					(rec.topicLink?.order !== ord || rec.topicLink?.unitId !== uId || rec.topicLink?.folderId !== folderId)
-				) {
-					chatStore.saveTopicLink?.(cId, { ...rec.topicLink, folderId, unitId: uId, order: ord });
-				}
+			// Pass the ORIGINAL full untrimmed source plan so unresolved predictions reach the teacher brief.
+			const handoffFolder: SourceFolder = { ...view.folder, topic: updatedTopic };
+			handoff = topicHandoff(handoffFolder, newUnitId, "split", lessons, undefined, chatStore, sourceRecord);
+		} else {
+			// Case B1: standalone session — ensure no existing folder claims this chat as a live unit.
+			const claimedByExisting = org.folders.some(
+				(f) => f.topic && f.topic.tree.nodes.some((n) => f.topic!.unitSessions[n.id] === sourceChatId),
+			);
+			if (claimedByExisting) {
+				throw new TopicAdvanceError(409, "This session's topic link is missing or out of date.");
 			}
 
-			const topo = topologicalUnitOrder(updatedTopic.tree);
-			const completedSet = new Set(updatedTopic.completedUnitIds);
-			const nodeById = new Map(updatedTopic.tree.nodes.map((n) => [n.id, n]));
-			completedUnitTitles = topo.filter((id) => completedSet.has(id)).map((id) => nodeById.get(id)?.title ?? id);
-			upcomingUnitTitles = topo
-				.filter((id) => !completedSet.has(id) && id !== newUnitId)
-				.map((id) => nodeById.get(id)?.title ?? id);
-			sourceRecords = gatherOrderedSourceRecords(updatedTopic, chatStore, updatedSourceRecord);
-		} else {
-			// Case B1: standalone session — upgrade into a 2-part Topic folder.
 			topicTitle = sourceRecord.title;
 			const part1Id = "part-1";
 			const part2Id = "part-2";
 			const part1Title = `${topicTitle} (Part 1)`;
 			const part2Title = `${topicTitle} (Part 2)`;
+			folderId = makeFolderId(org.folders);
+			const rawParentId = placementOf(org, sourceChatId)?.folderId ?? null;
+			parentIdForNewFolder = rawParentId && org.folders.some((f) => f.id === rawParentId) ? rawParentId : null;
+			part1IdForStandalone = part1Id;
 
-			const nextChat = chatStore.createChat(part2Title);
-			nextChatId = nextChat.id;
-			inheritChatSettings(chatStore, settingsStore, nextChatId, sourceRecord);
-
-			folderId = makeFolderId(nextOrg.folders);
-			const rawParentId = placementOf(nextOrg, sourceChatId)?.folderId ?? null;
-			const parentId = rawParentId && nextOrg.folders.some((f) => f.id === rawParentId) ? rawParentId : null;
 			const topicTree = createTree(
 				[
 					{ id: part1Id, title: part1Title },
@@ -582,59 +861,128 @@ export function advanceTopicSession(
 				],
 				[{ from: part1Id, to: part2Id }],
 			);
-			const topicMeta: TopicMeta = {
-				tree: topicTree,
-				unitSessions: { [part1Id]: sourceChatId, [part2Id]: nextChatId },
-				completedUnitIds: [part1Id],
-				updatedAt: nowIso,
-			};
-			nextOrg.folders.push({
-				id: folderId,
-				name: topicTitle,
-				parentId,
-				createdAt: nowIso,
-				topic: topicMeta,
-			});
-			nextOrg.placements[sourceChatId] = { ...placementOf(nextOrg, sourceChatId), folderId };
-			nextOrg.placements[nextChatId] = { folderId };
-			sourceOrganizationStore.write(nextOrg);
-
-			chatStore.saveTopicLink?.(sourceChatId, {
-				...sourceRecord.topicLink,
-				folderId,
-				unitId: part1Id,
-				order: 1,
-			});
-
+			orderMap = unitOrderMap(topicTree);
 			newUnitId = part2Id;
 			newUnitTitle = part2Title;
 			newOrder = 2;
-			completedUnitTitles = [part1Title];
-			upcomingUnitTitles = [];
-			sourceRecords = [updatedSourceRecord];
+			updatedTopic = {
+				tree: topicTree,
+				unitSessions: { [part1Id]: sourceChatId },
+				completedUnitIds: [part1Id],
+				updatedAt: nowIso,
+			};
+
+			// Include incoming folderId/unitId on synthetic source topicLink while keeping ORIGINAL full tree.
+			const syntheticFolder: SourceFolder = {
+				id: folderId,
+				name: topicTitle,
+				parentId: parentIdForNewFolder,
+				createdAt: nowIso,
+				topic: updatedTopic,
+			};
+			const syntheticSource: ChatRecord = {
+				...sourceRecord,
+				topicLink: {
+					...sourceRecord.topicLink,
+					folderId,
+					unitId: part1Id,
+					order: 1,
+				},
+			};
+			handoff = topicHandoff(
+				syntheticFolder, part2Id, "split", new Map([[sourceChatId, buildTopicLearningRecord(syntheticSource)]]),
+				undefined, chatStore, syntheticSource,
+			);
 		}
 
-		const { markdownBrief, assessment } = buildPedagogicalHandoffBrief({
-			topicTitle,
-			targetUnitTitle: newUnitTitle,
-			targetMode: "split",
-			completedUnitTitles,
-			upcomingUnitTitles,
-			sourceRecords,
+		// 1. Assemble and verify the complete destination session before mutating the map or source.
+		const chatTitle = isExistingTopic ? `${newOrder}. ${newUnitTitle}` : newUnitTitle;
+		const seedMessages = buildTopicSeedMessages({
+			assessment: handoff.assessment,
+			splitPlanTree: split.remainingTree,
 		});
-
-		chatStore.saveTree(nextChatId, split.remainingTree);
-		chatStore.saveMessages(nextChatId, buildTopicSeedMessages({ assessment, splitPlanTree: split.remainingTree }));
-		chatStore.saveTopicLink?.(nextChatId, {
+		const destTopicLink: ChatTopicLink = {
 			folderId,
 			unitId: newUnitId,
 			order: newOrder,
-			handoffBrief: markdownBrief,
+			handoffBrief: handoff.markdownBrief,
 			spawnMode: "split",
 			previousChatId: sourceChatId,
-		});
+		};
+		const nextChatId = createDestinationChat(chatStore, chatTitle, {
+			settings: expectedSettings,
+			messages: seedMessages,
+			tree: split.remainingTree,
+			topicLink: destTopicLink,
+		}).id;
 
-		propagateTopicNotesHome(sourceChatId, nextChatId, topicTitle, notes);
+		// 2. Link destination to the topic map.
+		const finalTopic: TopicMeta = {
+			...updatedTopic,
+			unitSessions: { ...updatedTopic.unitSessions, [newUnitId]: nextChatId },
+		};
+		const nextOrg = structuredClone(org);
+		let assignedFolder: SourceFolder;
+		if (isExistingTopic) {
+			const existingFolder = nextOrg.folders.find((f) => f.id === folderId)!;
+			existingFolder.topic = finalTopic;
+			assignedFolder = existingFolder;
+		} else {
+			assignedFolder = {
+				id: folderId,
+				name: topicTitle,
+				parentId: parentIdForNewFolder,
+				createdAt: nowIso,
+				topic: finalTopic,
+			};
+			nextOrg.folders.push(assignedFolder);
+		}
+		nextOrg.placements[sourceChatId] = { ...placementOf(nextOrg, sourceChatId), folderId };
+		nextOrg.placements[nextChatId] = { folderId };
+		sourceOrganizationStore.write(nextOrg);
+
+		// 3. Stamp source topicLink and refresh local non-held sibling order badges only.
+		if (part1IdForStandalone) {
+			chatStore.saveTopicLink(sourceChatId, {
+				...sourceRecord.topicLink,
+				folderId,
+				unitId: part1IdForStandalone,
+				order: 1,
+			});
+		} else {
+			for (const [uId, cId] of Object.entries(finalTopic.unitSessions)) {
+				if (cId === nextChatId) continue;
+				if (!canWriteSession(deps, cId)) continue;
+				const ord = orderMap.get(uId);
+				if (ord === undefined) continue;
+				if (cId === sourceChatId) {
+					if (sourceRecord.topicLink?.order !== ord) {
+						chatStore.saveTopicLink(sourceChatId, {
+							...sourceRecord.topicLink,
+							folderId,
+							unitId: uId,
+							order: ord,
+						});
+					}
+					continue;
+				}
+				const sibling = chatStore.getChat(cId);
+				if (
+					sibling &&
+					hasCompatibleTopicLink(sibling, folderId, uId) &&
+					sibling.topicLink &&
+					sibling.topicLink.order !== ord
+				) {
+					chatStore.saveTopicLink(cId, { ...sibling.topicLink, folderId, unitId: uId, order: ord });
+				}
+			}
+		}
+
+		// 4. Shorten the source plan LAST.
+		chatStore.saveTree(sourceChatId, split.keptTree);
+
+		ensureTopicNotesHome(notes, assignedFolder, nextChatId, { chatStore });
+		flushTailExtraction(sourceChatId, deps, sourceRecord);
 
 		const firstNodeTitle = split.remainingTree.nodes[0]!.title;
 		return {
@@ -648,70 +996,4 @@ export function advanceTopicSession(
 	}
 
 	throw new TopicAdvanceError(400, 'Invalid topic advance mode. Expected "unit" or "split".');
-}
-
-export function buildTopicRuntimeInstruction(
-	record: ChatRecord,
-	org: SourceOrganization,
-	phase: "prober" | "teacher",
-): string | undefined {
-	if (!record.topicLink) return undefined;
-
-	if (phase === "prober") {
-		if (!record.topicLink.multiSession) return undefined;
-		return [
-			"## Multi-Session Topic mode",
-			"The learner explicitly requested a Multi-Session Topic spanning several focused sessions.",
-			"Bracket their baseline across the broad subject efficiently without over-probing late-unit minutiae, then conclude cleanly via `probe_done` so the teacher can construct the Master Topic Map.",
-		].join("\n");
-	}
-
-	// Teacher phase
-	if (record.topicLink.multiSession && !record.topicLink.folderId) {
-		return [
-			"## Multi-Session Topic requested",
-			"The learner requested a Multi-Session Topic for this subject.",
-			"In your initial planning turn, call `topic_plan_init` once to define the Master Topic Map of session-sized units (3–12 units) AND call `plan_init` for Unit 1's session map (5–10 landmarks), then ask the learner to confirm before teaching begins.",
-		].join("\n");
-	}
-
-	if (!record.topicLink.folderId) return undefined;
-
-	const folder = org.folders.find((f) => f.id === record.topicLink!.folderId);
-	const lines: string[] = ["## Multi-Session Topic context"];
-
-	if (folder?.topic) {
-		const topo = topologicalUnitOrder(folder.topic.tree);
-		const nodeById = new Map(folder.topic.tree.nodes.map((n) => [n.id, n]));
-		const unitId =
-			record.topicLink.unitId ?? deriveTopicUnitStatuses(folder.topic, record.id).currentUnitId ?? topo[0];
-		const adj = unitId ? adjacentTopicUnits(folder.topic, unitId) : null;
-		const unitTitle = (unitId && nodeById.get(unitId)?.title) ?? record.title;
-		const completedTitles = topo
-			.filter((id) => folder.topic!.completedUnitIds.includes(id))
-			.map((id) => nodeById.get(id)?.title ?? id);
-		const nextReady = nextReadyTopicUnits(folder.topic, unitId)
-			.filter((u) => u.unitId !== unitId)
-			.map((u) => u.title);
-
-		lines.push(`- Topic: ${folder.name}`);
-		lines.push(
-			`- Current unit: ${adj ? `${adj.index} of ${adj.total}` : (record.topicLink.order ?? 1)} — ${unitTitle}${unitId ? ` (${unitId})` : ""}`,
-		);
-		lines.push(`- Completed units: ${completedTitles.length > 0 ? completedTitles.join(", ") : "None yet"}`);
-		lines.push(`- Next units: ${nextReady.length > 0 ? nextReady.join(", ") : "None remaining after this unit"}`);
-		lines.push(
-			"Once every landmark in this unit's `plan_init` map has landed and been checked (zero upcoming nodes remaining, no open question), wrap up and call `topic_unit_complete`.",
-		);
-	} else {
-		lines.push(`- Current unit order: ${record.topicLink.order ?? 1}${record.topicLink.unitId ? ` (${record.topicLink.unitId})` : ""}`);
-	}
-
-	if (record.topicLink.spawnMode === "split" && phaseAt3Lh(record.messages) !== "teach") {
-		lines.push(
-			"IMPORTANT: This session is a mid-lesson split continuation whose plan_init tree is ALREADY confirmed by the learner. Do NOT re-present or ask to confirm the plan — greet briefly in 1 sentence and immediately begin teaching/checking the first node.",
-		);
-	}
-
-	return lines.join("\n");
 }

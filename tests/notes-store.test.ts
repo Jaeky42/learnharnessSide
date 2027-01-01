@@ -320,6 +320,11 @@ describe("deleting over the route", () => {
 		const before = process.env.LH_SERVER_MODE;
 		process.env.LH_SERVER_MODE = "1";
 		try {
+			// FORK (multi-session topics): server connections must identify the
+			// remote vault before acting on a shared local mirror.
+			assert.equal((await post({ action: "delete", path: "Physics/Motion.md" })).status, 503);
+			assert.ok(fs.existsSync(file("Physics/Motion.md")));
+			notesStore.setVault(vault, { vaultId: "test-cloud-vault" });
 			const res = await post({ action: "delete", path: "Physics/Motion.md" });
 			assert.equal(res.status, 200);
 			assert.deepEqual(await res.json(), { path: "Physics/Motion.md" });

@@ -45,7 +45,9 @@ Two parts:
 
 ## Multi-session topics
 
-When a session requests multi-session mode (or when initial planning right after `probe_done` reveals a vast subject that genuinely needs more than ~10–12 landmarks or more than one focused sitting), structure it as a **Multi-Session Topic** instead of cramming an entire textbook into one marathon session:
+Use a Multi-Session Topic when the learner requests one or the probe reveals a subject that needs several focused sittings.
 
-1. **At initial planning:** Call `topic_plan_init` once to draw the Master Topic Map of session-sized units (3–12 units as a `graph TD` dependency DAG) **and** call `plan_init` for this session's active unit (5–10 landmarks), explain the overall arc and Unit 1's plan concisely in prose, and end your turn asking him to confirm before teaching begins. You may re-call `topic_plan_init` later if the unit breakdown needs revision.
-2. **Completing a unit:** When teaching inside a Multi-Session Topic unit, once every landmark in this unit's `plan_init` map has landed and been checked (zero upcoming nodes remaining and no open question), wrap up what he established in prose and call `topic_unit_complete` so he gets an inline button to launch the next unit session whenever he's ready.
+1. Draw the topic map with `topic_plan_init` (3–12 session-sized units in a `graph TD` dependency graph). Use `plan_init` for the active unit (5–10 landmarks). Explain the overall arc and this lesson’s plan briefly, then ask him to confirm before teaching. A split continues an already confirmed plan.
+2. Keep the IDs of started and completed units. You can rename them and reorganize future units. Keep the same step IDs for unchanged material in a lesson. Give new requirements fresh IDs so they can be checked.
+3. Treat a prediction as a starting point. Teach the step, ask for a check or explanation and give feedback on the latest answer. Explain any miss or uncertainty before moving on.
+4. Complete only the current assigned lesson. Once every required step in its plan has been checked and received feedback and no question is open, wrap up in prose and call `topic_unit_complete`. In the learner-facing `summary`, use 1–3 sentences to say what he checked and what to revisit. Omit answer keys, internal markers and private notes.

@@ -27,6 +27,7 @@ import { projectNativePoseMessages } from "./antigravity-pose.ts";
 import { providerKeyPresent } from "./keys.ts";
 import { refreshConnectionCatalog } from "./model-catalog.ts";
 import { awaitCompaction } from "./compaction.ts";
+import { publicTopicRecord } from "./topic-context.ts"; // FORK (multi-session topics)
 
 export type SideStreamEvent =
 	| { type: "thread"; thread: SideChatThread }
@@ -266,8 +267,10 @@ export function createSideChatService(deps: SideChatDeps): SideChatService {
 		// A native resume owns its lesson context. Only a fresh session
 		// builds the safe lesson projection from this canonical snapshot.
 		// FORK (multi-session topics): include optional cross-session topic handoff brief for the Side Tutor.
-		const topicOptions = record.topicLink?.handoffBrief ? { topicHandoffBrief: record.topicLink.handoffBrief } : undefined;
-		const turns = native ? [] : sideChatModelTurns(modelThread, sideChatLessonDocument(projectNativePoseMessages(record), topicOptions));
+		const publicLesson = publicTopicRecord(record, deps.chatStore);
+		const topicHandoffBrief = publicLesson.topicLink?.handoffBrief;
+		const topicOptions = topicHandoffBrief ? { topicHandoffBrief } : undefined;
+		const turns = native ? [] : sideChatModelTurns(modelThread, sideChatLessonDocument(projectNativePoseMessages(publicLesson), topicOptions));
 		const working = input.working?.trim();
 		const workingContext = working ? `Learner's current working (not submitted):\n${working}` : undefined;
 		if (!native && workingContext) turns[turns.length - 1]!.text += `\n\n${workingContext}`;
@@ -304,7 +307,7 @@ export function createSideChatService(deps: SideChatDeps): SideChatService {
 						options: { chatId: nativeKey, resumeOwner: nativeOwner, resume: reference,
 							invalidateResume: () => deps.chatStore.saveSideAntigravityResume(chatId, thread, reference),
 							historyHandoff: { inputStart },
-							sidePromptContext: { freshLesson: () => nativeSideLessonHandoff(projectNativePoseMessages(record), thread, inputStart === 0, topicOptions), after: workingContext },
+							sidePromptContext: { freshLesson: () => nativeSideLessonHandoff(projectNativePoseMessages(publicLesson), thread, inputStart === 0, topicOptions), after: workingContext },
 						},
 						prepare: async () => {
 							const current = deps.chatStore.getChat(chatId);

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { stores } from "./stores.ts";
+import { resolveTopicView } from "./topic-view.ts"; // FORK (multi-session topics)
 import type { ChatStore, GraphStore, SourceOrganizationStore } from "../core/ports.ts";
 import { getGraph } from "../core/graph.ts";
 import { sourceFileLabel } from "../core/source-label.ts";
@@ -12,10 +13,17 @@ export class SourceOrganizationInputError extends Error {}
 
 export function createSourceDirectory(deps: { chatStore: ChatStore; graphStore: GraphStore; sourceOrganizationStore: SourceOrganizationStore }) {
 	const freshFolder = () => ({ id: `folder_${randomUUID()}`, createdAt: new Date().toISOString() });
-	function read(): SourceDirectory {
-		const organization = deps.sourceOrganizationStore.read();
+	function read(mode: "display" | "stored" = "display"): SourceDirectory {
+		const organization = { ...deps.sourceOrganizationStore.read() };
 		const entries = new Map<string, SourceEntry>();
-		for (const c of deps.chatStore.listChats()) entries.set(c.id, { id: c.id, kind: "chat", chatKind: c.kind, label: c.title, createdAt: c.createdAt });
+		// FORK (multi-session topics): use the same derived lesson progress as
+		// Continue. Folder edits operate on stored metadata, never this projection.
+		const chats = deps.chatStore.listChats();
+		if (mode === "display" && organization.folders.some(f => f.topic)) {
+			organization.folders = organization.folders.map(folder =>
+				folder.topic ? resolveTopicView(folder, deps.chatStore, undefined, chats)?.folder ?? folder : folder);
+		}
+		for (const c of chats) entries.set(c.id, { id: c.id, kind: "chat", chatKind: c.kind, label: c.title, createdAt: c.createdAt });
 		for (const s of deps.graphStore.readSources()) entries.set(s.id, {
 			id: s.id, kind: "notes", label: placementOf(organization, s.id)?.name ?? sourceFileLabel(s.filePath),
 			filePath: s.filePath, createdAt: s.importedAt,
@@ -31,7 +39,7 @@ export function createSourceDirectory(deps: { chatStore: ChatStore; graphStore: 
 		let createdFolderId: string | undefined;
 		try { action = parseOrganizationAction(raw); }
 		catch (error) { throw new SourceOrganizationInputError((error as Error).message); }
-		const directory = read();
+		const directory = read("stored");
 		if (action.action === "rename-source") {
 			const entry = directory.sources.find((s) => s.id === action.id);
 			if (!entry || entry.kind === "missing") throw new SourceOrganizationInputError("Source no longer exists.");

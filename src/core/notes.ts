@@ -641,9 +641,14 @@ export interface NotesStatus {
 	vaultPath: string | null;
 	/** The vault folder's name — what obsidian:// links address. */
 	vaultName: string | null;
+	/** Opaque hashed vault identity (never a path or remote vault id).
+	 *  Null when unconfigured or when the vault identity is unknown. */
+	vaultKey?: string | null;
 	available: boolean;
 	/** Notes waiting to be written because the vault was unavailable. */
 	pending: number;
+	/** Unassigned offline edits whose originating vault is unknown (preserved on disk). */
+	unknownPending?: number;
 	/** Vault-relative folder pasted images go to. */
 	attachmentFolder: string;
 	/** Cloud server only (docs/fork/server.md, Phase 4): whether the vault is

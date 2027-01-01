@@ -183,6 +183,8 @@ describe("session seed + merged session/plan contracts", () => {
 			const unit2 = document.querySelector('[data-right-panel] [data-testid="plan-node-u2"]');
 			assert.ok(unit2, "topic unit node renders");
 			await clickSvgLink(unit2);
+			assert.deepEqual(selectedUnits, [], "selecting a unit previews it without launching");
+			await click(document.querySelector<HTMLElement>('[data-right-panel] [data-testid="topic-preview-action"]')!);
 			assert.deepEqual(selectedUnits, ["u2"]);
 		} finally {
 			await fixture.close();

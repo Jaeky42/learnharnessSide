@@ -188,6 +188,7 @@ export function NotesTreeView({
 	onMove,
 	menuFor,
 	flat,
+	emptySearchText = "No notes match.",
 }: {
 	root: TreeFolder;
 	openPath: string | null;
@@ -206,6 +207,7 @@ export function NotesTreeView({
 	menuFor: (target: RowTarget) => TreeMenuItem[];
 	/** Search results: a flat list with folder paths. They can't be dragged. */
 	flat?: NotesTreeNote[];
+	emptySearchText?: string;
 }) {
 	const [menu, setMenu] = useState<{ x: number; y: number; items: TreeMenuItem[] } | null>(null);
 	const phone = useIsPhone();
@@ -433,7 +435,7 @@ export function NotesTreeView({
 	return (
 		<div ref={treeRef} role="tree" aria-label="Notes" data-dragging={dragUi ? "" : undefined} className="flex min-h-full flex-col">
 			{flat ? (
-				flat.length ? flat.map((n) => noteRow(n, 0, folderOf(n.path))) : <div className="px-2 py-3 text-xs text-muted-foreground">No notes match.</div>
+				flat.length ? flat.map((n) => noteRow(n, 0, folderOf(n.path))) : <div className="px-2 py-3 text-xs text-muted-foreground">{emptySearchText}</div>
 			) : (
 				<>
 					{/* Inbox and other folders first, then top-level notes. */}
